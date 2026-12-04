@@ -1,0 +1,115 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { prisma } from '../../lib/prisma.js';
+import { authenticate } from '../auth/auth.guard.js';
+import { blastQueue } from '../../queues/queues.js';
+
+const createBroadcastSchema = z.object({
+  name: z.string().min(2).max(100),
+  minDelaySec: z.number().int().min(3).max(300).default(15),
+  maxDelaySec: z.number().int().min(5).max(600).default(45),
+  instanceIds: z.array(z.string().uuid()).min(1),
+  contacts: z.array(
+    z.object({
+      phone: z.string().min(8),
+      name: z.string().optional(),
+    }),
+  ).min(1),
+  messagePayload: z.object({
+    type: z.enum(['text', 'image', 'video', 'audio', 'ptt', 'document', 'menu', 'poll']),
+    text: z.string().optional(),
+    fileUrl: z.string().optional(),
+    choices: z.array(z.string()).optional(),
+    buttonMode: z.enum(['native_buttons', 'poll', 'text_menu']).default('poll'),
+  }),
+});
+
+export async function broadcastsRoutes(app: FastifyInstance) {
+  app.addHook('preHandler', authenticate);
+
+  app.get('/api/broadcasts', async () => {
+    const broadcasts = await prisma.broadcast.findMany({
+      orderBy: { createdAt: 'desc' },
+      include: {
+        _count: { select: { items: true } },
+      },
+    });
+    return { broadcasts };
+  });
+
+  app.get('/api/broadcasts/:id', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const broadcast = await prisma.broadcast.findUnique({
+      where: { id },
+      include: {
+        items: {
+          take: 100,
+          include: { contact: true, instance: { select: { id: true, name: true } } },
+        },
+      },
+    });
+    if (!broadcast) return reply.code(404).send({ error: 'Disparo não encontrado' });
+    return { broadcast };
+  });
+
+  app.post('/api/broadcasts', async (request, reply) => {
+    const parsed = createBroadcastSchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+
+    const { name, minDelaySec, maxDelaySec, instanceIds, contacts, messagePayload } = parsed.data;
+
+    const broadcast = await prisma.broadcast.create({
+      data: {
+        name,
+        status: 'draft',
+        minDelaySec,
+        maxDelaySec: Math.max(minDelaySec, maxDelaySec),
+        messagePayload,
+      },
+    });
+
+    for (let i = 0; i < contacts.length; i++) {
+      const c = contacts[i];
+      const cleanPhone = c.phone.replace(/\D/g, '');
+      if (!cleanPhone) continue;
+
+      const contact = await prisma.contact.upsert({
+        where: { phone: cleanPhone },
+        update: { ...(c.name ? { name: c.name } : {}) },
+        create: { phone: cleanPhone, name: c.name },
+      });
+
+      const assignedInstanceId = instanceIds[i % instanceIds.length];
+
+      await prisma.broadcastItem.create({
+        data: {
+          broadcastId: broadcast.id,
+          contactId: contact.id,
+          instanceId: assignedInstanceId,
+          status: 'queued',
+        },
+      });
+    }
+
+    return reply.code(201).send({ broadcast });
+  });
+
+  app.post('/api/broadcasts/:id/start', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const broadcast = await prisma.broadcast.findUnique({ where: { id } });
+    if (!broadcast) return reply.code(404).send({ error: 'Disparo não encontrado' });
+
+    await prisma.broadcast.update({ where: { id }, data: { status: 'running' } });
+    await blastQueue.add('process-broadcast', { broadcastId: id });
+    return { status: 'running' };
+  });
+
+  app.post('/api/broadcasts/:id/pause', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const broadcast = await prisma.broadcast.findUnique({ where: { id } });
+    if (!broadcast) return reply.code(404).send({ error: 'Disparo não encontrado' });
+
+    await prisma.broadcast.update({ where: { id }, data: { status: 'paused' } });
+    return { status: 'paused' };
+  });
+}

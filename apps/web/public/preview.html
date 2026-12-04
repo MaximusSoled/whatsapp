@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ZapLaunch — DevGrupos & DevFunil (Paridade Completa)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    .canvas-grid {
+      background-color: #f8fafc;
+      background-image: radial-gradient(#cbd5e1 1px, transparent 1px);
+      background-size: 20px 20px;
+    }
+    .wa-bg {
+      background-color: #efeae2;
+      background-image: radial-gradient(#d6cfc2 0.75px, transparent 0.75px);
+      background-size: 14px 14px;
+    }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-800 antialiased min-h-screen flex flex-col md:flex-row">
+
+  <!-- Sidebar -->
+  <aside class="w-full md:w-64 bg-white border-b md:border-b-0 md:border-r border-slate-200 flex flex-col shrink-0">
+    <div class="h-16 flex items-center justify-between px-5 border-b border-slate-100">
+      <div class="flex items-center gap-2.5">
+        <div class="w-8 h-8 rounded-lg bg-emerald-500 text-white flex items-center justify-center font-bold text-sm shadow-sm">Z</div>
+        <div>
+          <div class="font-bold text-slate-900 leading-none">ZapLaunch</div>
+          <div class="text-[11px] text-slate-400 mt-0.5">DevGrupos + DevFunil</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="mx-4 mt-4 p-3 rounded-xl bg-emerald-50 border border-emerald-200/70 flex items-center justify-between">
+      <div class="flex items-center gap-2">
+        <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
+        <div>
+          <div class="text-xs font-semibold text-emerald-950">Chip Principal</div>
+          <div class="text-[11px] text-emerald-700">+55 11 99999-1234</div>
+        </div>
+      </div>
+      <span class="text-[10px] font-bold uppercase bg-white text-emerald-600 px-2 py-0.5 rounded-full border border-emerald-200">Online</span>
+    </div>
+
+    <nav class="p-3 flex md:flex-col gap-1 overflow-x-auto mt-2">
+      <button onclick="showTab('grupos')" id="nav-grupos" class="nav-btn flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold bg-emerald-50 text-emerald-700 whitespace-nowrap">
+        <span>👥</span> DevGrupos (Lançamentos)
+      </button>
+      <button onclick="showTab('funil')" id="nav-funil" class="nav-btn flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100 whitespace-nowrap">
+        <span>🔀</span> DevFunil + Checkouts
+      </button>
+      <button onclick="showTab('disparador')" id="nav-disparador" class="nav-btn flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100 whitespace-nowrap">
+        <span>🚀</span> Disparador 1x1 (Spintax)
+      </button>
+      <button onclick="showTab('chips')" id="nav-chips" class="nav-btn flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100 whitespace-nowrap">
+        <span>📱</span> Conexão QR Code
+      </button>
+    </nav>
+  </aside>
+
+  <!-- Main Content -->
+  <main class="flex-1 p-5 md:p-8 overflow-y-auto">
+
+    <!-- ================= DEVGRUPOS ================= -->
+    <section id="tab-grupos" class="tab-panel space-y-6 max-w-6xl mx-auto">
+      <div class="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <div class="flex items-center gap-2">
+            <h1 class="text-2xl font-bold text-slate-900">DevGrupos · VIP Abril</h1>
+            <span class="bg-emerald-100 text-emerald-700 text-xs font-semibold px-2.5 py-0.5 rounded-full">Guardiã Ativa 🛡️</span>
+          </div>
+          <p class="text-sm text-slate-500 mt-0.5">Rotação por Cliques + Membros, Foto/Nome em lote, Boas-vindas 1x1 e Exportação CSV.</p>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <button onclick="toast('Exportando contatos únicos de todos os grupos em CSV...')" class="px-3.5 py-2 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-sm">⬇️ Exportar CSV</button>
+          <button onclick="toast('Foto e nome atualizados em todos os grupos!')" class="px-3.5 py-2 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-sm">🖼️ Foto/Nome em Lote</button>
+          <button onclick="toast('48 grupos fechados (somente admins)!')" class="px-3.5 py-2 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-sm">🔒 Fechar Todos</button>
+          <button onclick="toast('Criando grupos em lote com foto e descrição...')" class="px-4 py-2 rounded-xl bg-emerald-500 text-white text-xs font-semibold hover:bg-emerald-600 shadow-sm">⚡ + Criar Grupos</button>
+        </div>
+      </div>
+
+      <!-- Link Único + Duplo Limite (Cliques + Membros) -->
+      <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm grid gap-4 md:grid-cols-2 items-center">
+        <div class="space-y-1.5">
+          <div class="text-xs font-semibold uppercase tracking-wide text-emerald-600">🔗 Link Único Mobile-First (/g/vip-abril)</div>
+          <div class="flex items-center gap-2">
+            <code class="text-sm font-mono bg-slate-100 px-3 py-1.5 rounded-lg text-slate-800">https://api.seudominio.com/g/vip-abril</code>
+            <button onclick="toast('Link copiado!')" class="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold">Copiar</button>
+          </div>
+          <p class="text-[11px] text-slate-500">Vira automaticamente ao atingir <strong>1.000 membros</strong> OU <strong>1.800 cliques</strong>.</p>
+        </div>
+        <div class="space-y-2.5">
+          <div>
+            <div class="flex justify-between text-xs mb-1"><span class="font-semibold">Membros (VIP #05)</span><span>412 / 1000</span></div>
+            <div class="w-full h-2 bg-slate-100 rounded-full overflow-hidden"><div class="h-full bg-emerald-500" style="width:41%"></div></div>
+          </div>
+          <div>
+            <div class="flex justify-between text-xs mb-1"><span class="font-semibold">Cliques no Link (VIP #05)</span><span>720 / 1800</span></div>
+            <div class="w-full h-2 bg-slate-100 rounded-full overflow-hidden"><div class="h-full bg-sky-500" style="width:40%"></div></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Guardiã Anti-Golpe + Boas-Vindas Automáticas -->
+      <div class="grid gap-4 md:grid-cols-2">
+        <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3">
+          <div class="flex items-center justify-between">
+            <h2 class="font-bold text-slate-900">🛡️ Guardiã Anti-Golpe</h2>
+            <span class="text-xs bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded-full font-semibold">Ativada</span>
+          </div>
+          <p class="text-xs text-slate-500">Remove automaticamente quem enviar links, falar em grupo fechado ou estiver na Blacklist.</p>
+          <div class="grid grid-cols-2 gap-2 text-xs">
+            <div class="bg-slate-50 border border-slate-200 rounded-xl p-2.5"><strong>Whitelist:</strong> 3 admins</div>
+            <div class="bg-slate-50 border border-slate-200 rounded-xl p-2.5"><strong>Blacklist:</strong> 14 bloqueados</div>
+          </div>
+        </div>
+
+        <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3">
+          <h2 class="font-bold text-slate-900">👋 Boas-Vindas & Saída no Privado (1x1)</h2>
+          <p class="text-xs text-slate-500">Disparado automaticamente pelo webhook quando um lead entra ou sai do grupo.</p>
+          <div class="bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-xs text-slate-700">
+            <strong>Ao entrar:</strong> "{Oi|Olá}! Bem-vindo(a) ao {{grupo}}. Salve nosso contato para receber o link da aula!"
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= DEVFUNIL + CHECKOUTS ================= -->
+    <section id="tab-funil" class="tab-panel hidden space-y-5 max-w-6xl mx-auto">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 class="text-2xl font-bold text-slate-900">DevFunil · Recuperação PIX & Carrinho</h1>
+          <p class="text-sm text-slate-500">Conectado a Hotmart, Kiwify, Eduzz, Braip, Ticto e Shopify com parada automática ao comprar.</p>
+        </div>
+        <span class="bg-emerald-100 text-emerald-800 text-xs font-semibold px-3 py-1.5 rounded-xl">🛑 Parada Automática ao Comprar Ativa</span>
+      </div>
+
+      <div class="grid gap-4 lg:grid-cols-3">
+        <div class="lg:col-span-2 canvas-grid rounded-2xl border border-slate-200 p-6 space-y-3">
+          <div class="max-w-md mx-auto space-y-3">
+            <div class="bg-white rounded-xl border-2 border-emerald-500 p-3.5 shadow-sm">
+              <div class="text-[11px] font-bold uppercase text-emerald-600">⚡ Webhook Checkout (Kiwify / Hotmart)</div>
+              <div class="text-sm font-semibold mt-1">Evento: PIX Pendente (<code>checkout_pix</code>)</div>
+            </div>
+            <div class="h-4 w-0.5 bg-slate-300 mx-auto"></div>
+            <div class="bg-amber-50 rounded-xl border border-amber-200 p-2.5 text-center text-xs font-bold text-amber-800">⏳ Aguardar 15 minutos</div>
+            <div class="h-4 w-0.5 bg-slate-300 mx-auto"></div>
+            <div class="bg-white rounded-xl border border-slate-200 p-3.5 shadow-sm">
+              <div class="text-[11px] font-bold uppercase text-sky-600">💬 Mensagem com Spintax + PIX Copia e Cola</div>
+              <div class="text-xs text-slate-600 mt-1">"{Oi|Olá} {{nome}}, seu PIX para {{produto}} ainda está ativo! Copie abaixo: {{pix_copia_cola}}"</div>
+            </div>
+            <div class="h-4 w-0.5 bg-slate-300 mx-auto"></div>
+            <div class="bg-rose-50 rounded-xl border border-rose-200 p-3 text-center text-xs font-semibold text-rose-700">
+              ✅ Se chegar <code>purchase_approved</code> → Para o funil imediatamente!
+            </div>
+          </div>
+        </div>
+
+        <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3">
+          <h3 class="font-bold text-slate-900 text-sm">🔗 Endpoints de Webhook Prontos</h3>
+          <div class="space-y-2 text-xs font-mono">
+            <div class="p-2 bg-slate-50 rounded-lg border border-slate-200">/api/webhooks/checkout/hotmart</div>
+            <div class="p-2 bg-slate-50 rounded-lg border border-slate-200">/api/webhooks/checkout/kiwify</div>
+            <div class="p-2 bg-slate-50 rounded-lg border border-slate-200">/api/webhooks/checkout/eduzz</div>
+            <div class="p-2 bg-slate-50 rounded-lg border border-slate-200">/api/webhooks/checkout/shopify</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= DISPARADOR 1X1 ================= -->
+    <section id="tab-disparador" class="tab-panel hidden space-y-6 max-w-5xl mx-auto">
+      <div>
+        <h1 class="text-2xl font-bold text-slate-900">Disparador 1x1 Anti-Ban (Spintax + Botões Mobile)</h1>
+        <p class="text-sm text-slate-500">Variação automática de texto <code>{Oi|Olá|Opa}</code>, jitter 15–45s e rotação de chips.</p>
+      </div>
+      <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
+        <div class="text-xs bg-slate-50 border border-slate-200 rounded-xl p-4 font-mono text-slate-700">
+          "{Oi|Olá|Tudo bem} {{nome}}! Vi que você entrou no grupo VIP. Quer receber o link com bônus?"
+        </div>
+        <div class="w-full h-3 bg-slate-100 rounded-full overflow-hidden"><div class="h-full bg-emerald-500" style="width:68%"></div></div>
+      </div>
+    </section>
+
+    <!-- ================= CHIPS ================= -->
+    <section id="tab-chips" class="tab-panel hidden space-y-6 max-w-4xl mx-auto">
+      <div>
+        <h1 class="text-2xl font-bold text-slate-900">Conexão QR Code (Uazapi)</h1>
+        <p class="text-sm text-slate-500">Conecte seus números em segundos apontando a câmera do celular.</p>
+      </div>
+      <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm text-sm text-slate-600">
+        Instâncias gerenciadas via <code>UazapiProvider</code> + suporte opcional a <code>MetaCloudProvider</code> (1x1).
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="fixed bottom-5 right-5 hidden bg-slate-900 text-white text-xs font-medium px-4 py-3 rounded-xl shadow-lg"></div>
+  <script>
+    function showTab(name) {
+      document.querySelectorAll('.tab-panel').forEach(el => el.classList.add('hidden'));
+      document.getElementById('tab-' + name).classList.remove('hidden');
+      document.querySelectorAll('.nav-btn').forEach(btn => {
+        btn.classList.remove('bg-emerald-50', 'text-emerald-700', 'font-semibold');
+        btn.classList.add('text-slate-600', 'font-medium');
+      });
+      const active = document.getElementById('nav-' + name);
+      active.classList.add('bg-emerald-50', 'text-emerald-700', 'font-semibold');
+      active.classList.remove('text-slate-600', 'font-medium');
+    }
+    function toast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.remove('hidden');
+      setTimeout(() => el.classList.add('hidden'), 2500);
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,287 @@
+import 'dotenv/config';
+import { Worker } from 'bullmq';
+import { prisma } from '../lib/prisma.js';
+import { redis } from '../lib/redis.js';
+import { UazapiProvider } from '../providers/uazapi.provider.js';
+import { getProvider } from '../providers/provider.factory.js';
+import { refreshRedirectCache } from '../modules/redirector/redirector.service.js';
+import { blastQueue } from './queues.js';
+import { formatMenuFallbackText, stepFunnelExecution } from '../modules/funnels/funnel-engine.js';
+
+const connection = redis as never;
+const uazapi = new UazapiProvider();
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// 1. Group Operations Worker (Batch Create & Batch Update)
+export const groupOpsWorker = new Worker(
+  'group-ops',
+  async (job) => {
+    if (job.name === 'batch-create-groups') {
+      const { campaignId, prefix, count, startIndex, description, photoUrl, announceOnlyAdmins, participants } =
+        job.data as {
+          campaignId: string;
+          prefix: string;
+          count: number;
+          startIndex: number;
+          description?: string;
+          photoUrl?: string;
+          announceOnlyAdmins: boolean;
+          participants: string[];
+        };
+
+      const campaign = await prisma.campaign.findUnique({
+        where: { id: campaignId },
+        include: { instance: true, redirectLinks: true },
+      });
+      if (!campaign) return;
+
+      for (let i = 0; i < count; i++) {
+        const num = String(startIndex + i).padStart(2, '0');
+        const groupName = `${prefix} #${num}`;
+        const created = await uazapi.createGroup(campaign.instance.apiToken, {
+          name: groupName,
+          participants,
+        });
+
+        if (description) {
+          await uazapi.updateGroupDescription(campaign.instance.apiToken, created.groupJid, description);
+        }
+        if (photoUrl) {
+          await uazapi.updateGroupPhoto(campaign.instance.apiToken, created.groupJid, photoUrl);
+        }
+        if (announceOnlyAdmins) {
+          await uazapi.setGroupAnnounce(campaign.instance.apiToken, created.groupJid, true);
+        }
+
+        const inviteUrl =
+          created.inviteUrl ||
+          (await uazapi.getGroupInviteLink(campaign.instance.apiToken, created.groupJid));
+
+        await prisma.whatsappGroup.create({
+          data: {
+            campaignId,
+            groupJid: created.groupJid,
+            name: groupName,
+            inviteUrl,
+            isClosed: announceOnlyAdmins,
+            sortOrder: startIndex + i,
+          },
+        });
+
+        // Anti-ban pause between group creations
+        await sleep(3000);
+      }
+
+      for (const link of campaign.redirectLinks) {
+        await refreshRedirectCache(link.slug);
+      }
+    }
+
+    if (job.name === 'batch-update-groups') {
+      const { campaignId, action, value } = job.data as {
+        campaignId: string;
+        action: 'open' | 'close' | 'rename' | 'description' | 'photo';
+        value?: string;
+      };
+
+      const campaign = await prisma.campaign.findUnique({
+        where: { id: campaignId },
+        include: { instance: true, groups: { orderBy: { sortOrder: 'asc' } } },
+      });
+      if (!campaign) return;
+
+      for (let i = 0; i < campaign.groups.length; i++) {
+        const group = campaign.groups[i];
+        if (action === 'open' || action === 'close') {
+          const close = action === 'close';
+          await uazapi.setGroupAnnounce(campaign.instance.apiToken, group.groupJid, close);
+          await prisma.whatsappGroup.update({
+            where: { id: group.id },
+            data: { isClosed: close },
+          });
+        } else if (action === 'rename' && value) {
+          const newName = `${value} #${String(i + 1).padStart(2, '0')}`;
+          await uazapi.updateGroupName(campaign.instance.apiToken, group.groupJid, newName);
+          await prisma.whatsappGroup.update({
+            where: { id: group.id },
+            data: { name: newName },
+          });
+        } else if (action === 'description' && value) {
+          await uazapi.updateGroupDescription(campaign.instance.apiToken, group.groupJid, value);
+        } else if (action === 'photo' && value) {
+          await uazapi.updateGroupPhoto(campaign.instance.apiToken, group.groupJid, value);
+        }
+        await sleep(1500);
+      }
+    }
+  },
+  { connection },
+);
+
+// 2. Meteoric Launch Scheduler Worker
+export const schedulerWorker = new Worker(
+  'scheduler',
+  async (job) => {
+    const { scheduledActionId } = job.data as { scheduledActionId: string };
+    const action = await prisma.scheduledAction.findUnique({
+      where: { id: scheduledActionId },
+      include: {
+        campaign: {
+          include: { instance: true, groups: { orderBy: { sortOrder: 'asc' } } },
+        },
+      },
+    });
+    if (!action || action.status !== 'pending') return;
+
+    await prisma.scheduledAction.update({
+      where: { id: action.id },
+      data: { status: 'processing' },
+    });
+
+    try {
+      const payload = action.payload as Record<string, unknown>;
+      const token = action.campaign.instance.apiToken;
+
+      for (const group of action.campaign.groups) {
+        if (action.actionType === 'open_group' || action.actionType === 'close_group') {
+          const close = action.actionType === 'close_group';
+          await uazapi.setGroupAnnounce(token, group.groupJid, close);
+          await prisma.whatsappGroup.update({ where: { id: group.id }, data: { isClosed: close } });
+        } else if (action.actionType === 'send_message') {
+          const msgType = String(payload.messageType || 'text');
+          const mentions = payload.mentionAll ? '@todos' : undefined;
+          const text = String(payload.text || '');
+
+          if (msgType === 'text') {
+            await uazapi.sendText(token, { to: group.groupJid, text, mentions });
+          } else if (msgType === 'poll' || msgType === 'menu') {
+            await uazapi.sendMenu(token, {
+              to: group.groupJid,
+              type: msgType === 'poll' ? 'poll' : 'button',
+              text,
+              choices: Array.isArray(payload.choices) ? payload.choices.map(String) : [],
+            });
+          } else {
+            await uazapi.sendMedia(token, {
+              to: group.groupJid,
+              type: msgType as 'image' | 'video' | 'audio' | 'ptt' | 'document',
+              fileUrl: String(payload.fileUrl || ''),
+              caption: text,
+              mentions,
+            });
+          }
+        }
+        await sleep(2000);
+      }
+
+      await prisma.scheduledAction.update({
+        where: { id: action.id },
+        data: { status: 'done', executedAt: new Date() },
+      });
+    } catch (err) {
+      await prisma.scheduledAction.update({
+        where: { id: action.id },
+        data: {
+          status: 'failed',
+          errorMessage: err instanceof Error ? err.message : 'Erro desconhecido',
+        },
+      });
+    }
+  },
+  { connection },
+);
+
+// 3. Anti-Ban 1x1 Broadcast Worker
+export const blastWorker = new Worker(
+  'blast-1x1',
+  async (job) => {
+    const { broadcastId } = job.data as { broadcastId: string };
+    const broadcast = await prisma.broadcast.findUnique({ where: { id: broadcastId } });
+    if (!broadcast || broadcast.status !== 'running') return;
+
+    const nextItem = await prisma.broadcastItem.findFirst({
+      where: { broadcastId, status: 'queued' },
+      include: { contact: true, instance: true },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    if (!nextItem) {
+      await prisma.broadcast.update({ where: { id: broadcastId }, data: { status: 'completed' } });
+      return;
+    }
+
+    try {
+      if (!nextItem.instance) throw new Error('Nenhuma instância atribuída');
+      const provider = getProvider(nextItem.instance.provider);
+      const payload = broadcast.messagePayload as Record<string, unknown>;
+      const { renderMessageTemplate } = await import('../lib/text-utils.js');
+      const rawText = renderMessageTemplate(String(payload.text || ''), {
+        nome: nextItem.contact.name || 'amigo(a)',
+      });
+      const msgType = String(payload.type || 'text');
+
+      if (msgType === 'text') {
+        await provider.sendText(nextItem.instance.apiToken, {
+          to: nextItem.contact.phone,
+          text: rawText,
+        });
+      } else if (msgType === 'menu' || msgType === 'poll') {
+        const choices = Array.isArray(payload.choices) ? payload.choices.map(String) : [];
+        const buttonMode = String(payload.buttonMode || 'poll');
+        if (buttonMode === 'text_menu') {
+          await provider.sendText(nextItem.instance.apiToken, {
+            to: nextItem.contact.phone,
+            text: formatMenuFallbackText(rawText, choices),
+          });
+        } else {
+          await provider.sendMenu(nextItem.instance.apiToken, {
+            to: nextItem.contact.phone,
+            type: buttonMode === 'native_buttons' ? 'button' : 'poll',
+            text: rawText,
+            choices,
+          });
+        }
+      } else {
+        await provider.sendMedia(nextItem.instance.apiToken, {
+          to: nextItem.contact.phone,
+          type: msgType as 'image' | 'video' | 'audio' | 'ptt' | 'document',
+          fileUrl: String(payload.fileUrl || ''),
+          caption: rawText,
+        });
+      }
+
+      await prisma.broadcastItem.update({
+        where: { id: nextItem.id },
+        data: { status: 'sent', sentAt: new Date() },
+      });
+    } catch (err) {
+      await prisma.broadcastItem.update({
+        where: { id: nextItem.id },
+        data: {
+          status: 'failed',
+          errorMessage: err instanceof Error ? err.message : 'Erro no envio',
+        },
+      });
+    }
+
+    // Re-enqueue next item with random anti-ban jitter
+    const min = broadcast.minDelaySec * 1000;
+    const max = broadcast.maxDelaySec * 1000;
+    const jitter = Math.floor(Math.random() * (max - min + 1)) + min;
+    await blastQueue.add('process-broadcast', { broadcastId }, { delay: jitter });
+  },
+  { connection },
+);
+
+// 4. Funnel Engine Worker
+export const funnelWorker = new Worker(
+  'funnel-engine',
+  async (job) => {
+    const { executionId } = job.data as { executionId: string };
+    await stepFunnelExecution(executionId);
+  },
+  { connection },
+);
+
+console.log('BullMQ workers started: group-ops, scheduler, blast-1x1, funnel-engine');

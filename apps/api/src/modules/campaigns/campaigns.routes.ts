@@ -1,0 +1,256 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { prisma } from '../../lib/prisma.js';
+import { authenticate } from '../auth/auth.guard.js';
+import { groupOpsQueue } from '../../queues/queues.js';
+import { refreshRedirectCache } from '../redirector/redirector.service.js';
+import { UazapiProvider } from '../../providers/uazapi.provider.js';
+
+const createCampaignSchema = z.object({
+  name: z.string().min(2).max(100),
+  instanceId: z.string().uuid(),
+  maxMembersPerGroup: z.number().int().min(10).max(1024).default(1000),
+  maxClicksPerGroup: z.number().int().min(10).max(10000).default(1800),
+  slug: z.string().min(2).max(60).regex(/^[a-z0-9-]+$/i).optional(),
+  fallbackUrl: z.string().url().optional(),
+  welcomeMessage: z.string().optional(),
+  goodbyeMessage: z.string().optional(),
+  antiSpamEnabled: z.boolean().default(false),
+});
+
+const updateCampaignSettingsSchema = z.object({
+  maxMembersPerGroup: z.number().int().min(10).max(1024).optional(),
+  maxClicksPerGroup: z.number().int().min(10).max(10000).optional(),
+  welcomeMessage: z.string().nullable().optional(),
+  goodbyeMessage: z.string().nullable().optional(),
+  antiSpamEnabled: z.boolean().optional(),
+  whitelistPhones: z.array(z.string()).optional(),
+  blacklistPhones: z.array(z.string()).optional(),
+});
+
+const batchCreateGroupsSchema = z.object({
+  prefix: z.string().min(1).max(80),
+  count: z.number().int().min(1).max(100),
+  startIndex: z.number().int().min(1).default(1),
+  description: z.string().max(512).optional(),
+  photoUrl: z.string().url().optional(),
+  announceOnlyAdmins: z.boolean().default(true),
+  participants: z.array(z.string()).default([]),
+});
+
+const batchActionSchema = z.object({
+  action: z.enum(['open', 'close', 'rename', 'description', 'photo']),
+  value: z.string().optional(),
+});
+
+const uazapi = new UazapiProvider();
+
+export async function campaignsRoutes(app: FastifyInstance) {
+  app.addHook('preHandler', authenticate);
+
+  app.get('/api/campaigns', async () => {
+    const campaigns = await prisma.campaign.findMany({
+      orderBy: { createdAt: 'desc' },
+      include: {
+        instance: { select: { id: true, name: true, status: true } },
+        redirectLinks: true,
+        _count: { select: { groups: true, scheduledActions: true } },
+      },
+    });
+    return { campaigns };
+  });
+
+  app.get('/api/campaigns/:id', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const campaign = await prisma.campaign.findUnique({
+      where: { id },
+      include: {
+        instance: { select: { id: true, name: true, status: true } },
+        groups: { orderBy: { sortOrder: 'asc' } },
+        redirectLinks: true,
+        scheduledActions: { orderBy: { scheduledFor: 'asc' } },
+      },
+    });
+    if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
+    return { campaign };
+  });
+
+  app.post('/api/campaigns', async (request, reply) => {
+    const parsed = createCampaignSchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+
+    const {
+      name,
+      instanceId,
+      maxMembersPerGroup,
+      maxClicksPerGroup,
+      slug,
+      fallbackUrl,
+      welcomeMessage,
+      goodbyeMessage,
+      antiSpamEnabled,
+    } = parsed.data;
+
+    const generatedSlug =
+      slug?.toLowerCase() ||
+      `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}-${Date.now().toString(36).slice(-4)}`;
+
+    const campaign = await prisma.campaign.create({
+      data: {
+        name,
+        instanceId,
+        maxMembersPerGroup,
+        maxClicksPerGroup,
+        welcomeMessage,
+        goodbyeMessage,
+        antiSpamEnabled,
+        status: 'active',
+        redirectLinks: {
+          create: {
+            slug: generatedSlug,
+            fallbackUrl,
+          },
+        },
+      },
+      include: { redirectLinks: true },
+    });
+
+    await refreshRedirectCache(generatedSlug);
+    return reply.code(201).send({ campaign });
+  });
+
+  app.patch('/api/campaigns/:id', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const parsed = updateCampaignSettingsSchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+
+    const campaign = await prisma.campaign.update({
+      where: { id },
+      data: parsed.data,
+      include: { redirectLinks: true },
+    });
+
+    for (const link of campaign.redirectLinks) {
+      await refreshRedirectCache(link.slug);
+    }
+
+    return { campaign };
+  });
+
+  app.post('/api/campaigns/:id/groups/batch', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const parsed = batchCreateGroupsSchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+
+    const campaign = await prisma.campaign.findUnique({
+      where: { id },
+      include: { instance: true },
+    });
+    if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
+
+    await groupOpsQueue.add('batch-create-groups', {
+      campaignId: id,
+      ...parsed.data,
+    });
+
+    return reply.code(202).send({
+      queued: true,
+      message: `Criação de ${parsed.data.count} grupo(s) enfileirada com delay anti-ban.`,
+    });
+  });
+
+  app.post('/api/campaigns/:id/groups/batch-action', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const parsed = batchActionSchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+
+    const campaign = await prisma.campaign.findUnique({ where: { id } });
+    if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
+
+    await groupOpsQueue.add('batch-update-groups', {
+      campaignId: id,
+      action: parsed.data.action,
+      value: parsed.data.value,
+    });
+
+    return reply.code(202).send({ queued: true });
+  });
+
+  app.post('/api/campaigns/:id/groups/sync', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const campaign = await prisma.campaign.findUnique({
+      where: { id },
+      include: { instance: true, groups: true, redirectLinks: true },
+    });
+    if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
+
+    let updated = 0;
+    for (const group of campaign.groups) {
+      try {
+        const info = await uazapi.getGroupInfo(campaign.instance.apiToken, group.groupJid);
+        await prisma.whatsappGroup.update({
+          where: { id: group.id },
+          data: {
+            memberCount: info.memberCount,
+            isClosed: info.isClosed,
+            isFull: info.memberCount >= campaign.maxMembersPerGroup,
+            inviteUrl: info.inviteUrl || group.inviteUrl,
+          },
+        });
+        updated++;
+      } catch (err) {
+        request.log.warn({ err, groupJid: group.groupJid }, 'Failed to sync group');
+      }
+    }
+
+    for (const link of campaign.redirectLinks) {
+      await refreshRedirectCache(link.slug);
+    }
+
+    return { synced: updated, total: campaign.groups.length };
+  });
+
+  app.get('/api/campaigns/:id/export-contacts', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const campaign = await prisma.campaign.findUnique({
+      where: { id },
+      include: { instance: true, groups: { orderBy: { sortOrder: 'asc' } } },
+    });
+    if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
+
+    const rows: string[] = ['phone,group_name'];
+    const seen = new Set<string>();
+
+    for (const group of campaign.groups) {
+      const phones = await uazapi
+        .getGroupParticipants(campaign.instance.apiToken, group.groupJid)
+        .catch(() => [] as string[]);
+      for (const phone of phones) {
+        if (!seen.has(phone)) {
+          seen.add(phone);
+          rows.push(`${phone},"${group.name.replace(/"/g, '""')}"`);
+        }
+      }
+    }
+
+    return reply
+      .header('Content-Type', 'text/csv; charset=utf-8')
+      .header('Content-Disposition', `attachment; filename="contatos-${campaign.id.slice(0, 8)}.csv"`)
+      .send(rows.join('\n'));
+  });
+
+  app.delete('/api/campaigns/:id', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const existing = await prisma.campaign.findUnique({
+      where: { id },
+      include: { redirectLinks: true },
+    });
+    if (!existing) return reply.code(404).send({ error: 'Campanha não encontrada' });
+
+    await prisma.campaign.delete({ where: { id } });
+    for (const link of existing.redirectLinks) {
+      await refreshRedirectCache(link.slug);
+    }
+    return { ok: true };
+  });
+}

@@ -1,0 +1,264 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum ProviderType {
+  uazapi
+  meta_cloud
+}
+
+enum InstanceStatus {
+  connected
+  disconnected
+  qr_pending
+}
+
+enum CampaignStatus {
+  draft
+  active
+  finished
+}
+
+enum ScheduledActionType {
+  send_message
+  open_group
+  close_group
+  update_meta
+}
+
+enum JobStatus {
+  pending
+  processing
+  done
+  failed
+}
+
+enum BroadcastStatus {
+  draft
+  running
+  paused
+  completed
+}
+
+enum BroadcastItemStatus {
+  queued
+  sent
+  failed
+}
+
+enum FunnelExecutionStatus {
+  running
+  waiting_reply
+  waiting_delay
+  completed
+  failed
+}
+
+model Instance {
+  id           String         @id @default(uuid())
+  name         String
+  provider     ProviderType   @default(uazapi)
+  externalId   String?        @map("external_id")
+  phoneNumber  String?        @map("phone_number")
+  status       InstanceStatus @default(disconnected)
+  apiToken     String         @map("api_token")
+  dailyLimit   Int            @default(300) @map("daily_limit")
+  lastSeenAt   DateTime?      @map("last_seen_at")
+  createdAt    DateTime       @default(now()) @map("created_at")
+  updatedAt    DateTime       @updatedAt @map("updated_at")
+
+  campaigns      Campaign[]
+  broadcastItems BroadcastItem[]
+
+  @@map("instances")
+}
+
+model Campaign {
+  id                 String         @id @default(uuid())
+  name               String
+  instanceId         String         @map("instance_id")
+  status             CampaignStatus @default(draft)
+  maxMembersPerGroup Int            @default(1000) @map("max_members_per_group")
+  maxClicksPerGroup  Int            @default(1800) @map("max_clicks_per_group")
+  welcomeMessage     String?        @map("welcome_message")
+  goodbyeMessage     String?        @map("goodbye_message")
+  antiSpamEnabled    Boolean        @default(false) @map("anti_spam_enabled")
+  whitelistPhones    String[]       @default([]) @map("whitelist_phones")
+  blacklistPhones    String[]       @default([]) @map("blacklist_phones")
+  createdAt          DateTime       @default(now()) @map("created_at")
+  updatedAt          DateTime       @updatedAt @map("updated_at")
+
+  instance         Instance          @relation(fields: [instanceId], references: [id], onDelete: Cascade)
+  groups           WhatsappGroup[]
+  redirectLinks    RedirectLink[]
+  scheduledActions ScheduledAction[]
+
+  @@map("campaigns")
+}
+
+model WhatsappGroup {
+  id          String   @id @default(uuid())
+  campaignId  String   @map("campaign_id")
+  groupJid    String   @map("group_jid")
+  name        String
+  inviteUrl   String   @map("invite_url")
+  memberCount Int      @default(0) @map("member_count")
+  clickCount  Int      @default(0) @map("click_count")
+  isFull      Boolean  @default(false) @map("is_full")
+  isClosed    Boolean  @default(false) @map("is_closed")
+  sortOrder   Int      @default(0) @map("sort_order")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@unique([campaignId, groupJid])
+  @@map("whatsapp_groups")
+}
+
+model RedirectLink {
+  id          String   @id @default(uuid())
+  campaignId  String   @map("campaign_id")
+  slug        String   @unique
+  fallbackUrl String?  @map("fallback_url")
+  totalClicks Int      @default(0) @map("total_clicks")
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@map("redirect_links")
+}
+
+model ScheduledAction {
+  id           String              @id @default(uuid())
+  campaignId   String              @map("campaign_id")
+  actionType   ScheduledActionType @map("action_type")
+  payload      Json
+  scheduledFor DateTime            @map("scheduled_for")
+  status       JobStatus           @default(pending)
+  errorMessage String?             @map("error_message")
+  executedAt   DateTime?           @map("executed_at")
+  createdAt    DateTime            @default(now()) @map("created_at")
+
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@index([status, scheduledFor])
+  @@map("scheduled_actions")
+}
+
+model Contact {
+  id        String   @id @default(uuid())
+  phone     String   @unique
+  name      String?
+  tags      String[] @default([])
+  metadata  Json?
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  broadcastItems   BroadcastItem[]
+  funnelExecutions FunnelExecution[]
+
+  @@map("contacts")
+}
+
+model Broadcast {
+  id             String          @id @default(uuid())
+  name           String
+  status         BroadcastStatus @default(draft)
+  minDelaySec    Int             @default(15) @map("min_delay_sec")
+  maxDelaySec    Int             @default(45) @map("max_delay_sec")
+  messagePayload Json            @map("message_payload")
+  createdAt      DateTime        @default(now()) @map("created_at")
+  updatedAt      DateTime        @updatedAt @map("updated_at")
+
+  items BroadcastItem[]
+
+  @@map("broadcasts")
+}
+
+model BroadcastItem {
+  id           String              @id @default(uuid())
+  broadcastId  String              @map("broadcast_id")
+  contactId    String              @map("contact_id")
+  instanceId   String?             @map("instance_id")
+  status       BroadcastItemStatus @default(queued)
+  errorMessage String?             @map("error_message")
+  sentAt       DateTime?           @map("sent_at")
+  createdAt    DateTime            @default(now()) @map("created_at")
+
+  broadcast Broadcast @relation(fields: [broadcastId], references: [id], onDelete: Cascade)
+  contact   Contact   @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  instance  Instance? @relation(fields: [instanceId], references: [id], onDelete: SetNull)
+
+  @@index([broadcastId, status])
+  @@map("broadcast_items")
+}
+
+model Funnel {
+  id          String   @id @default(uuid())
+  name        String
+  folder      String   @default("Geral")
+  campaignId  String?  @map("campaign_id")
+  triggerType String   @default("manual") @map("trigger_type")
+  triggerKey  String?  @map("trigger_key")
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  nodes      FunnelNode[]
+  edges      FunnelEdge[]
+  executions FunnelExecution[]
+
+  @@index([folder])
+  @@map("funnels")
+}
+
+model FunnelNode {
+  id       String @id @default(uuid())
+  funnelId String @map("funnel_id")
+  type     String
+  label    String?
+  position Json
+  data     Json
+
+  funnel Funnel @relation(fields: [funnelId], references: [id], onDelete: Cascade)
+
+  @@map("funnel_nodes")
+}
+
+model FunnelEdge {
+  id           String  @id @default(uuid())
+  funnelId     String  @map("funnel_id")
+  sourceNodeId String  @map("source_node_id")
+  targetNodeId String  @map("target_node_id")
+  sourceHandle String? @map("source_handle")
+  label        String?
+
+  funnel Funnel @relation(fields: [funnelId], references: [id], onDelete: Cascade)
+
+  @@map("funnel_edges")
+}
+
+model FunnelExecution {
+  id            String                @id @default(uuid())
+  funnelId      String                @map("funnel_id")
+  contactId     String                @map("contact_id")
+  currentNodeId String?               @map("current_node_id")
+  status        FunnelExecutionStatus @default(running)
+  context       Json?
+  updatedAt     DateTime              @updatedAt @map("updated_at")
+  createdAt     DateTime              @default(now()) @map("created_at")
+
+  funnel  Funnel  @relation(fields: [funnelId], references: [id], onDelete: Cascade)
+  contact Contact @relation(fields: [contactId], references: [id], onDelete: Cascade)
+
+  @@index([contactId, status])
+  @@map("funnel_executions")
+}

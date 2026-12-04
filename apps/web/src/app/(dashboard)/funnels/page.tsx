@@ -1,0 +1,450 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import {
+  Folder,
+  FolderPlus,
+  Plus,
+  Copy,
+  Trash2,
+  GitBranch,
+  Search,
+  Sparkles,
+  ExternalLink,
+} from 'lucide-react';
+import { apiFetch } from '@/lib/api';
+
+interface FunnelSummary {
+  id: string;
+  name: string;
+  folder: string;
+  triggerType: string;
+  triggerKey?: string | null;
+  active: boolean;
+  updatedAt: string;
+  _count?: { nodes: number; executions: number };
+}
+
+const TRIGGER_LABELS: Record<string, { label: string; color: string }> = {
+  keyword: { label: 'Palavra-chave', color: 'bg-sky-50 text-sky-700 border-sky-200' },
+  group_join: { label: 'Entrou no Grupo', color: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+  checkout_pix: { label: 'PIX Pendente', color: 'bg-amber-50 text-amber-700 border-amber-200' },
+  checkout_abandoned: { label: 'Carrinho Abandonado', color: 'bg-rose-50 text-rose-700 border-rose-200' },
+  checkout_boleto: { label: 'Boleto Gerado', color: 'bg-orange-50 text-orange-700 border-orange-200' },
+  manual: { label: 'Manual / Disparo', color: 'bg-slate-100 text-slate-700 border-slate-200' },
+};
+
+export default function FunnelsDirectoryPage() {
+  const router = useRouter();
+  const [funnels, setFunnels] = useState<FunnelSummary[]>([]);
+  const [selectedFolder, setSelectedFolder] = useState<string>('ALL');
+  const [customFolders, setCustomFolders] = useState<string[]>(['Geral', 'Lançamento Abril', 'Recuperação Checkout']);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [search, setSearch] = useState('');
+  const [showCreateModal, setShowCreateModal] = useState(false);
+
+  // Create modal state
+  const [newName, setNewName] = useState('');
+  const [newFolder, setNewFolder] = useState('Geral');
+  const [newTrigger, setNewTrigger] = useState('keyword');
+  const [newTemplate, setNewTemplate] = useState<'blank' | 'pix' | 'welcome'>('welcome');
+
+  async function loadFunnels() {
+    const res = await apiFetch<{ funnels: FunnelSummary[] }>('/api/funnels');
+    setFunnels(res.funnels);
+    const dbFolders = Array.from(new Set(res.funnels.map((f) => f.folder || 'Geral')));
+    setCustomFolders((prev) => Array.from(new Set([...prev, ...dbFolders])));
+  }
+
+  useEffect(() => {
+    loadFunnels().catch(() => {});
+  }, []);
+
+  function handleAddFolder(e: React.FormEvent) {
+    e.preventDefault();
+    const clean = newFolderName.trim();
+    if (!clean) return;
+    setCustomFolders((prev) => Array.from(new Set([...prev, clean])));
+    setSelectedFolder(clean);
+    setNewFolderName('');
+  }
+
+  async function handleToggle(id: string) {
+    await apiFetch(`/api/funnels/${id}/toggle`, { method: 'PATCH', body: JSON.stringify({}) });
+    await loadFunnels();
+  }
+
+  async function handleDuplicate(id: string) {
+    await apiFetch(`/api/funnels/${id}/duplicate`, { method: 'POST', body: JSON.stringify({}) });
+    await loadFunnels();
+  }
+
+  async function handleDelete(id: string) {
+    await apiFetch(`/api/funnels/${id}`, { method: 'DELETE' });
+    await loadFunnels();
+  }
+
+  async function handleCreateFunnel(e: React.FormEvent) {
+    e.preventDefault();
+
+    const templates = {
+      blank: {
+        nodes: [
+          { id: 'n_start', type: 'start', label: 'Início', position: { x: 250, y: 40 }, data: {} },
+          { id: 'n_msg1', type: 'message', label: 'Mensagem 1', position: { x: 250, y: 180 }, data: { text: '{Oi|Olá} {{nome}}!' } },
+        ],
+        edges: [{ sourceNodeId: 'n_start', targetNodeId: 'n_msg1', sourceHandle: null }],
+      },
+      welcome: {
+        nodes: [
+          { id: 'n_start', type: 'start', label: 'Entrou no Grupo / Palavra-chave', position: { x: 250, y: 40 }, data: {} },
+          { id: 'n_msg1', type: 'message', label: 'Boas-vindas VIP', position: { x: 250, y: 170 }, data: { text: '{Oi|Olá} {{nome}}! Que bom ter você no lançamento.' } },
+          { id: 'n_delay', type: 'delay', label: 'Espera 3 min', position: { x: 250, y: 310 }, data: { seconds: 180 } },
+          { id: 'n_menu', type: 'menu', label: 'Pergunta de Qualificação', position: { x: 250, y: 440 }, data: { text: 'Você já garantiu sua vaga?', choices: ['Sim', 'Ainda não'], waitForReply: true } },
+        ],
+        edges: [
+          { sourceNodeId: 'n_start', targetNodeId: 'n_msg1', sourceHandle: null },
+          { sourceNodeId: 'n_msg1', targetNodeId: 'n_delay', sourceHandle: null },
+          { sourceNodeId: 'n_delay', targetNodeId: 'n_menu', sourceHandle: null },
+        ],
+      },
+      pix: {
+        nodes: [
+          { id: 'n_start', type: 'start', label: 'PIX Pendente', position: { x: 250, y: 40 }, data: {} },
+          { id: 'n_delay', type: 'delay', label: 'Espera 15 min', position: { x: 250, y: 170 }, data: { seconds: 900 } },
+          { id: 'n_msg1', type: 'message', label: 'Lembrete + PIX Copia e Cola', position: { x: 250, y: 300 }, data: { text: '{Oi|Olá} {{nome}}, seu PIX para {{produto}} ainda está ativo! Copie abaixo:\n\n{{pix_copia_cola}}' } },
+        ],
+        edges: [
+          { sourceNodeId: 'n_start', targetNodeId: 'n_delay', sourceHandle: null },
+          { sourceNodeId: 'n_delay', targetNodeId: 'n_msg1', sourceHandle: null },
+        ],
+      },
+    };
+
+    const tpl = templates[newTemplate];
+    const res = await apiFetch<{ funnel: FunnelSummary }>('/api/funnels', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: newName,
+        folder: newFolder,
+        triggerType: newTemplate === 'pix' ? 'checkout_pix' : newTrigger,
+        active: true,
+        nodes: tpl.nodes,
+        edges: tpl.edges,
+      }),
+    });
+
+    setShowCreateModal(false);
+    router.push(`/funnels/${res.funnel.id}`);
+  }
+
+  const filtered = funnels.filter((f) => {
+    const matchFolder = selectedFolder === 'ALL' || f.folder === selectedFolder;
+    const matchSearch = !search || f.name.toLowerCase().includes(search.toLowerCase());
+    return matchFolder && matchSearch;
+  });
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-lg font-semibold tracking-tight text-zinc-100">
+            Fluxos &amp; Funis 1x1
+          </h1>
+          <p className="text-xs text-zinc-500">
+            Organize seus fluxos em pastas por lançamento ou produto e edite em tela cheia.
+          </p>
+        </div>
+        <button
+          onClick={() => {
+            setNewFolder(selectedFolder === 'ALL' ? 'Geral' : selectedFolder);
+            setShowCreateModal(true);
+          }}
+          className="flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
+        >
+          <Plus className="h-3.5 w-3.5" /> Criar Novo Fluxo
+        </button>
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-12">
+        {/* Left Folders Sidebar */}
+        <div className="lg:col-span-3 space-y-3 rounded-xl border border-zinc-800/80 bg-[#111113] p-4 h-fit">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+            Pastas / Campanhas
+          </div>
+
+          <div className="space-y-1">
+            <button
+              onClick={() => setSelectedFolder('ALL')}
+              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+                selectedFolder === 'ALL'
+                  ? 'bg-zinc-800 text-zinc-100'
+                  : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'
+              }`}
+            >
+              <span className="flex items-center gap-2">
+                <GitBranch className="h-3.5 w-3.5" /> Todos os Fluxos
+              </span>
+              <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-400">
+                {funnels.length}
+              </span>
+            </button>
+
+            {customFolders.map((folder) => {
+              const count = funnels.filter((f) => f.folder === folder).length;
+              return (
+                <button
+                  key={folder}
+                  onClick={() => setSelectedFolder(folder)}
+                  className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+                    selectedFolder === folder
+                      ? 'bg-zinc-800 text-zinc-100'
+                      : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'
+                  }`}
+                >
+                  <span className="flex items-center gap-2 truncate">
+                    <Folder className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">{folder}</span>
+                  </span>
+                  <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-400">
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <form onSubmit={handleAddFolder} className="pt-2 border-t border-zinc-800/80 flex gap-1.5">
+            <input
+              type="text"
+              value={newFolderName}
+              onChange={(e) => setNewFolderName(e.target.value)}
+              placeholder="Nova pasta..."
+              className="flex-1 rounded-lg border border-zinc-800 bg-[#09090b] px-2.5 py-1.5 text-xs text-zinc-200 outline-none focus:border-emerald-500"
+            />
+            <button
+              type="submit"
+              className="rounded-lg bg-zinc-800 p-1.5 text-zinc-200 hover:bg-zinc-700"
+              title="Criar Pasta"
+            >
+              <FolderPlus className="h-3.5 w-3.5" />
+            </button>
+          </form>
+        </div>
+
+        {/* Right Flows Table */}
+        <div className="lg:col-span-9 space-y-4">
+          <div className="flex items-center gap-2 rounded-xl border border-zinc-800/80 bg-[#111113] px-3.5 py-2">
+            <Search className="h-4 w-4 text-zinc-500" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Buscar fluxo por nome..."
+              className="w-full bg-transparent text-xs text-zinc-200 outline-none placeholder:text-zinc-600"
+            />
+          </div>
+
+          {filtered.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-zinc-800 bg-[#111113] p-12 text-center">
+              <Sparkles className="mx-auto h-7 w-7 text-emerald-500/70" />
+              <h3 className="mt-3 text-sm font-medium text-zinc-200">
+                Nenhum fluxo nesta pasta ainda
+              </h3>
+              <p className="mt-1 text-xs text-zinc-500">
+                Crie um fluxo do zero ou comece de um template pronto de Lançamento / PIX.
+              </p>
+              <button
+                onClick={() => setShowCreateModal(true)}
+                className="mt-4 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
+              >
+                + Criar Primeiro Fluxo
+              </button>
+            </div>
+          ) : (
+            <div className="overflow-hidden rounded-xl border border-zinc-800/80 bg-[#111113]">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-zinc-800/80 bg-zinc-900/50 text-[11px] uppercase text-zinc-500">
+                  <tr>
+                    <th className="px-4 py-2.5">Status</th>
+                    <th className="px-4 py-2.5">Fluxo</th>
+                    <th className="px-4 py-2.5">Pasta</th>
+                    <th className="px-4 py-2.5">Gatilho</th>
+                    <th className="px-4 py-2.5 text-right">Ações</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-800/60">
+                  {filtered.map((f) => {
+                    const trig = TRIGGER_LABELS[f.triggerType] || TRIGGER_LABELS.manual;
+                    return (
+                      <tr key={f.id} className="hover:bg-zinc-900/40">
+                        <td className="px-4 py-3">
+                          <button
+                            onClick={() => handleToggle(f.id)}
+                            className={`relative inline-flex h-4 w-8 items-center rounded-full transition ${
+                              f.active ? 'bg-emerald-500' : 'bg-zinc-700'
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-3 w-3 transform rounded-full bg-white transition ${
+                                f.active ? 'translate-x-4' : 'translate-x-0.5'
+                              }`}
+                            />
+                          </button>
+                        </td>
+                        <td className="px-4 py-3">
+                          <Link
+                            href={`/funnels/${f.id}`}
+                            className="font-medium text-zinc-100 hover:text-emerald-400"
+                          >
+                            {f.name}
+                          </Link>
+                          <div className="text-[11px] text-zinc-500">
+                            {f._count?.nodes || 0} blocos · {f._count?.executions || 0} execuções
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <span className="inline-flex items-center gap-1 rounded bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-300">
+                            <Folder className="h-3 w-3 text-zinc-500" /> {f.folder}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3">
+                          <span className="rounded border border-zinc-700 bg-zinc-800/80 px-2 py-0.5 text-[11px] text-zinc-300">
+                            {trig.label}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            <Link
+                              href={`/funnels/${f.id}`}
+                              className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:bg-zinc-700"
+                            >
+                              Editar <ExternalLink className="h-3 w-3" />
+                            </Link>
+                            <button
+                              onClick={() => handleDuplicate(f.id)}
+                              className="rounded-md p-1.5 text-zinc-400 hover:bg-zinc-800"
+                              title="Duplicar"
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              onClick={() => handleDelete(f.id)}
+                              className="rounded-md p-1.5 text-rose-400 hover:bg-rose-500/10"
+                              title="Excluir"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Create Funnel Modal */}
+      {showCreateModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <form
+            onSubmit={handleCreateFunnel}
+            className="w-full max-w-md space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-xl"
+          >
+            <h2 className="text-lg font-bold text-slate-900">Novo Fluxo de Automação</h2>
+
+            <div>
+              <label className="text-xs font-semibold text-slate-700">Nome do Fluxo</label>
+              <input
+                type="text"
+                required
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                placeholder="Ex: Recuperação PIX 15min"
+                className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-semibold text-slate-700">Pasta / Campanha</label>
+                <select
+                  value={newFolder}
+                  onChange={(e) => setNewFolder(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900"
+                >
+                  {customFolders.map((f) => (
+                    <option key={f} value={f}>
+                      {f}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-700">Gatilho</label>
+                <select
+                  value={newTrigger}
+                  onChange={(e) => setNewTrigger(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900"
+                >
+                  <option value="keyword">Palavra-chave</option>
+                  <option value="group_join">Entrou no Grupo</option>
+                  <option value="checkout_pix">PIX Pendente</option>
+                  <option value="checkout_abandoned">Carrinho Abandonado</option>
+                  <option value="manual">Manual / Disparo</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold text-slate-700">Começar de um Modelo</label>
+              <div className="mt-1.5 grid grid-cols-3 gap-2">
+                {(
+                  [
+                    ['welcome', 'Boas-vindas VIP'],
+                    ['pix', 'Recuperar PIX'],
+                    ['blank', 'Em branco'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    type="button"
+                    key={key}
+                    onClick={() => setNewTemplate(key)}
+                    className={`rounded-xl border px-2 py-2 text-xs font-semibold ${
+                      newTemplate === key
+                        ? 'border-emerald-500 bg-emerald-50 text-emerald-700'
+                        : 'border-slate-200 bg-slate-50 text-slate-600'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(false)}
+                className="rounded-xl bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-600"
+              >
+                Criar &amp; Abrir Editor →
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}
