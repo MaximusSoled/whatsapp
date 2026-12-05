@@ -15,6 +15,7 @@ import { schedulerRoutes } from './modules/scheduler/scheduler.routes.js';
 import { broadcastsRoutes } from './modules/broadcasts/broadcasts.routes.js';
 import { funnelsRoutes } from './modules/funnels/funnels.routes.js';
 import { analyticsRoutes } from './modules/analytics/analytics.routes.js';
+import { leadsRoutes } from './modules/leads/leads.routes.js';
 
 const app = Fastify({
   logger: true,
@@ -74,6 +75,7 @@ await app.register(schedulerRoutes);
 await app.register(broadcastsRoutes);
 await app.register(funnelsRoutes);
 await app.register(analyticsRoutes);
+await app.register(leadsRoutes);
 
 const port = Number(process.env.PORT || 3333);
 

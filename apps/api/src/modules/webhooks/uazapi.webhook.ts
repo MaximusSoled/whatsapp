@@ -3,6 +3,7 @@ import { prisma } from '../../lib/prisma.js';
 import { renderMessageTemplate } from '../../lib/text-utils.js';
 import { UazapiProvider } from '../../providers/uazapi.provider.js';
 import { startFunnelExecution, stepFunnelExecution } from '../funnels/funnel-engine.js';
+import { extractTrackingFromMessage, trackLeadEvent } from '../leads/tracking.service.js';
 
 interface UazapiWebhookPayload {
   event?: string;
@@ -81,6 +82,24 @@ export async function uazapiWebhookRoutes(app: FastifyInstance) {
             continue;
           }
 
+          if (isJoin) {
+            await trackLeadEvent({
+              phone,
+              eventType: 'group_join',
+              title: `Entrou no grupo ${dbGroup.name}`,
+              origin: 'whatsapp_group',
+              metadata: { groupJid: dbGroup.groupJid, groupName: dbGroup.name, campaignId: dbGroup.campaignId },
+            }).catch(() => {});
+          } else if (isLeave) {
+            await trackLeadEvent({
+              phone,
+              eventType: 'group_leave',
+              title: `Saiu do grupo ${dbGroup.name}`,
+              origin: 'whatsapp_group',
+              metadata: { groupJid: dbGroup.groupJid, groupName: dbGroup.name, campaignId: dbGroup.campaignId },
+            }).catch(() => {});
+          }
+
           if (isJoin && dbGroup.campaign.welcomeMessage) {
             const text = renderMessageTemplate(dbGroup.campaign.welcomeMessage, {
               grupo: dbGroup.name,
@@ -127,11 +146,33 @@ export async function uazapiWebhookRoutes(app: FastifyInstance) {
       const text = body.message.text.trim();
 
       if (phone) {
+        const msgTracking = extractTrackingFromMessage(text);
         const contact = await prisma.contact.upsert({
           where: { phone },
-          update: {},
-          create: { phone },
+          update: {
+            lastEventAt: new Date(),
+            ...(msgTracking.utmSource ? { utmSource: msgTracking.utmSource } : {}),
+            ...(msgTracking.utmMedium ? { utmMedium: msgTracking.utmMedium } : {}),
+            ...(msgTracking.utmCampaign ? { utmCampaign: msgTracking.utmCampaign } : {}),
+          },
+          create: {
+            phone,
+            origin: msgTracking.utmSource ? 'whatsapp_utm_msg' : 'whatsapp_direct',
+            utmSource: msgTracking.utmSource,
+            utmMedium: msgTracking.utmMedium,
+            utmCampaign: msgTracking.utmCampaign,
+            lastEventAt: new Date(),
+          },
         });
+
+        await trackLeadEvent({
+          contactId: contact.id,
+          eventType: 'message_received',
+          title: `Mensagem recebida: "${text.slice(0, 80)}${text.length > 80 ? '...' : ''}"`,
+          origin: msgTracking.utmSource ? 'whatsapp_utm_msg' : 'whatsapp_direct',
+          tracking: msgTracking,
+          metadata: { text },
+        }).catch(() => {});
 
         const waitingExecution = await prisma.funnelExecution.findFirst({
           where: { contactId: contact.id, status: 'waiting_reply' },
@@ -152,6 +193,12 @@ export async function uazapiWebhookRoutes(app: FastifyInstance) {
               ? await prisma.instance.findFirst({ where: { apiToken: token } })
               : null;
             await startFunnelExecution(matched.id, contact.id, inst?.id);
+            await trackLeadEvent({
+              contactId: contact.id,
+              eventType: 'funnel_started',
+              title: `Funil iniciado por palavra-chave: ${matched.name}`,
+              metadata: { funnelId: matched.id, keyword: matched.triggerKey },
+            }).catch(() => {});
           }
         }
       }

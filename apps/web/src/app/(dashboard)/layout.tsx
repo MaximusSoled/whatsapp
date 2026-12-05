@@ -9,6 +9,7 @@ import {
   Users,
   Send,
   GitBranch,
+  UserCheck,
   LogOut,
   Menu,
   X,
@@ -129,6 +130,16 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
               <span className="flex items-center gap-2.5">
                 <GitBranch className="h-4 w-4 text-zinc-400" />
                 Fluxos &amp; Funis
+              </span>
+            </Link>
+            <Link
+              href="/leads"
+              onClick={() => setSidebarOpen(false)}
+              className={navLinkClass(pathname.startsWith('/leads'))}
+            >
+              <span className="flex items-center gap-2.5">
+                <UserCheck className="h-4 w-4 text-zinc-400" />
+                Leads &amp; CRM
               </span>
             </Link>
           </div>

@@ -1,6 +1,11 @@
 import type { FastifyInstance } from 'fastify';
 import { prisma } from '../../lib/prisma.js';
 import { startFunnelExecution } from '../funnels/funnel-engine.js';
+import {
+  extractTrackingParams,
+  trackLeadEvent,
+  type TrackingParams,
+} from '../leads/tracking.service.js';
 
 type CheckoutEventType =
   | 'abandoned_cart'
@@ -13,10 +18,13 @@ interface NormalizedCheckoutEvent {
   eventType: CheckoutEventType;
   phone: string;
   name?: string;
+  email?: string;
   productName?: string;
+  amountCents?: number;
   pixCode?: string;
   boletoUrl?: string;
   checkoutUrl?: string;
+  tracking?: TrackingParams;
 }
 
 export function normalizeCheckoutPayload(
@@ -60,21 +68,31 @@ export function normalizeCheckoutPayload(
   );
   const phone = rawPhone.replace(/\D/g, '');
   const name = String(buyer.name || buyer.full_name || data.name || '').trim() || undefined;
+  const email = String(buyer.email || data.email || '').trim() || undefined;
 
   const product = (data.product as Record<string, unknown>) || (data.Product as Record<string, unknown>);
   const productName = String(product?.name || product?.product_name || data.product_name || '').trim() || undefined;
 
   const purchase = (data.purchase as Record<string, unknown>) || data;
   const payment = (purchase.payment as Record<string, unknown>) || purchase;
+  const priceObj = (purchase.price as Record<string, unknown>) || {};
+  const rawValue = Number(priceObj.value || purchase.value || data.amount || data.price || 0);
+  const amountCents = rawValue > 0 ? Math.round(rawValue < 1000 ? rawValue * 100 : rawValue) : undefined;
+
+  const trackingSource = (data.tracking as Record<string, unknown>) || (purchase.tracking as Record<string, unknown>) || data;
+  const tracking = extractTrackingParams({ ...body, ...data, ...trackingSource });
 
   return {
     eventType,
     phone,
     name,
+    email,
     productName,
+    amountCents,
     pixCode: String(payment.pix_qrcode || payment.pix_code || data.pix_copia_cola || '') || undefined,
     boletoUrl: String(payment.billet_url || payment.boleto_url || data.link_boleto || '') || undefined,
     checkoutUrl: String(data.checkout_url || payment.checkout_url || '') || undefined,
+    tracking,
   };
 }
 
@@ -92,6 +110,7 @@ export async function checkoutWebhookRoutes(app: FastifyInstance) {
       where: { phone: normalized.phone },
       update: {
         ...(normalized.name ? { name: normalized.name } : {}),
+        ...(normalized.email ? { email: normalized.email } : {}),
         metadata: {
           lastProvider: provider,
           produto: normalized.productName,
@@ -103,6 +122,8 @@ export async function checkoutWebhookRoutes(app: FastifyInstance) {
       create: {
         phone: normalized.phone,
         name: normalized.name,
+        email: normalized.email,
+        origin: `checkout_${provider}`,
         metadata: {
           lastProvider: provider,
           produto: normalized.productName,
@@ -110,6 +131,31 @@ export async function checkoutWebhookRoutes(app: FastifyInstance) {
           link_boleto: normalized.boletoUrl,
           checkout_url: normalized.checkoutUrl,
         },
+      },
+    });
+
+    const eventTitles: Record<CheckoutEventType, string> = {
+      abandoned_cart: `Abandonou checkout (${provider})`,
+      pix_pending: `Gerou PIX (${provider})`,
+      boleto_pending: `Gerou Boleto (${provider})`,
+      purchase_approved: `Compra aprovada (${provider})${normalized.productName ? ` — ${normalized.productName}` : ''}`,
+      unknown: `Evento checkout (${provider})`,
+    };
+
+    await trackLeadEvent({
+      contactId: contact.id,
+      phone: normalized.phone,
+      name: normalized.name,
+      email: normalized.email,
+      origin: `checkout_${provider}`,
+      eventType: normalized.eventType === 'unknown' ? 'checkout_event' : normalized.eventType,
+      title: eventTitles[normalized.eventType],
+      ltvAddCents: normalized.eventType === 'purchase_approved' ? normalized.amountCents : undefined,
+      tracking: normalized.tracking,
+      metadata: {
+        provider,
+        productName: normalized.productName,
+        amountCents: normalized.amountCents,
       },
     });
 

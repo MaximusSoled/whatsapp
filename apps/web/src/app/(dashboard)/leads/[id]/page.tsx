@@ -1,0 +1,483 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { useParams } from 'next/navigation';
+import Link from 'next/link';
+import {
+  ArrowLeft,
+  Phone,
+  Mail,
+  Tag,
+  Plus,
+  X,
+  GitBranch,
+  MousePointerClick,
+  MessageSquare,
+  ShoppingCart,
+  CheckCircle2,
+  Users,
+  StickyNote,
+  Globe,
+  Play,
+} from 'lucide-react';
+import { apiFetch } from '@/lib/api';
+
+interface LeadEventItem {
+  id: string;
+  eventType: string;
+  title: string;
+  source?: string | null;
+  utmSource?: string | null;
+  utmMedium?: string | null;
+  utmCampaign?: string | null;
+  utmContent?: string | null;
+  fbclid?: string | null;
+  gclid?: string | null;
+  url?: string | null;
+  metadata?: Record<string, unknown> | null;
+  createdAt: string;
+}
+
+interface LeadDetail {
+  id: string;
+  phone: string;
+  name?: string | null;
+  email?: string | null;
+  origin?: string | null;
+  utmSource?: string | null;
+  utmMedium?: string | null;
+  utmCampaign?: string | null;
+  utmContent?: string | null;
+  utmTerm?: string | null;
+  fbclid?: string | null;
+  gclid?: string | null;
+  referrer?: string | null;
+  landingUrl?: string | null;
+  ipAddress?: string | null;
+  ltvCents: number;
+  tags: string[];
+  customFields?: Record<string, unknown> | null;
+  createdAt: string;
+  lastEventAt?: string | null;
+  events: LeadEventItem[];
+  funnelExecutions: {
+    id: string;
+    status: string;
+    createdAt: string;
+    funnel: { id: string; name: string };
+  }[];
+}
+
+interface FunnelOption {
+  id: string;
+  name: string;
+}
+
+export default function LeadProfilePage() {
+  const { id } = useParams<{ id: string }>();
+  const [lead, setLead] = useState<LeadDetail | null>(null);
+  const [funnels, setFunnels] = useState<FunnelOption[]>([]);
+  const [selectedFunnelId, setSelectedFunnelId] = useState('');
+  const [newTag, setNewTag] = useState('');
+  const [noteText, setNoteText] = useState('');
+  const [editingName, setEditingName] = useState('');
+  const [editingEmail, setEditingEmail] = useState('');
+  const [msg, setMsg] = useState('');
+
+  async function loadLead() {
+    const res = await apiFetch<{ lead: LeadDetail; availableFunnels: FunnelOption[] }>(
+      `/api/leads/${id}`,
+    );
+    setLead(res.lead);
+    setFunnels(res.availableFunnels || []);
+    setEditingName(res.lead.name || '');
+    setEditingEmail(res.lead.email || '');
+    if (!selectedFunnelId && res.availableFunnels?.length) {
+      setSelectedFunnelId(res.availableFunnels[0].id);
+    }
+  }
+
+  useEffect(() => {
+    loadLead().catch(() => {});
+  }, [id]);
+
+  async function handleSaveProfile(e: React.FormEvent) {
+    e.preventDefault();
+    await apiFetch(`/api/leads/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        name: editingName.trim() || null,
+        email: editingEmail.trim() || null,
+      }),
+    });
+    setMsg('Dados da ficha atualizados!');
+    await loadLead();
+  }
+
+  async function handleAddTag(e: React.FormEvent) {
+    e.preventDefault();
+    if (!lead || !newTag.trim()) return;
+    const nextTags = Array.from(new Set([...lead.tags, newTag.trim()]));
+    await apiFetch(`/api/leads/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ tags: nextTags }),
+    });
+    setNewTag('');
+    await loadLead();
+  }
+
+  async function handleRemoveTag(tagToRemove: string) {
+    if (!lead) return;
+    const nextTags = lead.tags.filter((t) => t !== tagToRemove);
+    await apiFetch(`/api/leads/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ tags: nextTags }),
+    });
+    await loadLead();
+  }
+
+  async function handleAddNote(e: React.FormEvent) {
+    e.preventDefault();
+    if (!noteText.trim()) return;
+    await apiFetch(`/api/leads/${id}/notes`, {
+      method: 'POST',
+      body: JSON.stringify({ text: noteText.trim() }),
+    });
+    setNoteText('');
+    await loadLead();
+  }
+
+  async function handleTriggerFunnel() {
+    if (!selectedFunnelId) return;
+    await apiFetch(`/api/leads/${id}/trigger-funnel`, {
+      method: 'POST',
+      body: JSON.stringify({ funnelId: selectedFunnelId }),
+    });
+    setMsg('Funil disparado para este lead!');
+    await loadLead();
+  }
+
+  const formatBRL = (cents: number) =>
+    (cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+
+  function getEventIcon(type: string) {
+    switch (type) {
+      case 'link_click':
+      case 'page_view':
+        return <MousePointerClick className="h-3.5 w-3.5 text-sky-400" />;
+      case 'group_join':
+      case 'group_leave':
+        return <Users className="h-3.5 w-3.5 text-violet-400" />;
+      case 'message_received':
+        return <MessageSquare className="h-3.5 w-3.5 text-emerald-400" />;
+      case 'funnel_started':
+      case 'funnel_completed':
+        return <GitBranch className="h-3.5 w-3.5 text-amber-400" />;
+      case 'purchase_approved':
+        return <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />;
+      case 'pix_pending':
+      case 'abandoned_cart':
+      case 'boleto_pending':
+        return <ShoppingCart className="h-3.5 w-3.5 text-rose-400" />;
+      default:
+        return <StickyNote className="h-3.5 w-3.5 text-zinc-400" />;
+    }
+  }
+
+  if (!lead) return <p className="text-sm text-zinc-500">Carregando ficha do lead...</p>;
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <Link
+            href="/leads"
+            className="rounded-lg border border-zinc-800 bg-[#111113] p-2 text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </Link>
+          <div className="flex h-10 w-10 items-center justify-center rounded-full border border-zinc-800 bg-[#111113] text-sm font-semibold text-zinc-100">
+            {(lead.name || lead.phone).slice(0, 2).toUpperCase()}
+          </div>
+          <div>
+            <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
+              {lead.name || 'Lead sem nome'}
+            </h1>
+            <p className="font-mono text-xs text-zinc-500">
+              {lead.phone} • LTV: <span className="text-emerald-400">{formatBRL(lead.ltvCents)}</span>
+            </p>
+          </div>
+        </div>
+
+        {/* Quick Funnel Trigger */}
+        {funnels.length > 0 && (
+          <div className="flex items-center gap-2">
+            <select
+              value={selectedFunnelId}
+              onChange={(e) => setSelectedFunnelId(e.target.value)}
+              className="rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-200 focus:border-zinc-700 focus:outline-none"
+            >
+              {funnels.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.name}
+                </option>
+              ))}
+            </select>
+            <button
+              onClick={handleTriggerFunnel}
+              className="flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
+            >
+              <Play className="h-3.5 w-3.5" /> Disparar Funil
+            </button>
+          </div>
+        )}
+      </div>
+
+      {msg && (
+        <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/10 px-4 py-2 text-xs text-emerald-400">
+          {msg}
+        </div>
+      )}
+
+      {/* 2-Column 360 Profile Layout */}
+      <div className="grid gap-6 lg:grid-cols-12">
+        {/* Left Column: Profile, Tags, Attribution/UTM */}
+        <div className="space-y-5 lg:col-span-4">
+          {/* Dados Básicos */}
+          <form
+            onSubmit={handleSaveProfile}
+            className="space-y-3 rounded-xl border border-zinc-800/80 bg-[#111113] p-5"
+          >
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+              Dados da Ficha
+            </h2>
+            <div>
+              <label className="text-[11px] text-zinc-500">Nome</label>
+              <input
+                type="text"
+                value={editingName}
+                onChange={(e) => setEditingName(e.target.value)}
+                placeholder="Nome do lead"
+                className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100 focus:border-zinc-700 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-zinc-500">E-mail</label>
+              <div className="relative mt-1">
+                <Mail className="absolute left-2.5 top-2 h-3.5 w-3.5 text-zinc-500" />
+                <input
+                  type="email"
+                  value={editingEmail}
+                  onChange={(e) => setEditingEmail(e.target.value)}
+                  placeholder="email@exemplo.com"
+                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 py-1.5 pl-8 pr-3 text-xs text-zinc-100 focus:border-zinc-700 focus:outline-none"
+                />
+              </div>
+            </div>
+            <div className="flex items-center justify-between pt-1 text-[11px] text-zinc-500">
+              <span className="flex items-center gap-1">
+                <Phone className="h-3 w-3" /> {lead.phone}
+              </span>
+              <button
+                type="submit"
+                className="rounded-md border border-zinc-700 bg-zinc-800 px-3 py-1 text-[11px] font-medium text-zinc-200 hover:bg-zinc-700"
+              >
+                Salvar
+              </button>
+            </div>
+          </form>
+
+          {/* Tags */}
+          <div className="space-y-3 rounded-xl border border-zinc-800/80 bg-[#111113] p-5">
+            <h2 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
+              <Tag className="h-3.5 w-3.5" /> Tags
+            </h2>
+            <div className="flex flex-wrap gap-1.5">
+              {lead.tags.length === 0 ? (
+                <span className="text-xs text-zinc-600">Sem tags</span>
+              ) : (
+                lead.tags.map((tag) => (
+                  <span
+                    key={tag}
+                    className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 text-[11px] text-zinc-300"
+                  >
+                    {tag}
+                    <button
+                      onClick={() => handleRemoveTag(tag)}
+                      className="text-zinc-500 hover:text-rose-400"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))
+              )}
+            </div>
+            <form onSubmit={handleAddTag} className="flex gap-2">
+              <input
+                type="text"
+                value={newTag}
+                onChange={(e) => setNewTag(e.target.value)}
+                placeholder="Nova tag (ex: vip, quente)"
+                className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-700 focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-700"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </form>
+          </div>
+
+          {/* Atribuição & UTMs */}
+          <div className="space-y-2.5 rounded-xl border border-zinc-800/80 bg-[#111113] p-5">
+            <h2 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
+              <Globe className="h-3.5 w-3.5 text-sky-400" /> Rastreamento &amp; UTMs
+            </h2>
+            <div className="space-y-1.5 text-xs">
+              {[
+                ['Origem', lead.origin],
+                ['utm_source', lead.utmSource],
+                ['utm_medium', lead.utmMedium],
+                ['utm_campaign', lead.utmCampaign],
+                ['utm_content', lead.utmContent],
+                ['utm_term', lead.utmTerm],
+                ['fbclid / Meta', lead.fbclid],
+                ['gclid / Google', lead.gclid],
+                ['Referrer', lead.referrer],
+                ['Landing URL', lead.landingUrl],
+              ].map(([label, val]) => (
+                <div
+                  key={label}
+                  className="flex items-center justify-between gap-2 border-b border-zinc-800/50 py-1 last:border-0"
+                >
+                  <span className="text-zinc-500">{label}</span>
+                  <span className="max-w-[180px] truncate font-mono text-[11px] text-zinc-200">
+                    {val || '—'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Funis Executados */}
+          <div className="space-y-2.5 rounded-xl border border-zinc-800/80 bg-[#111113] p-5">
+            <h2 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
+              <GitBranch className="h-3.5 w-3.5 text-amber-400" /> Funis ({lead.funnelExecutions.length})
+            </h2>
+            {lead.funnelExecutions.length === 0 ? (
+              <p className="text-xs text-zinc-600">Nenhum funil executado.</p>
+            ) : (
+              <div className="space-y-2">
+                {lead.funnelExecutions.map((exec) => (
+                  <div
+                    key={exec.id}
+                    className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs"
+                  >
+                    <span className="font-medium text-zinc-200">{exec.funnel.name}</span>
+                    <span className="rounded border border-zinc-800 bg-[#111113] px-2 py-0.5 text-[10px] text-zinc-400">
+                      {exec.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Right Column: Lead Journey Timeline */}
+        <div className="space-y-5 lg:col-span-8">
+          {/* Add Note */}
+          <form
+            onSubmit={handleAddNote}
+            className="flex gap-2 rounded-xl border border-zinc-800/80 bg-[#111113] p-4"
+          >
+            <input
+              type="text"
+              value={noteText}
+              onChange={(e) => setNoteText(e.target.value)}
+              placeholder="Adicionar observação manual na ficha do lead..."
+              className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-700 focus:outline-none"
+            />
+            <button
+              type="submit"
+              className="rounded-lg border border-zinc-700 bg-zinc-800 px-4 py-2 text-xs font-medium text-zinc-100 hover:bg-zinc-700"
+            >
+              Registrar Nota
+            </button>
+          </form>
+
+          {/* Timeline */}
+          <div className="rounded-xl border border-zinc-800/80 bg-[#111113] p-5">
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-zinc-100">
+                Caminho &amp; Linha do Tempo ({lead.events.length} eventos)
+              </h2>
+              <span className="text-[11px] text-zinc-500">
+                Criado em {new Date(lead.createdAt).toLocaleString('pt-BR')}
+              </span>
+            </div>
+
+            {lead.events.length === 0 ? (
+              <p className="py-8 text-center text-xs text-zinc-500">
+                Nenhum evento registrado na linha do tempo deste lead ainda.
+              </p>
+            ) : (
+              <div className="relative space-y-4 pl-6 before:absolute before:bottom-2 before:left-[11px] before:top-2 before:w-px before:bg-zinc-800">
+                {lead.events.map((ev) => (
+                  <div key={ev.id} className="relative">
+                    <div className="absolute -left-6 top-1 flex h-6 w-6 items-center justify-center rounded-full border border-zinc-800 bg-zinc-950">
+                      {getEventIcon(ev.eventType)}
+                    </div>
+
+                    <div className="rounded-lg border border-zinc-800/80 bg-zinc-950 p-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-zinc-100">{ev.title}</span>
+                        <span className="text-[11px] text-zinc-500">
+                          {new Date(ev.createdAt).toLocaleString('pt-BR')}
+                        </span>
+                      </div>
+
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        <span className="rounded border border-zinc-800 bg-[#111113] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
+                          {ev.eventType}
+                        </span>
+                        {ev.utmSource && (
+                          <span className="rounded bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-400">
+                            utm_source: {ev.utmSource}
+                          </span>
+                        )}
+                        {ev.utmCampaign && (
+                          <span className="rounded bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-400">
+                            utm_campaign: {ev.utmCampaign}
+                          </span>
+                        )}
+                        {ev.fbclid && (
+                          <span className="rounded bg-indigo-500/10 px-1.5 py-0.5 text-[10px] text-indigo-400">
+                            fbclid
+                          </span>
+                        )}
+                        {ev.gclid && (
+                          <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-400">
+                            gclid
+                          </span>
+                        )}
+                      </div>
+
+                      {ev.url && (
+                        <p className="mt-1.5 truncate font-mono text-[10px] text-zinc-500">
+                          {ev.url}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

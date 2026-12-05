@@ -154,17 +154,36 @@ model ScheduledAction {
 }
 
 model Contact {
-  id        String   @id @default(uuid())
-  phone     String   @unique
-  name      String?
-  tags      String[] @default([])
-  metadata  Json?
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
+  id           String    @id @default(uuid())
+  phone        String    @unique
+  name         String?
+  email        String?
+  origin       String?
+  utmSource    String?   @map("utm_source")
+  utmMedium    String?   @map("utm_medium")
+  utmCampaign  String?   @map("utm_campaign")
+  utmContent   String?   @map("utm_content")
+  utmTerm      String?   @map("utm_term")
+  fbclid       String?
+  gclid        String?
+  referrer     String?
+  landingUrl   String?   @map("landing_url")
+  ipAddress    String?   @map("ip_address")
+  userAgent    String?   @map("user_agent")
+  customFields Json?     @map("custom_fields")
+  ltvCents     Int       @default(0) @map("ltv_cents")
+  lastEventAt  DateTime? @map("last_event_at")
+  tags         String[]  @default([])
+  metadata     Json?
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
 
   broadcastItems   BroadcastItem[]
   funnelExecutions FunnelExecution[]
+  events           LeadEvent[]
 
+  @@index([utmSource])
+  @@index([utmCampaign])
   @@map("contacts")
 }
 
@@ -261,4 +280,30 @@ model FunnelExecution {
 
   @@index([contactId, status])
   @@map("funnel_executions")
+}
+
+model LeadEvent {
+  id          String   @id @default(uuid())
+  contactId   String?  @map("contact_id")
+  sessionId   String?  @map("session_id")
+  eventType   String   @map("event_type")
+  title       String
+  source      String?
+  utmSource   String?  @map("utm_source")
+  utmMedium   String?  @map("utm_medium")
+  utmCampaign String?  @map("utm_campaign")
+  utmContent  String?  @map("utm_content")
+  utmTerm     String?  @map("utm_term")
+  fbclid      String?
+  gclid       String?
+  url         String?
+  metadata    Json?
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  contact Contact? @relation(fields: [contactId], references: [id], onDelete: Cascade)
+
+  @@index([contactId, createdAt])
+  @@index([sessionId])
+  @@index([eventType])
+  @@map("lead_events")
 }
