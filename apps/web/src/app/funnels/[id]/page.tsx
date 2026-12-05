@@ -7,6 +7,7 @@ import {
   ReactFlow,
   Background,
   Controls,
+  MiniMap,
   addEdge,
   useNodesState,
   useEdgesState,
@@ -15,7 +16,25 @@ import {
   type Node,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { ArrowLeft, Save, Play, Plus, Trash2, Send, Folder } from 'lucide-react';
+import {
+  ArrowLeft,
+  Save,
+  Play,
+  Plus,
+  Trash2,
+  Send,
+  Folder,
+  LayoutGrid,
+  MessageSquare,
+  Clock,
+  Hourglass,
+  GitBranch,
+  Shuffle,
+  ListChecks,
+  Tag,
+  Link2,
+  Globe,
+} from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import {
   FunnelNodeCard,
@@ -220,6 +239,55 @@ export default function FunnelEditorPage() {
     setTimeout(() => setFeedback(''), 2000);
   }
 
+  function autoOrganizeNodes() {
+    const start = nodes.find((n) => n.data.nodeType === 'start') || nodes[0];
+    if (!start) return;
+
+    const levels = new Map<string, number>();
+    const queue: Array<{ id: string; level: number }> = [{ id: start.id, level: 0 }];
+    const visited = new Set<string>();
+
+    while (queue.length > 0) {
+      const item = queue.shift()!;
+      if (visited.has(item.id)) continue;
+      visited.add(item.id);
+      levels.set(item.id, Math.max(levels.get(item.id) || 0, item.level));
+
+      const outgoing = edges.filter((e) => e.source === item.id);
+      for (const edge of outgoing) {
+        if (!visited.has(edge.target)) {
+          queue.push({ id: edge.target, level: item.level + 1 });
+        }
+      }
+    }
+
+    // Assign any disconnected nodes
+    let maxLevel = 0;
+    levels.forEach((lvl) => {
+      if (lvl > maxLevel) maxLevel = lvl;
+    });
+    for (const n of nodes) {
+      if (!levels.has(n.id)) {
+        levels.set(n.id, maxLevel + 1);
+      }
+    }
+
+    const rowCountByLevel = new Map<number, number>();
+    setNodes((nds) =>
+      nds.map((n) => {
+        const lvl = levels.get(n.id) || 0;
+        const row = rowCountByLevel.get(lvl) || 0;
+        rowCountByLevel.set(lvl, row + 1);
+        return {
+          ...n,
+          position: { x: 60 + lvl * 360, y: 80 + row * 240 },
+        };
+      }),
+    );
+    setFeedback('Fluxo organizado!');
+    setTimeout(() => setFeedback(''), 1800);
+  }
+
   function startSimulator() {
     setRightTab('simulator');
     setSimMessages([]);
@@ -321,6 +389,13 @@ export default function FunnelEditorPage() {
         <div className="flex items-center gap-2">
           {feedback && <span className="text-xs font-medium text-emerald-400">{feedback}</span>}
           <button
+            onClick={autoOrganizeNodes}
+            className="flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
+            title="Auto-organizar nós"
+          >
+            <LayoutGrid className="h-3.5 w-3.5 text-zinc-400" /> Organizar
+          </button>
+          <button
             onClick={() => setActive(!active)}
             className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
               active
@@ -347,32 +422,57 @@ export default function FunnelEditorPage() {
 
       {/* Workspace */}
       <div className="flex flex-1 min-h-0">
-        {/* Left Palette */}
-        <aside className="w-56 border-r border-zinc-800/80 bg-[#0c0c0e] p-3 space-y-2 overflow-y-auto shrink-0">
-          <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
-            Blocos do Fluxo
-          </div>
-          {(
-            [
-              ['content', '💬 Conteúdo (Multi-passos)'],
-              ['delay', '⏳ Atraso Inteligente'],
-              ['wait_reply', '⏱️ Aguardar Resposta'],
-              ['condition', '🔀 Condição Sim/Não'],
-              ['randomizer', '🎲 Randomizador A/B'],
-              ['menu', '🔘 Botões / Enquete'],
-              ['tag', '🏷️ Ação / Aplicar Tag'],
-              ['subfunnel', '🔗 Conexão de Fluxo'],
-              ['webhook', '🌐 Webhook HTTP'],
-            ] as Array<[CustomNodeData['nodeType'], string]>
-          ).map(([t, label]) => (
-            <button
-              key={t}
-              onClick={() => addBlock(t)}
-              className="flex w-full items-center justify-between rounded-lg border border-zinc-800/80 bg-[#111113] px-3 py-2 text-left text-xs font-medium text-zinc-300 hover:border-emerald-500/50 hover:text-zinc-100"
-            >
-              <span>{label}</span>
-              <Plus className="h-3.5 w-3.5 text-zinc-500" />
-            </button>
+        {/* Left Palette — ManyChat / GHL style */}
+        <aside className="w-60 border-r border-zinc-800/80 bg-[#0c0c0e] p-3.5 space-y-5 overflow-y-auto shrink-0">
+          {[
+            {
+              group: 'Mensagens & Mídia',
+              items: [
+                { type: 'content' as const, label: 'Enviar Mensagem', desc: 'Texto, áudio, imagem', Icon: MessageSquare, color: 'text-sky-400 bg-sky-500/10 border-sky-500/20' },
+                { type: 'menu' as const, label: 'Menu / Botões', desc: 'Opções interativas', Icon: ListChecks, color: 'text-indigo-400 bg-indigo-500/10 border-indigo-500/20' },
+              ],
+            },
+            {
+              group: 'Lógica & Tempo',
+              items: [
+                { type: 'delay' as const, label: 'Espera Inteligente', desc: 'Delay + horário comercial', Icon: Clock, color: 'text-amber-400 bg-amber-500/10 border-amber-500/20' },
+                { type: 'wait_reply' as const, label: 'Aguardar Resposta', desc: 'Com saída de timeout', Icon: Hourglass, color: 'text-orange-400 bg-orange-500/10 border-orange-500/20' },
+                { type: 'condition' as const, label: 'Condição Se / Senão', desc: 'Bifurcação por texto', Icon: GitBranch, color: 'text-rose-400 bg-rose-500/10 border-rose-500/20' },
+                { type: 'randomizer' as const, label: 'Teste A/B', desc: 'Dividir tráfego (%)', Icon: Shuffle, color: 'text-fuchsia-400 bg-fuchsia-500/10 border-fuchsia-500/20' },
+              ],
+            },
+            {
+              group: 'CRM & Integrações',
+              items: [
+                { type: 'tag' as const, label: 'Aplicar Tag CRM', desc: 'Segmentar lead', Icon: Tag, color: 'text-teal-400 bg-teal-500/10 border-teal-500/20' },
+                { type: 'subfunnel' as const, label: 'Conectar Fluxo', desc: 'Chamar outro funil', Icon: Link2, color: 'text-cyan-400 bg-cyan-500/10 border-cyan-500/20' },
+                { type: 'webhook' as const, label: 'Webhook HTTP', desc: 'Enviar POST externo', Icon: Globe, color: 'text-zinc-300 bg-zinc-800 border-zinc-700' },
+              ],
+            },
+          ].map((section) => (
+            <div key={section.group} className="space-y-1.5">
+              <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                {section.group}
+              </div>
+              {section.items.map(({ type, label, desc, Icon, color }) => (
+                <button
+                  key={type}
+                  onClick={() => addBlock(type)}
+                  className="group flex w-full items-center gap-2.5 rounded-xl border border-zinc-800/80 bg-[#111113] p-2.5 text-left transition hover:border-emerald-500/40 hover:bg-zinc-900/80"
+                >
+                  <div className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${color}`}>
+                    <Icon className="h-3.5 w-3.5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-xs font-medium text-zinc-200 group-hover:text-white">
+                      {label}
+                    </p>
+                    <p className="truncate text-[10px] text-zinc-500">{desc}</p>
+                  </div>
+                  <Plus className="h-3.5 w-3.5 text-zinc-600 group-hover:text-emerald-400" />
+                </button>
+              ))}
+            </div>
           ))}
         </aside>
 
@@ -392,6 +492,15 @@ export default function FunnelEditorPage() {
             fitView
           >
             <Background gap={22} size={1} color="#27272a" />
+            <MiniMap
+              nodeColor="#27272a"
+              maskColor="rgba(9, 9, 11, 0.78)"
+              style={{
+                backgroundColor: '#111113',
+                border: '1px solid #27272a',
+                borderRadius: 10,
+              }}
+            />
             <Controls />
           </ReactFlow>
         </div>
