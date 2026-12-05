@@ -94,22 +94,45 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
   const items = Array.isArray(nodeData.items) ? nodeData.items : [];
   const menuChoices = Array.isArray(nodeData.choices) ? nodeData.choices : [];
 
+  // Compact Start pill like Typebot
+  if (nodeData.nodeType === 'start') {
+    return (
+      <div
+        className={`group relative flex items-center gap-2.5 rounded-xl border bg-[#18181b] px-4 py-3 text-zinc-100 transition-all ${
+          selected
+            ? 'border-orange-500/90 shadow-[0_0_0_1px_rgba(249,115,22,0.5),0_12px_30px_rgba(0,0,0,0.6)]'
+            : 'border-white/[0.1] shadow-[0_8px_24px_rgba(0,0,0,0.45)] hover:border-white/[0.2]'
+        }`}
+      >
+        <div className="flex h-6 w-6 items-center justify-center rounded-md bg-emerald-500/15 text-emerald-400">
+          <Zap className="h-3.5 w-3.5" />
+        </div>
+        <span className="text-[13px] font-medium text-zinc-100">
+          {nodeData.label || 'Start'}
+        </span>
+        <Handle
+          type="source"
+          position={Position.Right}
+          className="!-right-[7px] !h-3.5 !w-3.5 !rounded-full !border-2 !border-[#18181b] !bg-orange-400 transition-transform group-hover:scale-110"
+        />
+      </div>
+    );
+  }
+
   return (
     <div
-      className={`group relative w-[296px] select-none rounded-xl border bg-[#18181b] px-3.5 pt-3 pb-3 text-zinc-100 transition-all duration-150 ${
+      className={`group relative w-[296px] select-none rounded-xl border bg-[#18181b] px-3.5 pt-3 pb-3.5 text-zinc-100 transition-all duration-150 ${
         selected
           ? 'border-orange-500/90 shadow-[0_0_0_1px_rgba(249,115,22,0.5),0_16px_40px_rgba(0,0,0,0.65)]'
-          : 'border-white/[0.08] shadow-[0_8px_24px_rgba(0,0,0,0.45)] hover:border-white/[0.18]'
+          : 'border-white/[0.1] shadow-[0_8px_24px_rgba(0,0,0,0.45)] hover:border-white/[0.2]'
       }`}
     >
       {/* Left Target Endpoint (Typebot style) */}
-      {nodeData.nodeType !== 'start' && (
-        <Handle
-          type="target"
-          position={Position.Left}
-          className="!-left-[7px] !top-6 !h-3.5 !w-3.5 !rounded-full !border-2 !border-[#18181b] !bg-zinc-400 transition-transform group-hover:scale-110"
-        />
-      )}
+      <Handle
+        type="target"
+        position={Position.Left}
+        className="!-left-[7px] !top-6 !h-3.5 !w-3.5 !rounded-full !border-2 !border-[#18181b] !bg-zinc-400 transition-transform group-hover:scale-110"
+      />
 
       {/* Group Header */}
       <div className="mb-2.5 flex items-center justify-between gap-2">
@@ -126,13 +149,13 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
         )}
       </div>
 
-      {/* Stacked BlockNodesList (Typebot core pattern) */}
-      <div className="space-y-1.5">
+      {/* Stacked BlockNodesList (Typebot elevated #232329 cards) */}
+      <div className="space-y-2">
         {nodeData.nodeType === 'content' && items.length > 0 ? (
           items.map((item, idx) => (
             <div
               key={item.id || idx}
-              className="flex items-start gap-2.5 rounded-lg border border-white/[0.06] bg-[#111113] p-2.5 text-xs transition hover:border-white/[0.14]"
+              className="flex items-start gap-2.5 rounded-lg border border-white/[0.08] bg-[#232329] p-2.5 text-xs transition hover:border-orange-500/50"
             >
               {item.kind === 'text' && (
                 <>
@@ -219,7 +242,7 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
         ) : (
           <>
             {nodeData.text && (
-              <div className="flex items-start gap-2.5 rounded-lg border border-white/[0.06] bg-[#111113] p-2.5">
+              <div className="flex items-start gap-2.5 rounded-lg border border-white/[0.08] bg-[#232329] p-2.5">
                 <MessageSquare className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-400" />
                 <p className="line-clamp-3 text-[11.5px] leading-relaxed text-zinc-300">
                   {nodeData.text}
@@ -228,7 +251,7 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
             )}
 
             {nodeData.nodeType === 'delay' && (
-              <div className="flex items-center justify-between rounded-lg border border-white/[0.06] bg-[#111113] p-2.5 text-[11.5px]">
+              <div className="flex items-center justify-between rounded-lg border border-white/[0.08] bg-[#232329] p-2.5 text-[11.5px]">
                 <span className="text-zinc-400">Aguardar</span>
                 <span className="font-medium text-amber-400">
                   {(nodeData.seconds || 60) >= 60
@@ -242,25 +265,25 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
             )}
 
             {nodeData.nodeType === 'wait_reply' && (
-              <div className="rounded-lg border border-white/[0.06] bg-[#111113] p-2.5 text-[11.5px] text-zinc-300">
+              <div className="rounded-lg border border-white/[0.08] bg-[#232329] p-2.5 text-[11.5px] text-zinc-300">
                 Timeout: <strong className="text-orange-400">{Math.round((nodeData.timeoutSeconds || 7200) / 60)} min</strong>
               </div>
             )}
 
             {nodeData.nodeType === 'condition' && (
-              <div className="rounded-lg border border-white/[0.06] bg-[#111113] p-2.5 text-[11.5px] text-zinc-300">
+              <div className="rounded-lg border border-white/[0.08] bg-[#232329] p-2.5 text-[11.5px] text-zinc-300">
                 Se contiver <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 font-mono text-indigo-300">{nodeData.expectedReply || 'sim'}</span>
               </div>
             )}
 
             {nodeData.nodeType === 'randomizer' && (
-              <div className="rounded-lg border border-white/[0.06] bg-[#111113] p-2.5 text-[11.5px] text-zinc-300">
+              <div className="rounded-lg border border-white/[0.08] bg-[#232329] p-2.5 text-[11.5px] text-zinc-300">
                 Split <span className="font-medium text-fuchsia-300">{nodeData.splitPercent ?? 50}% / {100 - (nodeData.splitPercent ?? 50)}%</span>
               </div>
             )}
 
             {nodeData.nodeType === 'tag' && (
-              <div className="rounded-lg border border-white/[0.06] bg-[#111113] p-2.5 font-mono text-[11px] text-teal-300">
+              <div className="rounded-lg border border-white/[0.08] bg-[#232329] p-2.5 font-mono text-[11px] text-teal-300">
                 +{nodeData.tag || 'lead-quente'}
               </div>
             )}
@@ -272,14 +295,8 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
             )}
 
             {nodeData.nodeType === 'webhook' && (
-              <div className="truncate rounded-lg border border-white/[0.06] bg-[#111113] p-2.5 font-mono text-[10.5px] text-zinc-400">
+              <div className="truncate rounded-lg border border-white/[0.08] bg-[#232329] p-2.5 font-mono text-[10.5px] text-zinc-400">
                 POST {nodeData.webhookUrl || 'https://...'}
-              </div>
-            )}
-
-            {nodeData.nodeType === 'start' && (
-              <div className="rounded-lg border border-emerald-500/15 bg-emerald-500/[0.04] p-2.5 text-[11px] text-zinc-400">
-                Ponto de entrada do fluxo
               </div>
             )}
           </>

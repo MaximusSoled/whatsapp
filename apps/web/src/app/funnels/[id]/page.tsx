@@ -519,7 +519,7 @@ export default function FunnelEditorPage() {
                       setInspectorOpen(true);
                     }
                   }}
-                  className="flex items-center gap-2 rounded-lg border border-white/[0.06] bg-[#1c1c21] px-2.5 py-2 text-left text-xs font-medium text-zinc-200 transition hover:border-white/[0.18] hover:bg-[#24242b]"
+                  className="flex items-center gap-2 rounded-lg border border-white/[0.08] bg-[#232329] px-3 py-2.5 text-left text-xs font-medium text-zinc-200 transition hover:border-white/[0.2] hover:bg-[#2a2a32]"
                 >
                   <Icon className={`h-3.5 w-3.5 shrink-0 ${color}`} />
                   <span className="truncate">{label}</span>
@@ -549,7 +549,7 @@ export default function FunnelEditorPage() {
                     addBlock(type);
                     setInspectorOpen(true);
                   }}
-                  className="flex items-center gap-2 rounded-lg border border-white/[0.06] bg-[#1c1c21] px-2.5 py-2 text-left text-xs font-medium text-zinc-200 transition hover:border-white/[0.18] hover:bg-[#24242b]"
+                  className="flex items-center gap-2 rounded-lg border border-white/[0.08] bg-[#232329] px-3 py-2.5 text-left text-xs font-medium text-zinc-200 transition hover:border-white/[0.2] hover:bg-[#2a2a32]"
                 >
                   <Icon className={`h-3.5 w-3.5 shrink-0 ${color}`} />
                   <span className="truncate">{label}</span>
@@ -577,7 +577,7 @@ export default function FunnelEditorPage() {
                     addBlock(type);
                     setInspectorOpen(true);
                   }}
-                  className="flex items-center gap-2 rounded-lg border border-white/[0.06] bg-[#1c1c21] px-2.5 py-2 text-left text-xs font-medium text-zinc-200 transition hover:border-white/[0.18] hover:bg-[#24242b]"
+                  className="flex items-center gap-2 rounded-lg border border-white/[0.08] bg-[#232329] px-3 py-2.5 text-left text-xs font-medium text-zinc-200 transition hover:border-white/[0.2] hover:bg-[#2a2a32]"
                 >
                   <Icon className={`h-3.5 w-3.5 shrink-0 ${color}`} />
                   <span className="truncate">{label}</span>
