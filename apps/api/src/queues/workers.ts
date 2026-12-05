@@ -278,8 +278,11 @@ export const blastWorker = new Worker(
 export const funnelWorker = new Worker(
   'funnel-engine',
   async (job) => {
-    const { executionId } = job.data as { executionId: string };
-    await stepFunnelExecution(executionId);
+    const { executionId, timeoutCheckNodeId } = job.data as {
+      executionId: string;
+      timeoutCheckNodeId?: string;
+    };
+    await stepFunnelExecution(executionId, undefined, timeoutCheckNodeId);
   },
   { connection },
 );

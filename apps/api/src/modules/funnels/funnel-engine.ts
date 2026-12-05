@@ -14,19 +14,73 @@ export interface FunnelEdgeRecord {
   sourceHandle: string | null;
 }
 
+/**
+ * Computes delay in ms, optionally shifting execution into an allowed [startHour, endHour) window
+ * (using BRT UTC-3 by default) so follow-ups never fire in the middle of the night.
+ */
+export function computeSmartDelayMs(
+  seconds: number,
+  windowStartHour?: number,
+  windowEndHour?: number,
+  now: Date = new Date(),
+  tzOffsetHours = -3,
+): number {
+  const baseTargetMs = now.getTime() + Math.max(1, seconds) * 1000;
+  if (
+    windowStartHour === undefined ||
+    windowEndHour === undefined ||
+    windowStartHour === windowEndHour
+  ) {
+    return baseTargetMs - now.getTime();
+  }
+
+  const localTarget = new Date(baseTargetMs + tzOffsetHours * 3600 * 1000);
+  const hour = localTarget.getUTCHours();
+
+  if (hour >= windowStartHour && hour < windowEndHour) {
+    return baseTargetMs - now.getTime();
+  }
+
+  const adjustedLocal = new Date(localTarget);
+  if (hour >= windowEndHour) {
+    adjustedLocal.setUTCDate(adjustedLocal.getUTCDate() + 1);
+  }
+  adjustedLocal.setUTCHours(windowStartHour, 0, 0, 0);
+
+  const adjustedUtcMs = adjustedLocal.getTime() - tzOffsetHours * 3600 * 1000;
+  return Math.max(1000, adjustedUtcMs - now.getTime());
+}
+
+export function pickRandomizerHandle(splitPercent = 50, rand = Math.random()): 'path_a' | 'path_b' {
+  return rand * 100 < splitPercent ? 'path_a' : 'path_b';
+}
+
 export function resolveNextNodeId(
   currentNode: FunnelNodeRecord,
   edges: FunnelEdgeRecord[],
   replyText?: string,
+  forcedHandle?: string,
 ): string | null {
   const outgoing = edges.filter((e) => e.sourceNodeId === currentNode.id);
   if (outgoing.length === 0) return null;
+
+  if (forcedHandle) {
+    const match = outgoing.find((e) => e.sourceHandle === forcedHandle);
+    if (match) return match.targetNodeId;
+  }
 
   if (currentNode.type === 'condition' && replyText !== undefined) {
     const expected = String(currentNode.data.expectedReply || '').trim().toLowerCase();
     const matched = expected && replyText.trim().toLowerCase().includes(expected);
     const branchHandle = matched ? 'true' : 'false';
     const branchEdge = outgoing.find((e) => e.sourceHandle === branchHandle);
+    if (branchEdge) return branchEdge.targetNodeId;
+  }
+
+  if (currentNode.type === 'randomizer') {
+    const split = Number(currentNode.data.splitPercent ?? 50);
+    const handle = pickRandomizerHandle(split);
+    const branchEdge = outgoing.find((e) => e.sourceHandle === handle);
     if (branchEdge) return branchEdge.targetNodeId;
   }
 
@@ -45,9 +99,7 @@ export async function startFunnelExecution(funnelId: string, contactId: string, 
   });
   if (!funnel || !funnel.active || funnel.nodes.length === 0) return null;
 
-  const startNode =
-    funnel.nodes.find((n) => n.type === 'start') ||
-    funnel.nodes[0];
+  const startNode = funnel.nodes.find((n) => n.type === 'start') || funnel.nodes[0];
 
   const execution = await prisma.funnelExecution.create({
     data: {
@@ -63,7 +115,11 @@ export async function startFunnelExecution(funnelId: string, contactId: string, 
   return execution;
 }
 
-export async function stepFunnelExecution(executionId: string, incomingReply?: string) {
+export async function stepFunnelExecution(
+  executionId: string,
+  incomingReply?: string,
+  timeoutCheckNodeId?: string,
+) {
   const execution = await prisma.funnelExecution.findUnique({
     where: { id: executionId },
     include: {
@@ -85,6 +141,39 @@ export async function stepFunnelExecution(executionId: string, incomingReply?: s
       where: { id: execution.id },
       data: { status: 'completed' },
     });
+    return;
+  }
+
+  // Timeout callback for wait_reply
+  if (timeoutCheckNodeId) {
+    if (execution.status !== 'waiting_reply' || execution.currentNodeId !== timeoutCheckNodeId) {
+      return; // Lead already replied before timeout
+    }
+    const timeoutNext = resolveNextNodeId(currentNode, edges, undefined, 'timeout');
+    if (!timeoutNext) {
+      await prisma.funnelExecution.update({ where: { id: execution.id }, data: { status: 'completed' } });
+      return;
+    }
+    await prisma.funnelExecution.update({
+      where: { id: execution.id },
+      data: { status: 'running', currentNodeId: timeoutNext },
+    });
+    await funnelQueue.add('step-funnel', { executionId: execution.id }, { delay: 500 });
+    return;
+  }
+
+  // Reply callback for wait_reply
+  if (incomingReply !== undefined && execution.status === 'waiting_reply' && currentNode.type === 'wait_reply') {
+    const repliedNext = resolveNextNodeId(currentNode, edges, incomingReply, 'replied');
+    if (!repliedNext) {
+      await prisma.funnelExecution.update({ where: { id: execution.id }, data: { status: 'completed' } });
+      return;
+    }
+    await prisma.funnelExecution.update({
+      where: { id: execution.id },
+      data: { status: 'running', currentNodeId: repliedNext },
+    });
+    await funnelQueue.add('step-funnel', { executionId: execution.id }, { delay: 500 });
     return;
   }
 
@@ -167,8 +256,29 @@ export async function stepFunnelExecution(executionId: string, incomingReply?: s
       });
       return;
     }
+  } else if (currentNode.type === 'wait_reply') {
+    const timeoutSeconds = Number(currentNode.data.timeoutSeconds || 7200);
+    await prisma.funnelExecution.update({
+      where: { id: execution.id },
+      data: { status: 'waiting_reply', currentNodeId: currentNode.id },
+    });
+    await funnelQueue.add(
+      'step-funnel',
+      { executionId: execution.id, timeoutCheckNodeId: currentNode.id },
+      { delay: timeoutSeconds * 1000 },
+    );
+    return;
   } else if (currentNode.type === 'delay') {
     const delaySeconds = Number(currentNode.data.seconds || 60);
+    const winStart =
+      currentNode.data.windowStartHour !== undefined
+        ? Number(currentNode.data.windowStartHour)
+        : undefined;
+    const winEnd =
+      currentNode.data.windowEndHour !== undefined
+        ? Number(currentNode.data.windowEndHour)
+        : undefined;
+
     const nextNodeId = resolveNextNodeId(currentNode, edges);
     if (!nextNodeId) {
       await prisma.funnelExecution.update({
@@ -177,15 +287,13 @@ export async function stepFunnelExecution(executionId: string, incomingReply?: s
       });
       return;
     }
+
+    const delayMs = computeSmartDelayMs(delaySeconds, winStart, winEnd);
     await prisma.funnelExecution.update({
       where: { id: execution.id },
       data: { status: 'waiting_delay', currentNodeId: nextNodeId },
     });
-    await funnelQueue.add(
-      'step-funnel',
-      { executionId: execution.id },
-      { delay: delaySeconds * 1000 },
-    );
+    await funnelQueue.add('step-funnel', { executionId: execution.id }, { delay: delayMs });
     return;
   } else if (currentNode.type === 'tag') {
     const tag = String(currentNode.data.tag || '').trim();
@@ -195,6 +303,34 @@ export async function stepFunnelExecution(executionId: string, incomingReply?: s
         data: { tags: [...execution.contact.tags, tag] },
       });
     }
+  } else if (currentNode.type === 'webhook') {
+    const url = String(currentNode.data.webhookUrl || '').trim();
+    if (url) {
+      await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          funnelId: execution.funnelId,
+          executionId: execution.id,
+          contact: execution.contact,
+        }),
+        signal: AbortSignal.timeout(10000),
+      }).catch(() => {});
+    }
+  } else if (currentNode.type === 'subfunnel') {
+    const targetFunnelId = String(currentNode.data.targetFunnelId || '').trim();
+    await prisma.funnelExecution.update({
+      where: { id: execution.id },
+      data: { status: 'completed' },
+    });
+    if (targetFunnelId) {
+      await startFunnelExecution(
+        targetFunnelId,
+        execution.contactId,
+        ctx.instanceId ? String(ctx.instanceId) : undefined,
+      );
+    }
+    return;
   }
 
   const nextNodeId = resolveNextNodeId(currentNode, edges, incomingReply);

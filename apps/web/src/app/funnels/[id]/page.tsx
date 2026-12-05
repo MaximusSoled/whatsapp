@@ -124,9 +124,13 @@ export default function FunnelEditorPage() {
       message: { label: 'Mensagem', text: '{Oi|Olá} {{nome}}!' },
       audio: { label: 'Áudio PTT', fileUrl: '' },
       menu: { label: 'Botões', text: 'Escolha uma opção:', choices: ['Sim, quero!', 'Tenho dúvida'] },
-      delay: { label: 'Espera', seconds: 300 },
+      delay: { label: 'Atraso Inteligente', seconds: 300, windowStartHour: 8, windowEndHour: 21 },
+      wait_reply: { label: 'Aguardar Resposta', timeoutSeconds: 7200 },
       condition: { label: 'Condição', expectedReply: 'sim' },
+      randomizer: { label: 'Teste A/B', splitPercent: 50 },
       tag: { label: 'Aplicar Tag', tag: 'lead-quente' },
+      subfunnel: { label: 'Chamar Funil', targetFunnelId: '' },
+      webhook: { label: 'Enviar Webhook', webhookUrl: '' },
     };
 
     setNodes((nds) => [
@@ -351,10 +355,14 @@ export default function FunnelEditorPage() {
           {(
             [
               ['content', '💬 Conteúdo (Multi-passos)'],
-              ['delay', '⏳ Espera Inteligente'],
+              ['delay', '⏳ Atraso Inteligente'],
+              ['wait_reply', '⏱️ Aguardar Resposta'],
               ['condition', '🔀 Condição Sim/Não'],
+              ['randomizer', '🎲 Randomizador A/B'],
               ['menu', '🔘 Botões / Enquete'],
               ['tag', '🏷️ Ação / Aplicar Tag'],
+              ['subfunnel', '🔗 Conexão de Fluxo'],
+              ['webhook', '🌐 Webhook HTTP'],
             ] as Array<[CustomNodeData['nodeType'], string]>
           ).map(([t, label]) => (
             <button
@@ -520,13 +528,66 @@ export default function FunnelEditorPage() {
                 )}
 
                 {selectedNode.data.nodeType === 'delay' && (
+                  <div className="space-y-2">
+                    <div>
+                      <label className="text-xs font-medium text-zinc-400">Espera (segundos)</label>
+                      <input
+                        type="number"
+                        min={5}
+                        value={selectedNode.data.seconds || 60}
+                        onChange={(e) => updateSelectedData('seconds', Number(e.target.value))}
+                        className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[11px] text-zinc-400">Janela Início (h)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={23}
+                          value={selectedNode.data.windowStartHour ?? 8}
+                          onChange={(e) => updateSelectedData('windowStartHour', Number(e.target.value))}
+                          className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] text-zinc-400">Janela Fim (h)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={23}
+                          value={selectedNode.data.windowEndHour ?? 21}
+                          onChange={(e) => updateSelectedData('windowEndHour', Number(e.target.value))}
+                          className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {selectedNode.data.nodeType === 'wait_reply' && (
                   <div>
-                    <label className="text-xs font-medium text-zinc-400">Espera (segundos)</label>
+                    <label className="text-xs font-medium text-zinc-400">Timeout sem resposta (segundos)</label>
                     <input
                       type="number"
-                      min={5}
-                      value={selectedNode.data.seconds || 60}
-                      onChange={(e) => updateSelectedData('seconds', Number(e.target.value))}
+                      min={30}
+                      value={selectedNode.data.timeoutSeconds || 7200}
+                      onChange={(e) => updateSelectedData('timeoutSeconds', Number(e.target.value))}
+                      className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
+                    />
+                  </div>
+                )}
+
+                {selectedNode.data.nodeType === 'randomizer' && (
+                  <div>
+                    <label className="text-xs font-medium text-zinc-400">% para Caminho A (restante vai para B)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={99}
+                      value={selectedNode.data.splitPercent ?? 50}
+                      onChange={(e) => updateSelectedData('splitPercent', Number(e.target.value))}
                       className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
                     />
                   </div>
@@ -551,6 +612,32 @@ export default function FunnelEditorPage() {
                       type="text"
                       value={selectedNode.data.tag || ''}
                       onChange={(e) => updateSelectedData('tag', e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
+                    />
+                  </div>
+                )}
+
+                {selectedNode.data.nodeType === 'subfunnel' && (
+                  <div>
+                    <label className="text-xs font-medium text-zinc-400">ID do Funil de Destino</label>
+                    <input
+                      type="text"
+                      value={selectedNode.data.targetFunnelId || ''}
+                      onChange={(e) => updateSelectedData('targetFunnelId', e.target.value)}
+                      placeholder="UUID do funil"
+                      className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
+                    />
+                  </div>
+                )}
+
+                {selectedNode.data.nodeType === 'webhook' && (
+                  <div>
+                    <label className="text-xs font-medium text-zinc-400">URL do Webhook (POST)</label>
+                    <input
+                      type="url"
+                      value={selectedNode.data.webhookUrl || ''}
+                      onChange={(e) => updateSelectedData('webhookUrl', e.target.value)}
+                      placeholder="https://n8n.seudominio.com/webhook/..."
                       className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
                     />
                   </div>

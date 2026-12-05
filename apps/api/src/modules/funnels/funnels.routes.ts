@@ -14,7 +14,20 @@ const saveFunnelSchema = z.object({
   nodes: z.array(
     z.object({
       id: z.string(),
-      type: z.enum(['start', 'message', 'audio', 'menu', 'delay', 'condition', 'tag']),
+      type: z.enum([
+        'start',
+        'content',
+        'message',
+        'audio',
+        'menu',
+        'delay',
+        'wait_reply',
+        'condition',
+        'randomizer',
+        'tag',
+        'subfunnel',
+        'webhook',
+      ]),
       label: z.string().optional(),
       position: z.object({ x: z.number(), y: z.number() }),
       data: z.record(z.unknown()),
