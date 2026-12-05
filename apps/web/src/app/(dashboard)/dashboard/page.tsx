@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ArrowRight, CheckCircle2, Clock, AlertCircle, Plus, Send, Smartphone } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Clock, AlertCircle, Plus, Send, Smartphone, CheckCheck, Bot, User } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 
 interface DayMetric {
@@ -13,6 +13,16 @@ interface DayMetric {
   followUps: number;
   replies: number;
   successRate: number;
+}
+
+interface InboxItem {
+  id: string;
+  name: string;
+  phone: string;
+  tags: string[];
+  utmSource?: string | null;
+  lastMessage: string;
+  lastAt: string;
 }
 
 interface DashboardData {
@@ -29,6 +39,12 @@ interface DashboardData {
     broadcastItemsCount: number;
     replyRate: number;
   };
+  automationSplit?: {
+    automated: number;
+    manual: number;
+  };
+  hourlyHeatmap?: number[][];
+  recentInbox?: InboxItem[];
   latestRun: {
     id: string;
     funnelName: string;
@@ -228,6 +244,189 @@ export default function DashboardPage() {
           colorFn={(v) => (v >= 80 ? 'bg-emerald-500' : v >= 50 ? 'bg-amber-400' : 'bg-rose-500')}
           legend="● >=80%  ● 50–79%  ● <50%"
         />
+      </div>
+
+      {/* Analytics Row inspired by reference (Donut + Hourly Heatmap + Recent Inbox) */}
+      <div className="grid gap-4 lg:grid-cols-12">
+        {/* Chatbots x Manual Donut + Hourly Heatmap */}
+        <div className="space-y-4 lg:col-span-7">
+          {/* Donut Card */}
+          {(() => {
+            const auto = data?.automationSplit?.automated ?? 0;
+            const manual = data?.automationSplit?.manual ?? 0;
+            const total = auto + manual;
+            const autoPct = total > 0 ? Math.round((auto / total) * 100) : 100;
+            const radius = 38;
+            const circumference = 2 * Math.PI * radius;
+            const autoStroke = (autoPct / 100) * circumference;
+
+            return (
+              <div className="rounded-xl border border-zinc-800/80 bg-[#111113] p-5">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="text-sm font-semibold text-zinc-100">Chatbots x Manual</h3>
+                    <p className="text-[11px] text-zinc-500">Proporção de interações automáticas vs disparos manuais</p>
+                  </div>
+                  <span className="rounded-full border border-orange-500/25 bg-orange-500/10 px-2.5 py-0.5 text-[11px] font-medium text-orange-400">
+                    {autoPct}% automático
+                  </span>
+                </div>
+
+                <div className="mt-4 flex flex-wrap items-center gap-8">
+                  <div className="relative flex h-28 w-28 items-center justify-center">
+                    <svg className="h-28 w-28 -rotate-90" viewBox="0 0 100 100">
+                      <circle cx="50" cy="50" r={radius} fill="none" stroke="#27272a" strokeWidth="12" />
+                      <circle
+                        cx="50"
+                        cy="50"
+                        r={radius}
+                        fill="none"
+                        stroke="#f97316"
+                        strokeWidth="12"
+                        strokeDasharray={`${autoStroke} ${circumference}`}
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                    <div className="absolute text-center">
+                      <div className="text-base font-bold text-zinc-100">{total}</div>
+                      <div className="text-[9px] uppercase tracking-wider text-zinc-500">Total</div>
+                    </div>
+                  </div>
+
+                  <div className="flex-1 space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between rounded-lg border border-zinc-800/80 bg-zinc-950 px-3 py-2">
+                      <span className="flex items-center gap-2 text-zinc-300">
+                        <Bot className="h-3.5 w-3.5 text-orange-400" /> Funis &amp; Chatbots
+                      </span>
+                      <span className="font-semibold text-zinc-100">{auto}</span>
+                    </div>
+                    <div className="flex items-center justify-between rounded-lg border border-zinc-800/80 bg-zinc-950 px-3 py-2">
+                      <span className="flex items-center gap-2 text-zinc-300">
+                        <User className="h-3.5 w-3.5 text-zinc-400" /> Disparos &amp; Notas
+                      </span>
+                      <span className="font-semibold text-zinc-100">{manual}</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Hourly Heatmap Card (7 days x 24h) */}
+          {(() => {
+            const matrix = data?.hourlyHeatmap || Array.from({ length: 7 }, () => Array(24).fill(0));
+            const dayLabels = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+            const maxVal = Math.max(1, ...matrix.flat());
+
+            return (
+              <div className="rounded-xl border border-zinc-800/80 bg-[#111113] p-5">
+                <div className="mb-3 flex items-center justify-between">
+                  <div>
+                    <h3 className="text-sm font-semibold text-zinc-100">Atendimentos por horário do dia</h3>
+                    <p className="text-[11px] text-zinc-500">Mapa de calor de interações e entradas (00h às 23h)</p>
+                  </div>
+                </div>
+                <div className="space-y-1 overflow-x-auto">
+                  {matrix.map((hours, dIdx) => (
+                    <div key={dIdx} className="flex items-center gap-1.5">
+                      <span className="w-7 text-[10px] text-zinc-500">{dayLabels[dIdx]}</span>
+                      <div className="grid flex-1 grid-cols-24 gap-1">
+                        {hours.map((val, hIdx) => {
+                          const ratio = val / maxVal;
+                          const cellClass =
+                            val === 0
+                              ? 'bg-zinc-900'
+                              : ratio > 0.7
+                                ? 'bg-orange-500'
+                                : ratio > 0.4
+                                  ? 'bg-orange-500/65'
+                                  : 'bg-orange-500/30';
+                          return (
+                            <div
+                              key={hIdx}
+                              title={`${dayLabels[dIdx]} ${String(hIdx).padStart(2, '0')}h: ${val}`}
+                              className={`h-3.5 rounded-[3px] ${cellClass}`}
+                            />
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                  <div className="flex items-center justify-between pl-8 pt-1 text-[9px] text-zinc-600">
+                    <span>00h</span>
+                    <span>06h</span>
+                    <span>12h</span>
+                    <span>18h</span>
+                    <span>23h</span>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+
+        {/* Recent Inbox / Conversations with Tags (right list from reference) */}
+        <div className="rounded-xl border border-zinc-800/80 bg-[#111113] p-5 lg:col-span-5 flex flex-col">
+          <div className="mb-3 flex items-center justify-between">
+            <div>
+              <h3 className="text-sm font-semibold text-zinc-100">Conversas &amp; Leads Recentes</h3>
+              <p className="text-[11px] text-zinc-500">Clique para abrir a ficha 360° do lead</p>
+            </div>
+            <Link href="/leads" className="inline-flex items-center gap-1 text-xs text-zinc-400 hover:text-zinc-200">
+              CRM <ArrowRight className="h-3 w-3" />
+            </Link>
+          </div>
+
+          <div className="flex-1 divide-y divide-zinc-800/70">
+            {(data?.recentInbox || []).length === 0 ? (
+              <div className="py-10 text-center text-xs text-zinc-500">
+                Nenhuma conversa recente registrada ainda.
+              </div>
+            ) : (
+              data!.recentInbox!.map((item) => (
+                <Link
+                  key={item.id}
+                  href={`/leads/${item.id}`}
+                  className="flex items-start gap-3 py-3 transition hover:bg-zinc-900/40 rounded-lg px-2 -mx-2"
+                >
+                  <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-zinc-700 bg-zinc-800 text-xs font-semibold text-zinc-200">
+                    {item.name.slice(0, 2).toUpperCase()}
+                    <span className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-[#111113] bg-emerald-500" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="truncate text-xs font-semibold text-zinc-100">{item.name}</p>
+                      <span className="shrink-0 text-[10px] text-zinc-500">
+                        {new Date(item.lastAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 flex items-center gap-1 truncate text-[11px] text-zinc-400">
+                      <CheckCheck className="h-3 w-3 shrink-0 text-sky-400" />
+                      <span className="truncate">{item.lastMessage}</span>
+                    </p>
+                    {(item.tags.length > 0 || item.utmSource) && (
+                      <div className="mt-1.5 flex flex-wrap gap-1">
+                        {item.utmSource && (
+                          <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold uppercase text-sky-400">
+                            {item.utmSource}
+                          </span>
+                        )}
+                        {item.tags.slice(0, 3).map((tag) => (
+                          <span
+                            key={tag}
+                            className="rounded bg-orange-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold uppercase text-orange-400"
+                          >
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </Link>
+              ))
+            )}
+          </div>
+        </div>
       </div>
 
       {/* Recent Executions List */}
