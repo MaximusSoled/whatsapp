@@ -73,7 +73,7 @@ export default function FunnelEditorPage() {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
 
   const [rightTab, setRightTab] = useState<'inspector' | 'simulator'>('inspector');
-  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
   const [showAddMenu, setShowAddMenu] = useState(false);
   const [uploadingStepId, setUploadingStepId] = useState<string | null>(null);
   const [simMessages, setSimMessages] = useState<Array<{ from: 'bot' | 'user'; text: string }>>([]);
@@ -113,7 +113,7 @@ export default function FunnelEditorPage() {
       const loadedNodes = res.funnel.nodes.map((n, idx) => ({
         id: n.id,
         type: 'custom' as const,
-        position: n.position?.x === 250 ? { x: 60 + idx * 320, y: 140 } : n.position,
+        position: n.position?.x === 250 ? { x: 60 + idx * 340, y: 120 } : n.position,
         data: { nodeType: n.type, label: n.label || n.type, ...n.data },
       }));
       setNodes(loadedNodes);
@@ -123,9 +123,8 @@ export default function FunnelEditorPage() {
           source: e.sourceNodeId,
           target: e.targetNodeId,
           sourceHandle: e.sourceHandle || undefined,
-          type: 'smoothstep',
-          markerEnd: { type: MarkerType.ArrowClosed, color: '#10b981', width: 16, height: 16 },
-          style: { stroke: '#10b981', strokeWidth: 2 },
+          type: 'default',
+          style: { stroke: '#71717a', strokeWidth: 2 },
         })),
       );
       if (loadedNodes[1]) setSelectedNodeId(loadedNodes[1].id);
@@ -467,132 +466,173 @@ export default function FunnelEditorPage() {
         </div>
       </header>
 
-      {/* Workspace */}
-      <div className="flex flex-1 min-h-0">
-        {/* Full-bleed Dark Canvas with Floating Dock (Voiceflow / Figma style) */}
-        <div className="dark relative flex-1 bg-[#09090b]">
+      {/* Workspace — Typebot Architecture */}
+      <div className="relative flex flex-1 min-h-0">
+        {/* Left Compact Block Palette (Typebot style 2-column grid) */}
+        <aside className="w-[248px] shrink-0 overflow-y-auto border-r border-white/[0.08] bg-[#141417] p-3.5 space-y-5">
+          <div>
+            <p className="mb-2 px-1 text-[10.5px] font-semibold uppercase tracking-wider text-zinc-500">
+              Bolhas (Mensagens)
+            </p>
+            <div className="grid grid-cols-2 gap-1.5">
+              {(
+                [
+                  { kind: 'text' as const, label: 'Texto', Icon: MessageSquare, color: 'text-sky-400' },
+                  { kind: 'image' as const, label: 'Imagem', Icon: ImageIcon, color: 'text-sky-400' },
+                  { kind: 'video' as const, label: 'Vídeo', Icon: Video, color: 'text-sky-400' },
+                  { kind: 'ptt' as const, label: 'Áudio', Icon: Mic, color: 'text-purple-400' },
+                  { kind: 'file' as const, label: 'Arquivo', Icon: FileText, color: 'text-amber-400' },
+                  { kind: 'delay' as const, label: 'Digitando', Icon: Clock, color: 'text-amber-400' },
+                ]
+              ).map(({ kind, label, Icon, color }) => (
+                <button
+                  key={kind}
+                  type="button"
+                  onClick={() => {
+                    if (selectedNode && selectedNode.data.nodeType === 'content') {
+                      addContentStep(kind);
+                      setInspectorOpen(true);
+                    } else {
+                      const nid = `node_${Date.now().toString(36)}`;
+                      setNodes((nds) => [
+                        ...nds,
+                        {
+                          id: nid,
+                          type: 'custom',
+                          position: { x: 80 + nds.length * 340, y: 120 },
+                          data: {
+                            nodeType: 'content',
+                            label: `Grupo #${nds.length}`,
+                            items: [
+                              {
+                                id: `step_${Date.now().toString(36)}`,
+                                kind,
+                                ...(kind === 'text' ? { text: 'Olá! Como posso ajudar?' } : {}),
+                                ...(kind === 'delay' ? { seconds: 3 } : {}),
+                              },
+                            ],
+                          },
+                        },
+                      ]);
+                      setSelectedNodeId(nid);
+                      setRightTab('inspector');
+                      setInspectorOpen(true);
+                    }
+                  }}
+                  className="flex items-center gap-2 rounded-lg border border-white/[0.06] bg-[#1c1c21] px-2.5 py-2 text-left text-xs font-medium text-zinc-200 transition hover:border-white/[0.18] hover:bg-[#24242b]"
+                >
+                  <Icon className={`h-3.5 w-3.5 shrink-0 ${color}`} />
+                  <span className="truncate">{label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <p className="mb-2 px-1 text-[10.5px] font-semibold uppercase tracking-wider text-zinc-500">
+              Inputs &amp; Lógica
+            </p>
+            <div className="grid grid-cols-2 gap-1.5">
+              {(
+                [
+                  { type: 'menu' as const, label: 'Botões', Icon: ListChecks, color: 'text-orange-400' },
+                  { type: 'wait_reply' as const, label: 'Aguardar', Icon: Hourglass, color: 'text-orange-400' },
+                  { type: 'delay' as const, label: 'Espera', Icon: Clock, color: 'text-amber-400' },
+                  { type: 'condition' as const, label: 'Condição', Icon: GitBranch, color: 'text-indigo-400' },
+                  { type: 'randomizer' as const, label: 'Teste A/B', Icon: Shuffle, color: 'text-fuchsia-400' },
+                ]
+              ).map(({ type, label, Icon, color }) => (
+                <button
+                  key={type}
+                  type="button"
+                  onClick={() => {
+                    addBlock(type);
+                    setInspectorOpen(true);
+                  }}
+                  className="flex items-center gap-2 rounded-lg border border-white/[0.06] bg-[#1c1c21] px-2.5 py-2 text-left text-xs font-medium text-zinc-200 transition hover:border-white/[0.18] hover:bg-[#24242b]"
+                >
+                  <Icon className={`h-3.5 w-3.5 shrink-0 ${color}`} />
+                  <span className="truncate">{label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <p className="mb-2 px-1 text-[10.5px] font-semibold uppercase tracking-wider text-zinc-500">
+              Integrações &amp; CRM
+            </p>
+            <div className="grid grid-cols-2 gap-1.5">
+              {(
+                [
+                  { type: 'tag' as const, label: 'Tag CRM', Icon: Tag, color: 'text-teal-400' },
+                  { type: 'subfunnel' as const, label: 'Subfluxo', Icon: Link2, color: 'text-cyan-400' },
+                  { type: 'webhook' as const, label: 'Webhook', Icon: Globe, color: 'text-pink-400' },
+                ]
+              ).map(({ type, label, Icon, color }) => (
+                <button
+                  key={type}
+                  type="button"
+                  onClick={() => {
+                    addBlock(type);
+                    setInspectorOpen(true);
+                  }}
+                  className="flex items-center gap-2 rounded-lg border border-white/[0.06] bg-[#1c1c21] px-2.5 py-2 text-left text-xs font-medium text-zinc-200 transition hover:border-white/[0.18] hover:bg-[#24242b]"
+                >
+                  <Icon className={`h-3.5 w-3.5 shrink-0 ${color}`} />
+                  <span className="truncate">{label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </aside>
+
+        {/* Clean Typebot Dark Canvas */}
+        <div className="dark relative flex-1 bg-[#111113]">
           <ReactFlow
             nodes={nodes}
             edges={edges}
             nodeTypes={nodeTypes}
             proOptions={{ hideAttribution: true }}
             defaultEdgeOptions={{
-              type: 'smoothstep',
-              markerEnd: { type: MarkerType.ArrowClosed, color: '#10b981', width: 16, height: 16 },
-              style: { stroke: '#10b981', strokeWidth: 2 },
+              type: 'default',
+              style: { stroke: '#71717a', strokeWidth: 2 },
             }}
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
             onConnect={onConnect}
+            onPaneClick={() => setInspectorOpen(false)}
             onNodeClick={(_e, node) => {
               setSelectedNodeId(node.id);
               setRightTab('inspector');
               setInspectorOpen(true);
             }}
             fitView
-            fitViewOptions={{ maxZoom: 0.95, padding: 0.18 }}
+            fitViewOptions={{ maxZoom: 0.95, padding: 0.22 }}
           >
             <Background variant={BackgroundVariant.Dots} gap={24} size={1.2} color="#27272a" />
             <MiniMap
               nodeColor="#27272a"
-              maskColor="rgba(9, 9, 11, 0.78)"
+              maskColor="rgba(17, 17, 19, 0.78)"
               style={{
-                backgroundColor: '#111113',
-                border: '1px solid #27272a',
+                backgroundColor: '#18181b',
+                border: '1px solid rgba(255,255,255,0.08)',
                 borderRadius: 12,
               }}
             />
             <Controls
               style={{
-                backgroundColor: '#111113',
-                border: '1px solid #27272a',
+                backgroundColor: '#18181b',
+                border: '1px solid rgba(255,255,255,0.08)',
                 borderRadius: 10,
               }}
             />
           </ReactFlow>
-
-          {/* BotConversa-style Floating + Button (Top Right) */}
-          <div className="absolute right-4 top-4 z-20">
-            <button
-              type="button"
-              onClick={() => setShowAddMenu((v) => !v)}
-              className="flex h-10 w-10 items-center justify-center rounded-full bg-sky-500 text-white shadow-[0_8px_24px_rgba(14,165,233,0.4)] transition hover:bg-sky-400"
-              title="Adicionar bloco ao fluxo"
-            >
-              <Plus className={`h-5 w-5 transition-transform ${showAddMenu ? 'rotate-45' : ''}`} />
-            </button>
-
-            {showAddMenu && (
-              <div className="mt-2 w-60 rounded-xl border border-zinc-800 bg-[#111113] p-1.5 shadow-2xl">
-                {(
-                  [
-                    { type: 'content' as const, label: 'Enviar mensagem', Icon: MessageSquare, color: 'text-emerald-400' },
-                    { type: 'tag' as const, label: 'Ação / Tag CRM', Icon: Tag, color: 'text-amber-400' },
-                    { type: 'condition' as const, label: 'Condição', Icon: GitBranch, color: 'text-indigo-400' },
-                    { type: 'subfunnel' as const, label: 'Conexão de fluxo', Icon: Link2, color: 'text-cyan-400' },
-                    { type: 'randomizer' as const, label: 'Randomizador A/B', Icon: Shuffle, color: 'text-fuchsia-400' },
-                    { type: 'delay' as const, label: 'Atraso inteligente', Icon: Clock, color: 'text-orange-400' },
-                    { type: 'wait_reply' as const, label: 'Aguardar resposta', Icon: Hourglass, color: 'text-amber-300' },
-                    { type: 'menu' as const, label: 'Menu / Botões', Icon: ListChecks, color: 'text-sky-400' },
-                    { type: 'webhook' as const, label: 'Integração / Webhook', Icon: Globe, color: 'text-pink-400' },
-                  ]
-                ).map(({ type, label, Icon, color }) => (
-                  <button
-                    key={type}
-                    type="button"
-                    onClick={() => {
-                      addBlock(type);
-                      setShowAddMenu(false);
-                      setInspectorOpen(true);
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-zinc-200 hover:bg-zinc-800/80"
-                  >
-                    <Icon className={`h-4 w-4 ${color}`} />
-                    <span>{label}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Floating Bottom Dock */}
-          <div className="pointer-events-none absolute inset-x-0 bottom-4 z-10 flex justify-center px-4">
-            <div className="pointer-events-auto flex flex-wrap items-center gap-1 rounded-2xl border border-zinc-800/90 bg-[#111113]/95 p-1.5 shadow-[0_20px_50px_rgba(0,0,0,0.75)] backdrop-blur-md">
-              {(
-                [
-                  { type: 'content' as const, label: 'Mensagem', Icon: MessageSquare, color: 'text-sky-400 bg-sky-500/10' },
-                  { type: 'menu' as const, label: 'Botões', Icon: ListChecks, color: 'text-indigo-400 bg-indigo-500/10' },
-                  { type: 'delay' as const, label: 'Espera', Icon: Clock, color: 'text-amber-400 bg-amber-500/10' },
-                  { type: 'wait_reply' as const, label: 'Aguardar', Icon: Hourglass, color: 'text-orange-400 bg-orange-500/10' },
-                  { type: 'condition' as const, label: 'Condição', Icon: GitBranch, color: 'text-rose-400 bg-rose-500/10' },
-                  { type: 'randomizer' as const, label: 'Teste A/B', Icon: Shuffle, color: 'text-fuchsia-400 bg-fuchsia-500/10' },
-                  { type: 'tag' as const, label: 'Tag CRM', Icon: Tag, color: 'text-teal-400 bg-teal-500/10' },
-                  { type: 'subfunnel' as const, label: 'Subfluxo', Icon: Link2, color: 'text-cyan-400 bg-cyan-500/10' },
-                  { type: 'webhook' as const, label: 'Webhook', Icon: Globe, color: 'text-zinc-300 bg-zinc-800' },
-                ]
-              ).map(({ type, label, Icon, color }) => (
-                <button
-                  key={type}
-                  onClick={() => {
-                    addBlock(type);
-                    setInspectorOpen(true);
-                  }}
-                  className="group flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:bg-zinc-800/90 hover:text-white"
-                  title={`Adicionar bloco: ${label}`}
-                >
-                  <span className={`flex h-6 w-6 items-center justify-center rounded-lg ${color}`}>
-                    <Icon className="h-3.5 w-3.5" />
-                  </span>
-                  <span>{label}</span>
-                </button>
-              ))}
-            </div>
-          </div>
         </div>
 
-        {/* Right Inspector / Simulator (Collapsible Drawer like BotConversa) */}
+        {/* Floating Popover Drawer (Typebot style — only visible when editing or testing) */}
         {inspectorOpen && (
-        <aside className="w-[340px] border-l border-zinc-800/80 bg-[#0c0c0e] p-4 flex flex-col overflow-y-auto shrink-0">
+        <aside className="absolute right-4 top-4 bottom-4 z-20 flex w-[340px] flex-col overflow-y-auto rounded-2xl border border-white/[0.08] bg-[#141417]/95 p-4 shadow-[0_24px_60px_rgba(0,0,0,0.75)] backdrop-blur-xl">
           <div className="mb-4 flex items-center gap-2">
             <div className="flex flex-1 gap-1 rounded-lg bg-zinc-900 p-1">
               <button
