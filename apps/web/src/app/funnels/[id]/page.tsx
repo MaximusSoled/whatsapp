@@ -6,8 +6,10 @@ import Link from 'next/link';
 import {
   ReactFlow,
   Background,
+  BackgroundVariant,
   Controls,
   MiniMap,
+  MarkerType,
   addEdge,
   useNodesState,
   useEdgesState,
@@ -112,7 +114,8 @@ export default function FunnelEditorPage() {
           source: e.sourceNodeId,
           target: e.targetNodeId,
           sourceHandle: e.sourceHandle || undefined,
-          animated: true,
+          type: 'smoothstep',
+          markerEnd: { type: MarkerType.ArrowClosed, color: '#10b981', width: 16, height: 16 },
           style: { stroke: '#10b981', strokeWidth: 2 },
         })),
       );
@@ -422,66 +425,18 @@ export default function FunnelEditorPage() {
 
       {/* Workspace */}
       <div className="flex flex-1 min-h-0">
-        {/* Left Palette — ManyChat / GHL style */}
-        <aside className="w-60 border-r border-zinc-800/80 bg-[#0c0c0e] p-3.5 space-y-5 overflow-y-auto shrink-0">
-          {[
-            {
-              group: 'Mensagens & Mídia',
-              items: [
-                { type: 'content' as const, label: 'Enviar Mensagem', desc: 'Texto, áudio, imagem', Icon: MessageSquare, color: 'text-sky-400 bg-sky-500/10 border-sky-500/20' },
-                { type: 'menu' as const, label: 'Menu / Botões', desc: 'Opções interativas', Icon: ListChecks, color: 'text-indigo-400 bg-indigo-500/10 border-indigo-500/20' },
-              ],
-            },
-            {
-              group: 'Lógica & Tempo',
-              items: [
-                { type: 'delay' as const, label: 'Espera Inteligente', desc: 'Delay + horário comercial', Icon: Clock, color: 'text-amber-400 bg-amber-500/10 border-amber-500/20' },
-                { type: 'wait_reply' as const, label: 'Aguardar Resposta', desc: 'Com saída de timeout', Icon: Hourglass, color: 'text-orange-400 bg-orange-500/10 border-orange-500/20' },
-                { type: 'condition' as const, label: 'Condição Se / Senão', desc: 'Bifurcação por texto', Icon: GitBranch, color: 'text-rose-400 bg-rose-500/10 border-rose-500/20' },
-                { type: 'randomizer' as const, label: 'Teste A/B', desc: 'Dividir tráfego (%)', Icon: Shuffle, color: 'text-fuchsia-400 bg-fuchsia-500/10 border-fuchsia-500/20' },
-              ],
-            },
-            {
-              group: 'CRM & Integrações',
-              items: [
-                { type: 'tag' as const, label: 'Aplicar Tag CRM', desc: 'Segmentar lead', Icon: Tag, color: 'text-teal-400 bg-teal-500/10 border-teal-500/20' },
-                { type: 'subfunnel' as const, label: 'Conectar Fluxo', desc: 'Chamar outro funil', Icon: Link2, color: 'text-cyan-400 bg-cyan-500/10 border-cyan-500/20' },
-                { type: 'webhook' as const, label: 'Webhook HTTP', desc: 'Enviar POST externo', Icon: Globe, color: 'text-zinc-300 bg-zinc-800 border-zinc-700' },
-              ],
-            },
-          ].map((section) => (
-            <div key={section.group} className="space-y-1.5">
-              <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                {section.group}
-              </div>
-              {section.items.map(({ type, label, desc, Icon, color }) => (
-                <button
-                  key={type}
-                  onClick={() => addBlock(type)}
-                  className="group flex w-full items-center gap-2.5 rounded-xl border border-zinc-800/80 bg-[#111113] p-2.5 text-left transition hover:border-emerald-500/40 hover:bg-zinc-900/80"
-                >
-                  <div className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${color}`}>
-                    <Icon className="h-3.5 w-3.5" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-xs font-medium text-zinc-200 group-hover:text-white">
-                      {label}
-                    </p>
-                    <p className="truncate text-[10px] text-zinc-500">{desc}</p>
-                  </div>
-                  <Plus className="h-3.5 w-3.5 text-zinc-600 group-hover:text-emerald-400" />
-                </button>
-              ))}
-            </div>
-          ))}
-        </aside>
-
-        {/* Horizontal Dark Canvas */}
-        <div className="flex-1 bg-[#09090b]">
+        {/* Full-bleed Dark Canvas with Floating Dock (Voiceflow / Figma style) */}
+        <div className="dark relative flex-1 bg-[#09090b]">
           <ReactFlow
             nodes={nodes}
             edges={edges}
             nodeTypes={nodeTypes}
+            proOptions={{ hideAttribution: true }}
+            defaultEdgeOptions={{
+              type: 'smoothstep',
+              markerEnd: { type: MarkerType.ArrowClosed, color: '#10b981', width: 16, height: 16 },
+              style: { stroke: '#10b981', strokeWidth: 2 },
+            }}
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
             onConnect={onConnect}
@@ -490,19 +445,57 @@ export default function FunnelEditorPage() {
               setRightTab('inspector');
             }}
             fitView
+            fitViewOptions={{ maxZoom: 0.95, padding: 0.18 }}
           >
-            <Background gap={22} size={1} color="#27272a" />
+            <Background variant={BackgroundVariant.Dots} gap={24} size={1.2} color="#27272a" />
             <MiniMap
               nodeColor="#27272a"
               maskColor="rgba(9, 9, 11, 0.78)"
               style={{
                 backgroundColor: '#111113',
                 border: '1px solid #27272a',
+                borderRadius: 12,
+              }}
+            />
+            <Controls
+              style={{
+                backgroundColor: '#111113',
+                border: '1px solid #27272a',
                 borderRadius: 10,
               }}
             />
-            <Controls />
           </ReactFlow>
+
+          {/* Floating Bottom Dock */}
+          <div className="pointer-events-none absolute inset-x-0 bottom-4 z-10 flex justify-center px-4">
+            <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-2xl border border-zinc-800/90 bg-[#111113]/95 p-1.5 shadow-[0_20px_50px_rgba(0,0,0,0.75)] backdrop-blur-md">
+              {(
+                [
+                  { type: 'content' as const, label: 'Mensagem', Icon: MessageSquare, color: 'text-sky-400 bg-sky-500/10' },
+                  { type: 'menu' as const, label: 'Botões', Icon: ListChecks, color: 'text-indigo-400 bg-indigo-500/10' },
+                  { type: 'delay' as const, label: 'Espera', Icon: Clock, color: 'text-amber-400 bg-amber-500/10' },
+                  { type: 'wait_reply' as const, label: 'Aguardar', Icon: Hourglass, color: 'text-orange-400 bg-orange-500/10' },
+                  { type: 'condition' as const, label: 'Condição', Icon: GitBranch, color: 'text-rose-400 bg-rose-500/10' },
+                  { type: 'randomizer' as const, label: 'Teste A/B', Icon: Shuffle, color: 'text-fuchsia-400 bg-fuchsia-500/10' },
+                  { type: 'tag' as const, label: 'Tag CRM', Icon: Tag, color: 'text-teal-400 bg-teal-500/10' },
+                  { type: 'subfunnel' as const, label: 'Subfluxo', Icon: Link2, color: 'text-cyan-400 bg-cyan-500/10' },
+                  { type: 'webhook' as const, label: 'Webhook', Icon: Globe, color: 'text-zinc-300 bg-zinc-800' },
+                ]
+              ).map(({ type, label, Icon, color }) => (
+                <button
+                  key={type}
+                  onClick={() => addBlock(type)}
+                  className="group flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:bg-zinc-800/90 hover:text-white"
+                  title={`Adicionar bloco: ${label}`}
+                >
+                  <span className={`flex h-6 w-6 items-center justify-center rounded-lg ${color}`}>
+                    <Icon className="h-3.5 w-3.5" />
+                  </span>
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
 
         {/* Right Inspector / Simulator */}
