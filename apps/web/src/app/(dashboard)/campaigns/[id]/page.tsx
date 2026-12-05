@@ -137,18 +137,21 @@ export default function CampaignDetailPage() {
     await loadCampaign();
   }
 
-  if (!campaign) return <p className="text-sm text-slate-500">Carregando campanha...</p>;
+  if (!campaign) return <p className="text-sm text-zinc-500">Carregando campanha...</p>;
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <Link href="/campaigns" className="rounded-xl border border-slate-200 bg-white p-2 text-slate-600 hover:bg-slate-50">
+          <Link
+            href="/campaigns"
+            className="rounded-lg border border-zinc-800 bg-[#111113] p-2 text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
+          >
             <ArrowLeft className="h-4 w-4" />
           </Link>
           <div>
-            <h1 className="text-2xl font-bold text-slate-900">{campaign.name}</h1>
-            <p className="text-xs text-slate-500">
+            <h1 className="text-xl font-semibold tracking-tight text-zinc-100">{campaign.name}</h1>
+            <p className="text-xs text-zinc-500">
               {campaign.groups.length} grupos • Virada: {campaign.maxMembersPerGroup} membros ou {campaign.maxClicksPerGroup} cliques
             </p>
           </div>
@@ -157,25 +160,25 @@ export default function CampaignDetailPage() {
         <div className="flex flex-wrap gap-2">
           <a
             href={`/api/campaigns/${id}/export-contacts`}
-            className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-sm"
+            className="flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-900"
           >
             <Download className="h-3.5 w-3.5" /> Exportar CSV
           </a>
           <button
             onClick={() => handleBatchAction('open')}
-            className="flex items-center gap-1.5 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+            className="flex items-center gap-1.5 rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-400 hover:bg-emerald-500/20"
           >
             <Unlock className="h-3.5 w-3.5" /> Abrir Todos
           </button>
           <button
             onClick={() => handleBatchAction('close')}
-            className="flex items-center gap-1.5 rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-700 hover:bg-amber-100"
+            className="flex items-center gap-1.5 rounded-lg border border-amber-500/20 bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-400 hover:bg-amber-500/20"
           >
             <Lock className="h-3.5 w-3.5" /> Fechar Todos
           </button>
           <button
             onClick={handleSync}
-            className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            className="flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-900"
           >
             <RefreshCw className="h-3.5 w-3.5" /> Sincronizar
           </button>
@@ -183,15 +186,15 @@ export default function CampaignDetailPage() {
       </div>
 
       {msg && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800">
+        <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/10 px-4 py-2.5 text-sm text-emerald-400">
           {msg}
         </div>
       )}
 
       {/* Batch Create Groups */}
-      <form onSubmit={handleBatchCreate} className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h2 className="flex items-center gap-2 text-sm font-bold text-slate-900">
-          <Users className="h-4 w-4 text-emerald-500" /> Criar Grupos em Lote
+      <form onSubmit={handleBatchCreate} className="space-y-3 rounded-xl border border-zinc-800/80 bg-[#111113] p-5">
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+          <Users className="h-4 w-4 text-emerald-400" /> Criar Grupos em Lote
         </h2>
         <div className="grid gap-3 md:grid-cols-5">
           <input
@@ -200,7 +203,7 @@ export default function CampaignDetailPage() {
             value={prefix}
             onChange={(e) => setPrefix(e.target.value)}
             placeholder="Prefixo (ex: VIP Abril)"
-            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900"
+            className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-700 focus:outline-none"
           />
           <input
             type="number"
@@ -209,25 +212,25 @@ export default function CampaignDetailPage() {
             value={count}
             onChange={(e) => setCount(Number(e.target.value))}
             placeholder="Qtd"
-            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900"
+            className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-700 focus:outline-none"
           />
           <input
             type="url"
             value={photoUrl}
             onChange={(e) => setPhotoUrl(e.target.value)}
             placeholder="URL da foto (opcional)"
-            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900"
+            className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-700 focus:outline-none"
           />
           <input
             type="text"
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder="Descrição padrão"
-            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900"
+            className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-700 focus:outline-none"
           />
           <button
             type="submit"
-            className="flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-600"
+            className="flex items-center justify-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-zinc-950 hover:bg-emerald-400"
           >
             <Plus className="h-4 w-4" /> Gerar Grupos
           </button>
@@ -235,13 +238,18 @@ export default function CampaignDetailPage() {
       </form>
 
       {/* Guardiã Anti-Golpe + Boas-Vindas */}
-      <form onSubmit={handleSaveGuardia} className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="flex items-center justify-between">
-          <h2 className="flex items-center gap-2 text-sm font-bold text-slate-900">
-            <Shield className="h-4 w-4 text-emerald-500" /> Guardiã Anti-Golpe &amp; Boas-Vindas 1x1
+      <form onSubmit={handleSaveGuardia} className="space-y-3 rounded-xl border border-zinc-800/80 bg-[#111113] p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+            <Shield className="h-4 w-4 text-emerald-400" /> Guardiã Anti-Golpe &amp; Boas-Vindas 1x1
           </h2>
-          <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-            <input type="checkbox" checked={antiSpam} onChange={(e) => setAntiSpam(e.target.checked)} />
+          <label className="flex items-center gap-2 text-xs font-medium text-zinc-300">
+            <input
+              type="checkbox"
+              checked={antiSpam}
+              onChange={(e) => setAntiSpam(e.target.checked)}
+              className="rounded border-zinc-700 bg-zinc-950 accent-emerald-500"
+            />
             Ativar remoção automática de links/invasores
           </label>
         </div>
@@ -251,37 +259,48 @@ export default function CampaignDetailPage() {
             value={welcomeMsg}
             onChange={(e) => setWelcomeMsg(e.target.value)}
             placeholder="Mensagem automática no privado ao entrar no grupo (ex: {Oi|Olá}! Bem-vindo ao {{grupo}})"
-            className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900"
+            className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-700 focus:outline-none"
           />
-          <button type="submit" className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800">
+          <button
+            type="submit"
+            className="rounded-lg border border-zinc-700 bg-zinc-800 px-4 py-2 text-xs font-semibold text-zinc-100 hover:bg-zinc-700"
+          >
             Salvar Regras
           </button>
         </div>
       </form>
 
       {/* Groups Table */}
-      <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
+      <div className="overflow-x-auto rounded-xl border border-zinc-800/80 bg-[#111113]">
         <table className="w-full text-left text-sm">
-          <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500">
+          <thead className="border-b border-zinc-800/80 bg-zinc-950/60 text-[11px] uppercase tracking-wider text-zinc-500">
             <tr>
-              <th className="px-4 py-3">Grupo</th>
-              <th className="px-4 py-3">Membros</th>
-              <th className="px-4 py-3">Cliques</th>
-              <th className="px-4 py-3">Status</th>
+              <th className="px-4 py-3 font-medium">Grupo</th>
+              <th className="px-4 py-3 font-medium">Membros</th>
+              <th className="px-4 py-3 font-medium">Cliques</th>
+              <th className="px-4 py-3 font-medium">Status</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100">
+          <tbody className="divide-y divide-zinc-800/60">
             {campaign.groups.map((g) => (
-              <tr key={g.id}>
-                <td className="px-4 py-3 font-medium text-slate-900">{g.name}</td>
-                <td className="px-4 py-3 text-slate-600">
+              <tr key={g.id} className="hover:bg-zinc-900/40">
+                <td className="px-4 py-3 font-medium text-zinc-100">{g.name}</td>
+                <td className="px-4 py-3 text-zinc-400">
                   {g.memberCount} / {campaign.maxMembersPerGroup}
                 </td>
-                <td className="px-4 py-3 text-slate-600">
+                <td className="px-4 py-3 text-zinc-400">
                   {g.clickCount} / {campaign.maxClicksPerGroup}
                 </td>
                 <td className="px-4 py-3">
-                  <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700">
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                      g.isFull
+                        ? 'bg-rose-500/10 text-rose-400'
+                        : g.isClosed
+                          ? 'bg-amber-500/10 text-amber-400'
+                          : 'bg-emerald-500/10 text-emerald-400'
+                    }`}
+                  >
                     {g.isFull ? 'Lotado' : g.isClosed ? 'Fechado (Admins)' : 'Aberto'}
                   </span>
                 </td>
@@ -293,16 +312,16 @@ export default function CampaignDetailPage() {
 
       {/* Meteoric Launch Scheduler */}
       <div className="grid gap-6 lg:grid-cols-2">
-        <form onSubmit={handleCreateSchedule} className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h2 className="flex items-center gap-2 text-sm font-bold text-slate-900">
-            <Calendar className="h-4 w-4 text-sky-500" /> Agendar Lançamento Meteórico
+        <form onSubmit={handleCreateSchedule} className="space-y-3 rounded-xl border border-zinc-800/80 bg-[#111113] p-5">
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+            <Calendar className="h-4 w-4 text-sky-400" /> Agendar Lançamento Meteórico
           </h2>
 
           <div className="grid gap-3 sm:grid-cols-2">
             <select
               value={actionType}
               onChange={(e) => setActionType(e.target.value as typeof actionType)}
-              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900"
+              className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-zinc-700 focus:outline-none"
             >
               <option value="send_message">Enviar Mensagem nos Grupos</option>
               <option value="open_group">Abrir Grupos</option>
@@ -313,7 +332,7 @@ export default function CampaignDetailPage() {
               required
               value={scheduledFor}
               onChange={(e) => setScheduledFor(e.target.value)}
-              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900"
+              className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-zinc-700 focus:outline-none"
             />
           </div>
 
@@ -322,7 +341,7 @@ export default function CampaignDetailPage() {
               <select
                 value={messageType}
                 onChange={(e) => setMessageType(e.target.value as typeof messageType)}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900"
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-zinc-700 focus:outline-none"
               >
                 <option value="text">Texto</option>
                 <option value="poll">Enquete (100% compatível Mobile)</option>
@@ -336,7 +355,7 @@ export default function CampaignDetailPage() {
                   value={schedFileUrl}
                   onChange={(e) => setSchedFileUrl(e.target.value)}
                   placeholder="URL pública da mídia/áudio"
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900"
+                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-700 focus:outline-none"
                 />
               )}
 
@@ -345,7 +364,7 @@ export default function CampaignDetailPage() {
                 value={schedText}
                 onChange={(e) => setSchedText(e.target.value)}
                 placeholder="Mensagem do lançamento..."
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900"
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-700 focus:outline-none"
               />
 
               {messageType === 'poll' && (
@@ -354,15 +373,16 @@ export default function CampaignDetailPage() {
                   value={schedChoices}
                   onChange={(e) => setSchedChoices(e.target.value)}
                   placeholder="Opções da enquete (uma por linha)"
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900"
+                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-700 focus:outline-none"
                 />
               )}
 
-              <label className="flex items-center gap-2 text-xs text-slate-700">
+              <label className="flex items-center gap-2 text-xs text-zinc-300">
                 <input
                   type="checkbox"
                   checked={mentionAll}
                   onChange={(e) => setMentionAll(e.target.checked)}
+                  className="rounded border-zinc-700 bg-zinc-950 accent-emerald-500"
                 />
                 Mencionar todos (@todos) silenciosamente
               </label>
@@ -371,25 +391,25 @@ export default function CampaignDetailPage() {
 
           <button
             type="submit"
-            className="w-full rounded-xl bg-sky-500 px-4 py-2 text-sm font-semibold text-white hover:bg-sky-600"
+            className="w-full rounded-lg bg-sky-500 px-4 py-2 text-sm font-semibold text-zinc-950 hover:bg-sky-400"
           >
             Agendar Ação
           </button>
         </form>
 
-        <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h2 className="text-sm font-bold text-slate-900">Cronograma ({campaign.scheduledActions.length})</h2>
+        <div className="space-y-3 rounded-xl border border-zinc-800/80 bg-[#111113] p-5">
+          <h2 className="text-sm font-semibold text-zinc-100">Cronograma ({campaign.scheduledActions.length})</h2>
           <div className="space-y-2">
             {campaign.scheduledActions.map((s) => (
-              <div key={s.id} className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
+              <div key={s.id} className="rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs">
                 <div className="flex items-center justify-between">
-                  <span className="font-semibold text-slate-900">{s.actionType}</span>
-                  <span className="rounded bg-white px-2 py-0.5 text-slate-600 border border-slate-200">{s.status}</span>
+                  <span className="font-semibold text-zinc-100">{s.actionType}</span>
+                  <span className="rounded border border-zinc-800 bg-[#111113] px-2 py-0.5 text-zinc-400">{s.status}</span>
                 </div>
-                <p className="mt-1 text-slate-500">
+                <p className="mt-1 text-zinc-500">
                   {new Date(s.scheduledFor).toLocaleString('pt-BR')}
                 </p>
-                {s.payload?.text && <p className="mt-1 truncate text-slate-700">{s.payload.text}</p>}
+                {s.payload?.text && <p className="mt-1 truncate text-zinc-300">{s.payload.text}</p>}
               </div>
             ))}
           </div>

@@ -106,13 +106,13 @@ export default function BroadcastsPage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold text-slate-900">Disparador 1x1 Anti-Ban</h1>
-        <p className="text-sm text-slate-500">
+        <h1 className="text-lg font-semibold tracking-tight text-zinc-100">Disparador 1x1 Anti-Ban</h1>
+        <p className="text-xs text-zinc-500">
           Spintax (&#123;Oi|Olá&#125;), delay aleatório (jitter), rotação de chips e botões otimizados para celular.
         </p>
       </div>
 
-      <form onSubmit={handleCreate} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+      <form onSubmit={handleCreate} className="space-y-4 rounded-xl border border-zinc-800/80 bg-[#111113] p-5">
         <div className="grid gap-3 md:grid-cols-3">
           <input
             type="text"
@@ -120,7 +120,7 @@ export default function BroadcastsPage() {
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Nome da campanha 1x1"
-            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900"
+            className="rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500"
           />
           <input
             type="number"
@@ -128,7 +128,7 @@ export default function BroadcastsPage() {
             value={minDelay}
             onChange={(e) => setMinDelay(Number(e.target.value))}
             placeholder="Delay mín (seg)"
-            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900"
+            className="rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500"
           />
           <input
             type="number"
@@ -136,22 +136,22 @@ export default function BroadcastsPage() {
             value={maxDelay}
             onChange={(e) => setMaxDelay(Number(e.target.value))}
             placeholder="Delay máx (seg)"
-            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900"
+            className="rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500"
           />
         </div>
 
         <div>
-          <p className="mb-2 text-xs font-semibold text-slate-700">Chips para rotação:</p>
+          <p className="mb-2 text-xs font-medium text-zinc-400">Chips para rotação:</p>
           <div className="flex flex-wrap gap-2">
             {instances.map((i) => (
               <button
                 type="button"
                 key={i.id}
                 onClick={() => toggleInstance(i.id)}
-                className={`rounded-xl border px-3 py-1.5 text-xs font-medium ${
+                className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
                   selectedInstances.includes(i.id)
-                    ? 'border-emerald-500 bg-emerald-50 text-emerald-700'
-                    : 'border-slate-200 bg-slate-50 text-slate-600'
+                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
+                    : 'border-zinc-800 bg-[#09090b] text-zinc-400'
                 }`}
               >
                 {i.name} ({i.status})
@@ -167,14 +167,14 @@ export default function BroadcastsPage() {
             value={rawContacts}
             onChange={(e) => setRawContacts(e.target.value)}
             placeholder={'Contatos (um por linha: numero,nome)\n5511999999999,Maria\n5521988888888,João'}
-            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs text-slate-900"
+            className="rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 font-mono text-xs text-zinc-100 outline-none focus:border-emerald-500"
           />
           <div className="space-y-3">
             <div className="grid grid-cols-2 gap-2">
               <select
                 value={msgType}
                 onChange={(e) => setMsgType(e.target.value as typeof msgType)}
-                className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900"
+                className="rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100"
               >
                 <option value="text">Texto (Spintax + {'{{nome}}'})</option>
                 <option value="ptt">Áudio PTT</option>
@@ -185,7 +185,7 @@ export default function BroadcastsPage() {
                 <select
                   value={buttonMode}
                   onChange={(e) => setButtonMode(e.target.value as typeof buttonMode)}
-                  className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900"
+                  className="rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100"
                 >
                   <option value="poll">Enquete (100% iOS/Android)</option>
                   <option value="text_menu">Menu Numerado 1/2/3 (Seguro)</option>
@@ -200,7 +200,7 @@ export default function BroadcastsPage() {
                 value={fileUrl}
                 onChange={(e) => setFileUrl(e.target.value)}
                 placeholder="URL pública do áudio (.ogg/.mp3)"
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900"
+                className="w-full rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100"
               />
             )}
 
@@ -209,7 +209,7 @@ export default function BroadcastsPage() {
               value={text}
               onChange={(e) => setText(e.target.value)}
               placeholder="{Oi|Olá} {{nome}}, tudo bem?"
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900"
+              className="w-full rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100"
             />
 
             {(msgType === 'menu' || msgType === 'poll') && (
@@ -218,37 +218,36 @@ export default function BroadcastsPage() {
                 value={choices}
                 onChange={(e) => setChoices(e.target.value)}
                 placeholder="Opções dos botões (uma por linha)"
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900"
+                className="w-full rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100"
               />
             )}
           </div>
         </div>
 
-        {error && <p className="text-xs text-rose-600">{error}</p>}
+        {error && <p className="text-xs text-rose-400">{error}</p>}
 
         <button
           type="submit"
-          className="flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-600"
+          className="flex items-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
         >
-          <Send className="h-4 w-4" /> Criar Fila de Disparo
+          <Send className="h-3.5 w-3.5" /> Criar Fila de Disparo
         </button>
       </form>
 
       <div className="grid gap-4 md:grid-cols-2">
         {broadcasts.map((b) => (
-          <div key={b.id} className="flex items-center justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+          <div key={b.id} className="flex items-center justify-between rounded-xl border border-zinc-800/80 bg-[#111113] p-4">
             <div>
-              <h3 className="font-semibold text-slate-900">{b.name}</h3>
-              <p className="text-xs text-slate-500">
-                {b._count.items} contatos • Delay {b.minDelaySec}–{b.maxDelaySec}s • Status: {b.status}
+              <h3 className="text-sm font-semibold text-zinc-100">{b.name}</h3>
+              <p className="text-xs text-zinc-500">
+                {b._count.items} contatos · Delay {b.minDelaySec}–{b.maxDelaySec}s · Status: {b.status}
               </p>
             </div>
             <div className="flex gap-2">
               {b.status !== 'running' && b.status !== 'completed' && (
                 <button
                   onClick={() => handleAction(b.id, 'start')}
-                  className="rounded-xl bg-emerald-50 p-2 text-emerald-600 hover:bg-emerald-100"
-                  title="Iniciar"
+                  className="rounded-lg bg-emerald-500/15 p-2 text-emerald-400 hover:bg-emerald-500/25"
                 >
                   <Play className="h-4 w-4" />
                 </button>
@@ -256,8 +255,7 @@ export default function BroadcastsPage() {
               {b.status === 'running' && (
                 <button
                   onClick={() => handleAction(b.id, 'pause')}
-                  className="rounded-xl bg-amber-50 p-2 text-amber-600 hover:bg-amber-100"
-                  title="Pausar"
+                  className="rounded-lg bg-amber-500/15 p-2 text-amber-400 hover:bg-amber-500/25"
                 >
                   <Pause className="h-4 w-4" />
                 </button>

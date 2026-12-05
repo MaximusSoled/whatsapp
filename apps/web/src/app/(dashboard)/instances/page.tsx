@@ -109,15 +109,15 @@ export default function InstancesPage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold text-slate-900">Conexão QR Code (Chips)</h1>
-        <p className="text-sm text-slate-500">
+        <h1 className="text-lg font-semibold tracking-tight text-zinc-100">Conexão QR Code (Chips)</h1>
+        <p className="text-xs text-zinc-500">
           Conecte seus números via QR Code ou Pair Code (Uazapi) para grupos e disparos 1x1.
         </p>
       </div>
 
       <form
         onSubmit={handleCreate}
-        className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm md:grid-cols-4"
+        className="grid gap-3 rounded-xl border border-zinc-800/80 bg-[#111113] p-4 md:grid-cols-4"
       >
         <input
           type="text"
@@ -125,35 +125,35 @@ export default function InstancesPage() {
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="Nome do chip (ex: Chip Lançamento 01)"
-          className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 outline-none focus:border-emerald-500"
+          className="rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500"
         />
         <input
           type="text"
           value={apiToken}
           onChange={(e) => setApiToken(e.target.value)}
           placeholder="Token da instância (opcional se usar admintoken)"
-          className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 outline-none focus:border-emerald-500 md:col-span-2"
+          className="rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500 md:col-span-2"
         />
         <button
           type="submit"
           disabled={creating}
-          className="flex items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-600 disabled:opacity-50"
+          className="flex items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-50"
         >
-          <Plus className="h-4 w-4" />
+          <Plus className="h-3.5 w-3.5" />
           {creating ? 'Criando...' : 'Adicionar Chip'}
         </button>
       </form>
 
       {error && (
-        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+        <div className="rounded-lg border border-rose-500/20 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-400">
           {error}
         </div>
       )}
 
       {loading ? (
-        <p className="text-sm text-slate-500">Carregando instâncias...</p>
+        <p className="text-xs text-zinc-500">Carregando instâncias...</p>
       ) : instances.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500">
+        <div className="rounded-xl border border-dashed border-zinc-800 bg-[#111113] p-10 text-center text-xs text-zinc-500">
           Nenhum chip cadastrado ainda. Adicione seu primeiro chip acima.
         </div>
       ) : (
@@ -161,27 +161,27 @@ export default function InstancesPage() {
           {instances.map((inst) => (
             <div
               key={inst.id}
-              className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
+              className="flex flex-col justify-between rounded-xl border border-zinc-800/80 bg-[#111113] p-5"
             >
               <div>
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <Smartphone className="h-4 w-4 text-emerald-500" />
-                    <h2 className="font-semibold text-slate-900">{inst.name}</h2>
+                    <Smartphone className="h-4 w-4 text-emerald-400" />
+                    <h2 className="text-sm font-semibold text-zinc-100">{inst.name}</h2>
                   </div>
                   <span
-                    className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                    className={`rounded px-2 py-0.5 text-[11px] font-medium ${
                       inst.status === 'connected'
-                        ? 'bg-emerald-100 text-emerald-700'
+                        ? 'bg-emerald-500/15 text-emerald-400'
                         : inst.status === 'qr_pending'
-                          ? 'bg-amber-100 text-amber-700'
-                          : 'bg-slate-100 text-slate-600'
+                          ? 'bg-amber-500/15 text-amber-400'
+                          : 'bg-zinc-800 text-zinc-400'
                     }`}
                   >
                     {inst.status}
                   </span>
                 </div>
-                <p className="mt-2 text-xs text-slate-500">
+                <p className="mt-2 text-xs text-zinc-500">
                   Número: {inst.phoneNumber || 'Aguardando conexão'}
                 </p>
               </div>
@@ -190,7 +190,7 @@ export default function InstancesPage() {
                 {inst.status !== 'connected' && (
                   <button
                     onClick={() => handleConnect(inst)}
-                    className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-500/15 px-3 py-2 text-xs font-medium text-emerald-400 hover:bg-emerald-500/25"
                   >
                     <QrCode className="h-3.5 w-3.5" />
                     Conectar QR
@@ -198,15 +198,13 @@ export default function InstancesPage() {
                 )}
                 <button
                   onClick={() => handleCheckStatus(inst.id)}
-                  className="flex items-center justify-center gap-1.5 rounded-xl bg-slate-100 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-200"
-                  title="Atualizar status"
+                  className="flex items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-300 hover:bg-zinc-800"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
                 </button>
                 <button
                   onClick={() => handleDelete(inst.id)}
-                  className="flex items-center justify-center rounded-xl bg-rose-50 px-3 py-2 text-xs text-rose-600 hover:bg-rose-100"
-                  title="Remover chip"
+                  className="flex items-center justify-center rounded-lg bg-rose-500/10 px-3 py-2 text-xs text-rose-400 hover:bg-rose-500/20"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
@@ -217,23 +215,23 @@ export default function InstancesPage() {
       )}
 
       {qrModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-xl">
-            <h3 className="text-lg font-bold text-slate-900">Conectar {qrModal.name}</h3>
-            <p className="mt-1 text-xs text-slate-500">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-sm rounded-xl border border-zinc-800 bg-[#111113] p-6 text-center shadow-2xl">
+            <h3 className="text-base font-semibold text-zinc-100">Conectar {qrModal.name}</h3>
+            <p className="mt-1 text-xs text-zinc-400">
               Abra o WhatsApp no celular → Aparelhos conectados → Conectar aparelho
             </p>
 
             {qrModal.qrcode ? (
-              <div className="my-5 flex justify-center rounded-xl border border-slate-200 bg-white p-3">
+              <div className="my-5 flex justify-center rounded-xl border border-zinc-800 bg-white p-3">
                 <img src={qrModal.qrcode} alt="QR Code WhatsApp" className="h-56 w-56" />
               </div>
             ) : (
-              <p className="my-6 text-sm text-amber-600">QR Code não retornado pela instância.</p>
+              <p className="my-6 text-sm text-amber-400">QR Code não retornado pela instância.</p>
             )}
 
             {qrModal.paircode && (
-              <p className="mb-4 rounded-xl bg-slate-100 px-3 py-2 font-mono text-sm text-emerald-700">
+              <p className="mb-4 rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-3 py-2 font-mono text-sm text-emerald-400">
                 Pair Code: {qrModal.paircode}
               </p>
             )}
@@ -241,13 +239,13 @@ export default function InstancesPage() {
             <div className="flex gap-2">
               <button
                 onClick={() => handleCheckStatus(qrModal.instanceId)}
-                className="flex-1 rounded-xl bg-emerald-500 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-600"
+                className="flex-1 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-zinc-950 hover:bg-emerald-400"
               >
                 Já escaneei
               </button>
               <button
                 onClick={() => setQrModal(null)}
-                className="rounded-xl bg-slate-100 px-4 py-2 text-sm text-slate-700 hover:bg-slate-200"
+                className="rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-2 text-sm text-zinc-300 hover:bg-zinc-800"
               >
                 Fechar
               </button>

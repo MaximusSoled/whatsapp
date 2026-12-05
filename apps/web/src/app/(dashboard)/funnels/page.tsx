@@ -351,32 +351,32 @@ export default function FunnelsDirectoryPage() {
 
       {/* Create Funnel Modal */}
       {showCreateModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
           <form
             onSubmit={handleCreateFunnel}
-            className="w-full max-w-md space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-xl"
+            className="w-full max-w-md space-y-4 rounded-xl border border-zinc-800 bg-[#111113] p-6 shadow-2xl"
           >
-            <h2 className="text-lg font-bold text-slate-900">Novo Fluxo de Automação</h2>
+            <h2 className="text-base font-semibold text-zinc-100">Novo Fluxo de Automação</h2>
 
             <div>
-              <label className="text-xs font-semibold text-slate-700">Nome do Fluxo</label>
+              <label className="text-xs font-medium text-zinc-400">Nome do Fluxo</label>
               <input
                 type="text"
                 required
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
                 placeholder="Ex: Recuperação PIX 15min"
-                className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900"
+                className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-700 focus:outline-none"
               />
             </div>
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="text-xs font-semibold text-slate-700">Pasta / Campanha</label>
+                <label className="text-xs font-medium text-zinc-400">Pasta / Campanha</label>
                 <select
                   value={newFolder}
                   onChange={(e) => setNewFolder(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900"
+                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-zinc-700 focus:outline-none"
                 >
                   {customFolders.map((f) => (
                     <option key={f} value={f}>
@@ -386,11 +386,11 @@ export default function FunnelsDirectoryPage() {
                 </select>
               </div>
               <div>
-                <label className="text-xs font-semibold text-slate-700">Gatilho</label>
+                <label className="text-xs font-medium text-zinc-400">Gatilho</label>
                 <select
                   value={newTrigger}
                   onChange={(e) => setNewTrigger(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900"
+                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-zinc-700 focus:outline-none"
                 >
                   <option value="keyword">Palavra-chave</option>
                   <option value="group_join">Entrou no Grupo</option>
@@ -402,7 +402,7 @@ export default function FunnelsDirectoryPage() {
             </div>
 
             <div>
-              <label className="text-xs font-semibold text-slate-700">Começar de um Modelo</label>
+              <label className="text-xs font-medium text-zinc-400">Começar de um Modelo</label>
               <div className="mt-1.5 grid grid-cols-3 gap-2">
                 {(
                   [
@@ -415,10 +415,10 @@ export default function FunnelsDirectoryPage() {
                     type="button"
                     key={key}
                     onClick={() => setNewTemplate(key)}
-                    className={`rounded-xl border px-2 py-2 text-xs font-semibold ${
+                    className={`rounded-lg border px-2 py-2 text-xs font-medium ${
                       newTemplate === key
-                        ? 'border-emerald-500 bg-emerald-50 text-emerald-700'
-                        : 'border-slate-200 bg-slate-50 text-slate-600'
+                        ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-400'
+                        : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
                     }`}
                   >
                     {label}
@@ -431,13 +431,13 @@ export default function FunnelsDirectoryPage() {
               <button
                 type="button"
                 onClick={() => setShowCreateModal(false)}
-                className="rounded-xl bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700"
+                className="rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
               >
                 Cancelar
               </button>
               <button
                 type="submit"
-                className="rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-600"
+                className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
               >
                 Criar &amp; Abrir Editor →
               </button>
