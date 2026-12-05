@@ -36,6 +36,12 @@ import {
   Tag,
   Link2,
   Globe,
+  Upload,
+  Image as ImageIcon,
+  Video,
+  FileText,
+  Mic,
+  X,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import {
@@ -67,6 +73,9 @@ export default function FunnelEditorPage() {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
 
   const [rightTab, setRightTab] = useState<'inspector' | 'simulator'>('inspector');
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [showAddMenu, setShowAddMenu] = useState(false);
+  const [uploadingStepId, setUploadingStepId] = useState<string | null>(null);
   const [simMessages, setSimMessages] = useState<Array<{ from: 'bot' | 'user'; text: string }>>([]);
   const [simNodeId, setSimNodeId] = useState<string | null>(null);
   const [simInput, setSimInput] = useState('');
@@ -185,9 +194,44 @@ export default function FunnelEditorPage() {
       kind,
       ...(kind === 'text' ? { text: 'Nova mensagem...' } : {}),
       ...(kind === 'delay' ? { seconds: 3 } : {}),
-      ...(kind === 'ptt' || kind === 'image' ? { fileUrl: '' } : {}),
+      ...(kind === 'ptt' || kind === 'image' || kind === 'video' || kind === 'file'
+        ? { fileUrl: '', fileName: '' }
+        : {}),
     };
     updateSelectedData('items', [...currentItems, newItem]);
+  }
+
+  async function handleStepFileUpload(stepId: string, file: File) {
+    setUploadingStepId(stepId);
+    try {
+      const dataBase64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Falha ao ler arquivo'));
+        reader.readAsDataURL(file);
+      });
+
+      const uploaded = await apiFetch<{ url: string; filename: string }>('/api/uploads', {
+        method: 'POST',
+        body: JSON.stringify({
+          filename: file.name,
+          mimeType: file.type,
+          dataBase64,
+        }),
+      });
+
+      updateContentStep(stepId, {
+        fileUrl: uploaded.url,
+        fileName: uploaded.filename,
+      });
+      setFeedback('Anexo enviado!');
+      setTimeout(() => setFeedback(''), 2000);
+    } catch {
+      setFeedback('Erro ao anexar arquivo');
+      setTimeout(() => setFeedback(''), 2500);
+    } finally {
+      setUploadingStepId(null);
+    }
   }
 
   function updateContentStep(stepId: string, patch: Partial<ContentStepItem>) {
@@ -443,6 +487,7 @@ export default function FunnelEditorPage() {
             onNodeClick={(_e, node) => {
               setSelectedNodeId(node.id);
               setRightTab('inspector');
+              setInspectorOpen(true);
             }}
             fitView
             fitViewOptions={{ maxZoom: 0.95, padding: 0.18 }}
@@ -466,9 +511,53 @@ export default function FunnelEditorPage() {
             />
           </ReactFlow>
 
+          {/* BotConversa-style Floating + Button (Top Right) */}
+          <div className="absolute right-4 top-4 z-20">
+            <button
+              type="button"
+              onClick={() => setShowAddMenu((v) => !v)}
+              className="flex h-10 w-10 items-center justify-center rounded-full bg-sky-500 text-white shadow-[0_8px_24px_rgba(14,165,233,0.4)] transition hover:bg-sky-400"
+              title="Adicionar bloco ao fluxo"
+            >
+              <Plus className={`h-5 w-5 transition-transform ${showAddMenu ? 'rotate-45' : ''}`} />
+            </button>
+
+            {showAddMenu && (
+              <div className="mt-2 w-60 rounded-xl border border-zinc-800 bg-[#111113] p-1.5 shadow-2xl">
+                {(
+                  [
+                    { type: 'content' as const, label: 'Enviar mensagem', Icon: MessageSquare, color: 'text-emerald-400' },
+                    { type: 'tag' as const, label: 'Ação / Tag CRM', Icon: Tag, color: 'text-amber-400' },
+                    { type: 'condition' as const, label: 'Condição', Icon: GitBranch, color: 'text-indigo-400' },
+                    { type: 'subfunnel' as const, label: 'Conexão de fluxo', Icon: Link2, color: 'text-cyan-400' },
+                    { type: 'randomizer' as const, label: 'Randomizador A/B', Icon: Shuffle, color: 'text-fuchsia-400' },
+                    { type: 'delay' as const, label: 'Atraso inteligente', Icon: Clock, color: 'text-orange-400' },
+                    { type: 'wait_reply' as const, label: 'Aguardar resposta', Icon: Hourglass, color: 'text-amber-300' },
+                    { type: 'menu' as const, label: 'Menu / Botões', Icon: ListChecks, color: 'text-sky-400' },
+                    { type: 'webhook' as const, label: 'Integração / Webhook', Icon: Globe, color: 'text-pink-400' },
+                  ]
+                ).map(({ type, label, Icon, color }) => (
+                  <button
+                    key={type}
+                    type="button"
+                    onClick={() => {
+                      addBlock(type);
+                      setShowAddMenu(false);
+                      setInspectorOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-zinc-200 hover:bg-zinc-800/80"
+                  >
+                    <Icon className={`h-4 w-4 ${color}`} />
+                    <span>{label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
           {/* Floating Bottom Dock */}
           <div className="pointer-events-none absolute inset-x-0 bottom-4 z-10 flex justify-center px-4">
-            <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-2xl border border-zinc-800/90 bg-[#111113]/95 p-1.5 shadow-[0_20px_50px_rgba(0,0,0,0.75)] backdrop-blur-md">
+            <div className="pointer-events-auto flex flex-wrap items-center gap-1 rounded-2xl border border-zinc-800/90 bg-[#111113]/95 p-1.5 shadow-[0_20px_50px_rgba(0,0,0,0.75)] backdrop-blur-md">
               {(
                 [
                   { type: 'content' as const, label: 'Mensagem', Icon: MessageSquare, color: 'text-sky-400 bg-sky-500/10' },
@@ -484,7 +573,10 @@ export default function FunnelEditorPage() {
               ).map(({ type, label, Icon, color }) => (
                 <button
                   key={type}
-                  onClick={() => addBlock(type)}
+                  onClick={() => {
+                    addBlock(type);
+                    setInspectorOpen(true);
+                  }}
                   className="group flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:bg-zinc-800/90 hover:text-white"
                   title={`Adicionar bloco: ${label}`}
                 >
@@ -498,24 +590,35 @@ export default function FunnelEditorPage() {
           </div>
         </div>
 
-        {/* Right Inspector / Simulator */}
-        <aside className="w-80 border-l border-zinc-800/80 bg-[#0c0c0e] p-4 flex flex-col overflow-y-auto shrink-0">
-          <div className="mb-4 flex gap-1 rounded-lg bg-zinc-900 p-1">
+        {/* Right Inspector / Simulator (Collapsible Drawer like BotConversa) */}
+        {inspectorOpen && (
+        <aside className="w-[340px] border-l border-zinc-800/80 bg-[#0c0c0e] p-4 flex flex-col overflow-y-auto shrink-0">
+          <div className="mb-4 flex items-center gap-2">
+            <div className="flex flex-1 gap-1 rounded-lg bg-zinc-900 p-1">
+              <button
+                onClick={() => setRightTab('inspector')}
+                className={`flex-1 rounded-md py-1.5 text-xs font-medium ${
+                  rightTab === 'inspector' ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-500'
+                }`}
+              >
+                Editar Bloco
+              </button>
+              <button
+                onClick={() => setRightTab('simulator')}
+                className={`flex-1 rounded-md py-1.5 text-xs font-medium ${
+                  rightTab === 'simulator' ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-500'
+                }`}
+              >
+                Simulador
+              </button>
+            </div>
             <button
-              onClick={() => setRightTab('inspector')}
-              className={`flex-1 rounded-md py-1.5 text-xs font-medium ${
-                rightTab === 'inspector' ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-500'
-              }`}
+              type="button"
+              onClick={() => setInspectorOpen(false)}
+              className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+              title="Fechar painel"
             >
-              Editar Bloco
-            </button>
-            <button
-              onClick={() => setRightTab('simulator')}
-              className={`flex-1 rounded-md py-1.5 text-xs font-medium ${
-                rightTab === 'simulator' ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-500'
-              }`}
-            >
-              Simulador
+              <X className="h-4 w-4" />
             </button>
           </div>
 
@@ -543,40 +646,61 @@ export default function FunnelEditorPage() {
                   />
                 </div>
 
-                {/* Multi-step Content Block Editor (BotConversa / DevFunil style) */}
+                {/* Multi-step Content Block Editor (BotConversa style with real file attachments) */}
                 {selectedNode.data.nodeType === 'content' && (
                   <div className="space-y-2.5 pt-1">
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="grid grid-cols-3 gap-1.5">
                       <button
                         type="button"
                         onClick={() => addContentStep('text')}
-                        className="rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                        className="flex items-center justify-center gap-1 rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1.5 text-[11px] text-zinc-300 hover:border-emerald-500/40 hover:text-white"
                       >
-                        + Texto
+                        <MessageSquare className="h-3 w-3 text-emerald-400" /> Texto
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => addContentStep('image')}
+                        className="flex items-center justify-center gap-1 rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1.5 text-[11px] text-zinc-300 hover:border-sky-500/40 hover:text-white"
+                      >
+                        <ImageIcon className="h-3 w-3 text-sky-400" /> Imagem
                       </button>
                       <button
                         type="button"
                         onClick={() => addContentStep('ptt')}
-                        className="rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                        className="flex items-center justify-center gap-1 rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1.5 text-[11px] text-zinc-300 hover:border-purple-500/40 hover:text-white"
                       >
-                        + Áudio PTT
+                        <Mic className="h-3 w-3 text-purple-400" /> Áudio
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => addContentStep('video')}
+                        className="flex items-center justify-center gap-1 rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1.5 text-[11px] text-zinc-300 hover:border-sky-500/40 hover:text-white"
+                      >
+                        <Video className="h-3 w-3 text-sky-400" /> Vídeo
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => addContentStep('file')}
+                        className="flex items-center justify-center gap-1 rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1.5 text-[11px] text-zinc-300 hover:border-amber-500/40 hover:text-white"
+                      >
+                        <FileText className="h-3 w-3 text-amber-400" /> Arquivo
                       </button>
                       <button
                         type="button"
                         onClick={() => addContentStep('delay')}
-                        className="rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                        className="flex items-center justify-center gap-1 rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1.5 text-[11px] text-zinc-300 hover:border-amber-500/40 hover:text-white"
                       >
-                        + Digitando
+                        <Clock className="h-3 w-3 text-amber-400" /> Delay
                       </button>
                     </div>
 
                     {(selectedNode.data.items || []).map((item) => (
                       <div
                         key={item.id}
-                        className="space-y-1.5 rounded-lg border border-zinc-800 bg-[#111113] p-2.5"
+                        className="space-y-2 rounded-xl border border-zinc-800 bg-[#111113] p-3"
                       >
                         <div className="flex items-center justify-between text-[11px] text-zinc-400">
-                          <span>{item.kind.toUpperCase()}</span>
+                          <span className="font-semibold uppercase">{item.kind}</span>
                           <button
                             onClick={() => removeContentStep(item.id)}
                             className="text-rose-400 hover:text-rose-300"
@@ -584,23 +708,98 @@ export default function FunnelEditorPage() {
                             Remover
                           </button>
                         </div>
+
                         {item.kind === 'text' && (
-                          <textarea
-                            rows={3}
-                            value={item.text || ''}
-                            onChange={(e) => updateContentStep(item.id, { text: e.target.value })}
-                            className="w-full rounded border border-zinc-800 bg-[#09090b] p-2 text-xs text-zinc-100"
-                          />
+                          <div className="space-y-1.5">
+                            <textarea
+                              rows={3}
+                              value={item.text || ''}
+                              onChange={(e) => updateContentStep(item.id, { text: e.target.value })}
+                              className="w-full rounded-lg border border-zinc-800 bg-[#09090b] p-2 text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
+                            />
+                            <div className="flex flex-wrap items-center gap-1">
+                              {['{{nome}}', '{{produto}}', '{{pix_copia_cola}}'].map((v) => (
+                                <button
+                                  key={v}
+                                  type="button"
+                                  onClick={() =>
+                                    updateContentStep(item.id, { text: `${item.text || ''} ${v}`.trim() })
+                                  }
+                                  className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 font-mono text-[10px] text-emerald-400 hover:border-emerald-500/40"
+                                >
+                                  {v}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
                         )}
-                        {item.kind === 'ptt' && (
-                          <input
-                            type="url"
-                            value={item.fileUrl || ''}
-                            onChange={(e) => updateContentStep(item.id, { fileUrl: e.target.value })}
-                            placeholder="URL do áudio .ogg/.mp3"
-                            className="w-full rounded border border-zinc-800 bg-[#09090b] px-2 py-1.5 text-xs text-zinc-100"
-                          />
+
+                        {(item.kind === 'image' ||
+                          item.kind === 'ptt' ||
+                          item.kind === 'video' ||
+                          item.kind === 'file') && (
+                          <div className="space-y-2">
+                            {item.kind === 'image' && item.fileUrl && (
+                              <img
+                                src={item.fileUrl}
+                                alt={item.fileName || 'Preview'}
+                                className="h-28 w-full rounded-lg border border-zinc-800 object-cover"
+                              />
+                            )}
+                            <label className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-zinc-700 bg-[#09090b] px-3 py-2.5 text-xs text-zinc-300 hover:border-emerald-500/50 hover:text-emerald-400">
+                              <Upload className="h-3.5 w-3.5" />
+                              <span>
+                                {uploadingStepId === item.id
+                                  ? 'Enviando anexo...'
+                                  : item.fileName
+                                    ? `Trocar: ${item.fileName}`
+                                    : `Anexar ${
+                                        item.kind === 'image'
+                                          ? 'imagem'
+                                          : item.kind === 'video'
+                                            ? 'vídeo'
+                                            : item.kind === 'ptt'
+                                              ? 'áudio'
+                                              : 'arquivo/PDF'
+                                      } do computador`}
+                              </span>
+                              <input
+                                type="file"
+                                className="hidden"
+                                accept={
+                                  item.kind === 'image'
+                                    ? 'image/*'
+                                    : item.kind === 'video'
+                                      ? 'video/*'
+                                      : item.kind === 'ptt'
+                                        ? 'audio/*'
+                                        : '*/*'
+                                }
+                                onChange={(e) => {
+                                  const f = e.target.files?.[0];
+                                  if (f) handleStepFileUpload(item.id, f);
+                                }}
+                              />
+                            </label>
+                            <input
+                              type="url"
+                              value={item.fileUrl || ''}
+                              onChange={(e) => updateContentStep(item.id, { fileUrl: e.target.value })}
+                              placeholder="Ou cole uma URL externa (opcional)"
+                              className="w-full rounded-lg border border-zinc-800 bg-[#09090b] px-2.5 py-1.5 text-[11px] text-zinc-400"
+                            />
+                            {item.kind === 'image' && (
+                              <input
+                                type="text"
+                                value={item.text || ''}
+                                onChange={(e) => updateContentStep(item.id, { text: e.target.value })}
+                                placeholder="Legenda da imagem (opcional)"
+                                className="w-full rounded-lg border border-zinc-800 bg-[#09090b] px-2.5 py-1.5 text-xs text-zinc-100"
+                              />
+                            )}
+                          </div>
                         )}
+
                         {item.kind === 'delay' && (
                           <input
                             type="number"
@@ -609,7 +808,7 @@ export default function FunnelEditorPage() {
                             onChange={(e) =>
                               updateContentStep(item.id, { seconds: Number(e.target.value) })
                             }
-                            className="w-full rounded border border-zinc-800 bg-[#09090b] px-2 py-1.5 text-xs text-zinc-100"
+                            className="w-full rounded-lg border border-zinc-800 bg-[#09090b] px-2.5 py-1.5 text-xs text-zinc-100"
                           />
                         )}
                       </div>
@@ -618,7 +817,7 @@ export default function FunnelEditorPage() {
                 )}
 
                 {(selectedNode.data.nodeType === 'message' || selectedNode.data.nodeType === 'menu') && (
-                  <div>
+                  <div className="space-y-2">
                     <label className="text-xs font-medium text-zinc-400">Mensagem (Spintax + Variáveis)</label>
                     <textarea
                       rows={4}
@@ -626,6 +825,24 @@ export default function FunnelEditorPage() {
                       onChange={(e) => updateSelectedData('text', e.target.value)}
                       className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
                     />
+                    {selectedNode.data.nodeType === 'message' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          updateSelectedData('nodeType', 'content');
+                          updateSelectedData('items', [
+                            {
+                              id: `step_${Date.now().toString(36)}`,
+                              kind: 'text',
+                              text: selectedNode.data.text || '',
+                            },
+                          ]);
+                        }}
+                        className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-[11px] font-medium text-emerald-400 hover:bg-zinc-800"
+                      >
+                        + Adicionar Imagem / Áudio / Vídeo neste bloco
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -790,6 +1007,7 @@ export default function FunnelEditorPage() {
             </div>
           )}
         </aside>
+        )}
       </div>
     </div>
   );

@@ -16,9 +16,11 @@ import { broadcastsRoutes } from './modules/broadcasts/broadcasts.routes.js';
 import { funnelsRoutes } from './modules/funnels/funnels.routes.js';
 import { analyticsRoutes } from './modules/analytics/analytics.routes.js';
 import { leadsRoutes } from './modules/leads/leads.routes.js';
+import { uploadsRoutes } from './modules/uploads/uploads.routes.js';
 
 const app = Fastify({
   logger: true,
+  bodyLimit: 25 * 1024 * 1024,
 });
 
 await app.register(cors, {
@@ -76,6 +78,7 @@ await app.register(broadcastsRoutes);
 await app.register(funnelsRoutes);
 await app.register(analyticsRoutes);
 await app.register(leadsRoutes);
+await app.register(uploadsRoutes);
 
 const port = Number(process.env.PORT || 3333);
 
