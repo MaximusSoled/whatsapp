@@ -107,7 +107,25 @@ services:
     depends_on:
       - api
 
+  caddy:
+    image: caddy:2-alpine
+    container_name: whatsapp_caddy
+    restart: unless-stopped
+    profiles: ["prod"]
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - web
+      - api
+
 volumes:
   postgres_data:
   redis_data:
   evolution_instances:
+  caddy_data:
+  caddy_config:

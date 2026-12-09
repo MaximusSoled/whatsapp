@@ -1,0 +1,7 @@
+zap.fluxohub.tech {
+    reverse_proxy web:3000
+}
+
+api.fluxohub.tech {
+    reverse_proxy api:3333
+}
