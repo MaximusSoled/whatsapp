@@ -103,8 +103,13 @@ export default function InstancesPage() {
   }
 
   async function handleDelete(id: string) {
-    await apiFetch(`/api/instances/${id}`, { method: 'DELETE' });
-    await loadInstances();
+    setError('');
+    try {
+      await apiFetch(`/api/instances/${id}`, { method: 'DELETE' });
+      await loadInstances();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao excluir instância');
+    }
   }
 
   return (
