@@ -46,7 +46,8 @@ export interface CustomNodeData extends Record<string, unknown> {
     | 'randomizer'
     | 'tag'
     | 'subfunnel'
-    | 'webhook';
+    | 'webhook'
+    | 'group_action';
   label: string;
   text?: string;
   fileUrl?: string;
@@ -58,6 +59,9 @@ export interface CustomNodeData extends Record<string, unknown> {
   splitPercent?: number;
   targetFunnelId?: string;
   webhookUrl?: string;
+  campaignId?: string;
+  groupAction?: 'send_message' | 'open_group' | 'close_group';
+  mentionAll?: boolean;
   expectedReply?: string;
   tag?: string;
   choices?: string[];
@@ -396,6 +400,16 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
           {nodeData.nodeType === 'webhook' && (
             <div className="truncate rounded-lg border border-white/[0.08] bg-[#232329] p-2.5 font-mono text-[10.5px] text-zinc-400">
               POST {nodeData.webhookUrl || 'https://...'}
+            </div>
+          )}
+
+          {nodeData.nodeType === 'group_action' && (
+            <div className="rounded-lg border border-emerald-500/20 bg-emerald-500/10 p-2.5 text-[11.5px] text-emerald-300">
+              {nodeData.groupAction === 'open_group'
+                ? '🔓 Abrir grupos da campanha'
+                : nodeData.groupAction === 'close_group'
+                  ? '🔒 Fechar grupos da campanha'
+                  : `📢 Enviar nos grupos: ${(nodeData.text || 'Mensagem...').slice(0, 48)}`}
             </div>
           )}
         </div>

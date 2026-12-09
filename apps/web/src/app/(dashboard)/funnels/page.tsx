@@ -49,7 +49,7 @@ export default function FunnelsDirectoryPage() {
   const [newName, setNewName] = useState('');
   const [newFolder, setNewFolder] = useState('Geral');
   const [newTrigger, setNewTrigger] = useState('keyword');
-  const [newTemplate, setNewTemplate] = useState<'blank' | 'pix' | 'welcome'>('welcome');
+  const [newTemplate, setNewTemplate] = useState<'blank' | 'pix' | 'welcome' | 'meteoric_open'>('welcome');
 
   async function loadFunnels() {
     const res = await apiFetch<{ funnels: FunnelSummary[] }>('/api/funnels');
@@ -119,6 +119,19 @@ export default function FunnelsDirectoryPage() {
         edges: [
           { sourceNodeId: 'n_start', targetNodeId: 'n_delay', sourceHandle: null },
           { sourceNodeId: 'n_delay', targetNodeId: 'n_msg1', sourceHandle: null },
+        ],
+      },
+      meteoric_open: {
+        nodes: [
+          { id: 'n_start', type: 'start', label: 'Abertura Meteórica', position: { x: 80, y: 120 }, data: {} },
+          { id: 'n_grp_open', type: 'group_action', label: 'Abrir Grupos + Aviso', position: { x: 420, y: 120 }, data: { groupAction: 'send_message', text: '🚨 CARRINHO ABERTO! O link com bônus está liberado apenas por hoje:\n\nhttps://seucheckout.com', mentionAll: true } },
+          { id: 'n_msg_pv', type: 'message', label: 'Link no Privado', position: { x: 760, y: 120 }, data: { text: '{Oi|Olá} {{nome}}! Acabamos de liberar o link oficial do Lançamento Meteórico no seu privado 👇' } },
+          { id: 'n_tag', type: 'tag', label: 'Tag Carrinho Aberto', position: { x: 1100, y: 120 }, data: { tag: 'meteorico-aberto' } },
+        ],
+        edges: [
+          { sourceNodeId: 'n_start', targetNodeId: 'n_grp_open', sourceHandle: null },
+          { sourceNodeId: 'n_grp_open', targetNodeId: 'n_msg_pv', sourceHandle: null },
+          { sourceNodeId: 'n_msg_pv', targetNodeId: 'n_tag', sourceHandle: null },
         ],
       },
     };
@@ -403,10 +416,11 @@ export default function FunnelsDirectoryPage() {
 
             <div>
               <label className="text-xs font-medium text-zinc-400">Começar de um Modelo</label>
-              <div className="mt-1.5 grid grid-cols-3 gap-2">
+              <div className="mt-1.5 grid grid-cols-2 gap-2">
                 {(
                   [
-                    ['welcome', 'Boas-vindas VIP'],
+                    ['welcome', 'Meteórico: Boas-vindas'],
+                    ['meteoric_open', 'Meteórico: Abrir Carrinho'],
                     ['pix', 'Recuperar PIX'],
                     ['blank', 'Em branco'],
                   ] as const

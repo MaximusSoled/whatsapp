@@ -331,6 +331,43 @@ export async function stepFunnelExecution(
       );
     }
     return;
+  } else if (currentNode.type === 'group_action') {
+    const campaignId = String(currentNode.data.campaignId || '').trim();
+    const campaign = campaignId
+      ? await prisma.campaign.findUnique({
+          where: { id: campaignId },
+          include: { instance: true, groups: { orderBy: { sortOrder: 'asc' } } },
+        })
+      : await prisma.campaign.findFirst({
+          where: { status: 'active' },
+          include: { instance: true, groups: { orderBy: { sortOrder: 'asc' } } },
+          orderBy: { createdAt: 'desc' },
+        });
+
+    if (campaign && campaign.groups.length > 0) {
+      const provider = getProvider(campaign.instance.provider);
+      const groupAction = String(currentNode.data.groupAction || 'send_message');
+      const mentionAll = Boolean(currentNode.data.mentionAll);
+      const { renderMessageTemplate } = await import('../../lib/text-utils.js');
+      const text = renderMessageTemplate(String(currentNode.data.text || ''), templateVars);
+
+      for (const group of campaign.groups) {
+        if (groupAction === 'open_group' || groupAction === 'close_group') {
+          const close = groupAction === 'close_group';
+          await provider.setGroupAnnounce(campaign.instance.apiToken, group.groupJid, close).catch(() => {});
+          await prisma.whatsappGroup.update({ where: { id: group.id }, data: { isClosed: close } });
+        } else if (text) {
+          await provider
+            .sendText(campaign.instance.apiToken, {
+              to: group.groupJid,
+              text,
+              mentions: mentionAll ? '@todos' : undefined,
+            })
+            .catch(() => {});
+        }
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+    }
   }
 
   const nextNodeId = resolveNextNodeId(currentNode, edges, incomingReply);

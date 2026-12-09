@@ -42,6 +42,7 @@ import {
   FileText,
   Mic,
   X,
+  Users,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import {
@@ -161,6 +162,12 @@ export default function FunnelEditorPage() {
       tag: { label: 'Aplicar Tag', tag: 'lead-quente' },
       subfunnel: { label: 'Chamar Funil', targetFunnelId: '' },
       webhook: { label: 'Enviar Webhook', webhookUrl: '' },
+      group_action: {
+        label: 'Ação de Grupo (Meteórico)',
+        groupAction: 'send_message',
+        text: '🔥 Atenção pessoal! Últimas vagas liberadas agora:',
+        mentionAll: true,
+      },
     };
 
     setNodes((nds) => [
@@ -566,6 +573,7 @@ export default function FunnelEditorPage() {
               {(
                 [
                   { type: 'tag' as const, label: 'Tag CRM', Icon: Tag, color: 'text-teal-400' },
+                  { type: 'group_action' as const, label: 'Ação Grupo', Icon: Users, color: 'text-emerald-400' },
                   { type: 'subfunnel' as const, label: 'Subfluxo', Icon: Link2, color: 'text-cyan-400' },
                   { type: 'webhook' as const, label: 'Webhook', Icon: Globe, color: 'text-pink-400' },
                 ]
@@ -1054,6 +1062,46 @@ export default function FunnelEditorPage() {
                       placeholder="https://n8n.seudominio.com/webhook/..."
                       className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
                     />
+                  </div>
+                )}
+
+                {selectedNode.data.nodeType === 'group_action' && (
+                  <div className="space-y-3">
+                    <div>
+                      <label className="text-xs font-medium text-zinc-400">Ação nos Grupos</label>
+                      <select
+                        value={selectedNode.data.groupAction || 'send_message'}
+                        onChange={(e) => updateSelectedData('groupAction', e.target.value)}
+                        className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
+                      >
+                        <option value="send_message">Enviar Mensagem nos Grupos</option>
+                        <option value="open_group">Abrir Grupos (Todos Falam)</option>
+                        <option value="close_group">Fechar Grupos (Só Admins)</option>
+                      </select>
+                    </div>
+                    {(selectedNode.data.groupAction || 'send_message') === 'send_message' && (
+                      <>
+                        <div>
+                          <label className="text-xs font-medium text-zinc-400">Mensagem no Grupo</label>
+                          <textarea
+                            rows={4}
+                            value={selectedNode.data.text || ''}
+                            onChange={(e) => updateSelectedData('text', e.target.value)}
+                            placeholder="Aviso de abertura de carrinho..."
+                            className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
+                          />
+                        </div>
+                        <label className="flex items-center gap-2 text-xs text-zinc-300">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedNode.data.mentionAll)}
+                            onChange={(e) => updateSelectedData('mentionAll', e.target.checked)}
+                            className="accent-emerald-500"
+                          />
+                          Mencionar todos (@todos)
+                        </label>
+                      </>
+                    )}
                   </div>
                 )}
               </div>
