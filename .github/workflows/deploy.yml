@@ -21,5 +21,6 @@ jobs:
             cd /opt/zaplaunch
             git pull origin main
             docker compose --profile prod up -d --build
+            docker compose --profile prod restart caddy
             docker exec whatsapp_api npx prisma db push --schema=prisma/schema.prisma || true
             docker image prune -f
