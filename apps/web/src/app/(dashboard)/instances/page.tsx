@@ -55,7 +55,7 @@ export default function InstancesPage() {
         body: JSON.stringify({
           name,
           provider,
-          apiToken: apiToken.trim() || undefined,
+          apiToken: provider === 'evolution' ? undefined : apiToken.trim() || undefined,
         }),
       });
       setName('');
@@ -144,10 +144,15 @@ export default function InstancesPage() {
         </select>
         <input
           type="text"
-          value={apiToken}
+          disabled={provider === 'evolution'}
+          value={provider === 'evolution' ? '' : apiToken}
           onChange={(e) => setApiToken(e.target.value)}
-          placeholder="Token/Nome da instância (opcional — gera automático)"
-          className="rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500"
+          placeholder={
+            provider === 'evolution'
+              ? 'Automático na VPS (não precisa preencher)'
+              : 'Token da instância'
+          }
+          className="rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
         />
         <button
           type="submit"

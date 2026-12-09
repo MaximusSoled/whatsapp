@@ -116,6 +116,7 @@ export async function instancesRoutes(app: FastifyInstance) {
       });
       return result;
     } catch (err) {
+      request.log.error({ err, instanceId: id, provider: instance.provider }, 'Failed to connect instance');
       return reply.code(502).send({
         error: err instanceof Error ? err.message : 'Erro ao conectar instância',
       });

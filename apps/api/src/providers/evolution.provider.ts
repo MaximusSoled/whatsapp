@@ -92,12 +92,50 @@ export class EvolutionProvider implements WhatsAppProvider {
   }
 
   async connect(instanceToken: string): Promise<ConnectResult> {
-    const data = await this.request<{
+    let data: {
       base64?: string;
       code?: string;
       pairingCode?: string;
       instance?: { state?: string };
-    }>(`/instance/connect/${encodeURIComponent(instanceToken)}`);
+    };
+
+    try {
+      data = await this.request(`/instance/connect/${encodeURIComponent(instanceToken)}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (!msg.includes('Evolution API 404')) {
+        throw err;
+      }
+
+      const webhookUrl = process.env.APP_PUBLIC_URL
+        ? `${process.env.APP_PUBLIC_URL.replace(/\/$/, '')}/api/webhooks/evolution`
+        : undefined;
+
+      await this.request('/instance/create', {
+        method: 'POST',
+        body: {
+          instanceName: instanceToken,
+          integration: 'WHATSAPP-BAILEYS',
+          qrcode: true,
+          ...(webhookUrl
+            ? {
+                webhook: {
+                  url: webhookUrl,
+                  byEvents: false,
+                  base64: false,
+                  events: [
+                    'CONNECTION_UPDATE',
+                    'MESSAGES_UPSERT',
+                    'GROUP_PARTICIPANTS_UPDATE',
+                  ],
+                },
+              }
+            : {}),
+        },
+      });
+
+      data = await this.request(`/instance/connect/${encodeURIComponent(instanceToken)}`);
+    }
 
     if (data.instance?.state === 'open') {
       return { status: 'connected' };
