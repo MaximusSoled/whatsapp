@@ -1,12 +1,12 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma } from '../../lib/prisma.js';
-import { UazapiProvider } from '../../providers/uazapi.provider.js';
+import { getProvider } from '../../providers/provider.factory.js';
 import { authenticate } from '../auth/auth.guard.js';
 
 const createInstanceSchema = z.object({
   name: z.string().min(2).max(80),
-  provider: z.enum(['uazapi', 'meta_cloud']).default('uazapi'),
+  provider: z.enum(['evolution', 'uazapi', 'meta_cloud']).default('evolution'),
   apiToken: z.string().optional(),
   dailyLimit: z.number().int().min(1).max(10000).default(300),
 });
@@ -14,8 +14,6 @@ const createInstanceSchema = z.object({
 const connectSchema = z.object({
   phone: z.string().optional(),
 });
-
-const uazapi = new UazapiProvider();
 
 export async function instancesRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate);
@@ -48,20 +46,25 @@ export async function instancesRoutes(app: FastifyInstance) {
     let resolvedToken = apiToken?.trim() || '';
     let externalId: string | undefined;
 
-    if (provider === 'uazapi' && !resolvedToken) {
+    if ((provider === 'uazapi' || provider === 'evolution') && !resolvedToken) {
       try {
-        const created = await uazapi.createInstance(name);
+        const created = await getProvider(provider).createInstance(name);
         resolvedToken = created.token;
         externalId = created.externalId;
       } catch (err) {
         return reply.code(502).send({
-          error: err instanceof Error ? err.message : 'Falha ao criar instância na Uazapi',
+          error:
+            err instanceof Error
+              ? err.message
+              : `Falha ao criar instância no provedor ${provider}`,
         });
       }
     }
 
     if (!resolvedToken) {
-      return reply.code(400).send({ error: 'Informe o token da instância ou configure UAZAPI_ADMIN_TOKEN' });
+      return reply.code(400).send({
+        error: 'Informe o token da instância ou configure EVOLUTION_BASE_URL / UAZAPI_ADMIN_TOKEN',
+      });
     }
 
     const instance = await prisma.instance.create({
@@ -98,12 +101,12 @@ export async function instancesRoutes(app: FastifyInstance) {
       return reply.code(404).send({ error: 'Instância não encontrada' });
     }
 
-    if (instance.provider !== 'uazapi') {
-      return reply.code(400).send({ error: 'QR Code disponível apenas para instâncias Uazapi' });
+    if (instance.provider === 'meta_cloud') {
+      return reply.code(400).send({ error: 'QR Code disponível apenas para Evolution API ou Uazapi' });
     }
 
     try {
-      const result = await uazapi.connect(instance.apiToken, phone);
+      const result = await getProvider(instance.provider).connect(instance.apiToken, phone);
       await prisma.instance.update({
         where: { id },
         data: {
@@ -114,7 +117,7 @@ export async function instancesRoutes(app: FastifyInstance) {
       return result;
     } catch (err) {
       return reply.code(502).send({
-        error: err instanceof Error ? err.message : 'Erro ao conectar instância na Uazapi',
+        error: err instanceof Error ? err.message : 'Erro ao conectar instância',
       });
     }
   });
@@ -126,12 +129,12 @@ export async function instancesRoutes(app: FastifyInstance) {
       return reply.code(404).send({ error: 'Instância não encontrada' });
     }
 
-    if (instance.provider !== 'uazapi') {
+    if (instance.provider === 'meta_cloud') {
       return { status: instance.status, phoneNumber: instance.phoneNumber };
     }
 
     try {
-      const result = await uazapi.getStatus(instance.apiToken);
+      const result = await getProvider(instance.provider).getStatus(instance.apiToken);
       await prisma.instance.update({
         where: { id },
         data: {
@@ -143,7 +146,7 @@ export async function instancesRoutes(app: FastifyInstance) {
       return result;
     } catch (err) {
       return reply.code(502).send({
-        error: err instanceof Error ? err.message : 'Erro ao consultar status na Uazapi',
+        error: err instanceof Error ? err.message : 'Erro ao consultar status da instância',
       });
     }
   });

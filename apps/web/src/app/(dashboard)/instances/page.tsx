@@ -7,7 +7,7 @@ import { apiFetch } from '@/lib/api';
 interface Instance {
   id: string;
   name: string;
-  provider: 'uazapi' | 'meta_cloud';
+  provider: 'evolution' | 'uazapi' | 'meta_cloud';
   phoneNumber: string | null;
   status: 'connected' | 'disconnected' | 'qr_pending';
   dailyLimit: number;
@@ -17,6 +17,7 @@ export default function InstancesPage() {
   const [instances, setInstances] = useState<Instance[]>([]);
   const [loading, setLoading] = useState(true);
   const [name, setName] = useState('');
+  const [provider, setProvider] = useState<'evolution' | 'uazapi' | 'meta_cloud'>('evolution');
   const [apiToken, setApiToken] = useState('');
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState('');
@@ -53,7 +54,7 @@ export default function InstancesPage() {
         method: 'POST',
         body: JSON.stringify({
           name,
-          provider: 'uazapi',
+          provider,
           apiToken: apiToken.trim() || undefined,
         }),
       });
@@ -111,7 +112,7 @@ export default function InstancesPage() {
       <div>
         <h1 className="text-lg font-semibold tracking-tight text-zinc-100">Conexão QR Code (Chips)</h1>
         <p className="text-xs text-zinc-500">
-          Conecte seus números via QR Code ou Pair Code (Uazapi) para grupos e disparos 1x1.
+          Conecte seus números via Evolution API v2 (Grátis na VPS) ou Uazapi para grupos e disparos 1x1.
         </p>
       </div>
 
@@ -127,12 +128,21 @@ export default function InstancesPage() {
           placeholder="Nome do chip (ex: Chip Lançamento 01)"
           className="rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500"
         />
+        <select
+          value={provider}
+          onChange={(e) => setProvider(e.target.value as typeof provider)}
+          className="rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500"
+        >
+          <option value="evolution">Evolution API v2 (Grátis na VPS)</option>
+          <option value="uazapi">Uazapi.dev</option>
+          <option value="meta_cloud">Meta Cloud API (Oficial 1x1)</option>
+        </select>
         <input
           type="text"
           value={apiToken}
           onChange={(e) => setApiToken(e.target.value)}
-          placeholder="Token da instância (opcional se usar admintoken)"
-          className="rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500 md:col-span-2"
+          placeholder="Token/Nome da instância (opcional — gera automático)"
+          className="rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500"
         />
         <button
           type="submit"

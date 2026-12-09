@@ -1,0 +1,342 @@
+import type {
+  ConnectResult,
+  CreateGroupInput,
+  CreateGroupResult,
+  GroupInfoResult,
+  InstanceStatusResult,
+  SendMediaInput,
+  SendMenuInput,
+  SendTextInput,
+  WhatsAppProvider,
+} from './whatsapp-provider.interface.js';
+
+export class EvolutionProvider implements WhatsAppProvider {
+  private readonly baseUrl: string;
+  private readonly apiKey: string;
+
+  constructor(
+    baseUrl = process.env.EVOLUTION_BASE_URL || 'http://localhost:8080',
+    apiKey = process.env.EVOLUTION_API_KEY || '',
+  ) {
+    this.baseUrl = baseUrl.replace(/\/$/, '');
+    this.apiKey = apiKey;
+  }
+
+  private async request<T>(
+    path: string,
+    options: { method?: string; body?: unknown } = {},
+  ): Promise<T> {
+    const res = await fetch(`${this.baseUrl}${path}`, {
+      method: options.method || 'GET',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: this.apiKey,
+      },
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`Evolution API ${res.status} on ${path}: ${errText}`);
+    }
+
+    return (await res.json()) as T;
+  }
+
+  private normalizeRecipient(to: string): string {
+    return to.includes('@') ? to : to.replace(/\D/g, '');
+  }
+
+  async createInstance(name: string): Promise<{ externalId?: string; token: string }> {
+    const slug = name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/(^-|-$)/g, '')
+      .slice(0, 24);
+    const instanceName = `${slug || 'chip'}-${Date.now().toString(36)}`;
+    const webhookUrl = process.env.APP_PUBLIC_URL
+      ? `${process.env.APP_PUBLIC_URL.replace(/\/$/, '')}/api/webhooks/evolution`
+      : undefined;
+
+    const data = await this.request<{
+      instance?: { instanceName?: string; instanceId?: string };
+      hash?: { apikey?: string } | string;
+    }>('/instance/create', {
+      method: 'POST',
+      body: {
+        instanceName,
+        integration: 'WHATSAPP-BAILEYS',
+        qrcode: true,
+        ...(webhookUrl
+          ? {
+              webhook: {
+                url: webhookUrl,
+                byEvents: false,
+                base64: false,
+                events: [
+                  'CONNECTION_UPDATE',
+                  'MESSAGES_UPSERT',
+                  'GROUP_PARTICIPANTS_UPDATE',
+                ],
+              },
+            }
+          : {}),
+      },
+    });
+
+    const createdName = data.instance?.instanceName || instanceName;
+    return {
+      externalId: data.instance?.instanceId || createdName,
+      token: createdName,
+    };
+  }
+
+  async connect(instanceToken: string): Promise<ConnectResult> {
+    const data = await this.request<{
+      base64?: string;
+      code?: string;
+      pairingCode?: string;
+      instance?: { state?: string };
+    }>(`/instance/connect/${encodeURIComponent(instanceToken)}`);
+
+    if (data.instance?.state === 'open') {
+      return { status: 'connected' };
+    }
+
+    const rawQr = data.base64 || data.code;
+    const qrcode =
+      rawQr && !rawQr.startsWith('data:') && rawQr.length > 100
+        ? `data:image/png;base64,${rawQr}`
+        : rawQr;
+
+    return {
+      status: 'qr_pending',
+      qrcode,
+      paircode: data.pairingCode,
+    };
+  }
+
+  async getStatus(instanceToken: string): Promise<InstanceStatusResult> {
+    const data = await this.request<{
+      instance?: { instanceName?: string; state?: string; owner?: string; profileName?: string };
+    }>(`/instance/connectionState/${encodeURIComponent(instanceToken)}`);
+
+    const state = data.instance?.state;
+    const status =
+      state === 'open' ? 'connected' : state === 'connecting' ? 'qr_pending' : 'disconnected';
+
+    return {
+      status,
+      phoneNumber: data.instance?.owner?.replace(/@.*$/, ''),
+      profileName: data.instance?.profileName,
+    };
+  }
+
+  async disconnect(instanceToken: string): Promise<void> {
+    await this.request(`/instance/logout/${encodeURIComponent(instanceToken)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async sendText(instanceToken: string, input: SendTextInput): Promise<{ messageId?: string }> {
+    const data = await this.request<{ key?: { id?: string } }>(
+      `/message/sendText/${encodeURIComponent(instanceToken)}`,
+      {
+        method: 'POST',
+        body: {
+          number: this.normalizeRecipient(input.to),
+          text: input.text,
+          delay: input.delayMs ?? 1200,
+          ...(input.mentions === 'all' ? { mentionsEveryOne: true } : {}),
+        },
+      },
+    );
+    return { messageId: data.key?.id };
+  }
+
+  async sendMedia(instanceToken: string, input: SendMediaInput): Promise<{ messageId?: string }> {
+    if (input.type === 'ptt') {
+      const data = await this.request<{ key?: { id?: string } }>(
+        `/message/sendWhatsAppAudio/${encodeURIComponent(instanceToken)}`,
+        {
+          method: 'POST',
+          body: {
+            number: this.normalizeRecipient(input.to),
+            audio: input.fileUrl,
+            delay: input.delayMs ?? 1500,
+            encoding: true,
+          },
+        },
+      );
+      return { messageId: data.key?.id };
+    }
+
+    const mediatype = input.type === 'document' ? 'document' : input.type;
+    const data = await this.request<{ key?: { id?: string } }>(
+      `/message/sendMedia/${encodeURIComponent(instanceToken)}`,
+      {
+        method: 'POST',
+        body: {
+          number: this.normalizeRecipient(input.to),
+          mediatype,
+          media: input.fileUrl,
+          caption: input.caption,
+          fileName: input.docName,
+          delay: input.delayMs ?? 1200,
+          ...(input.mentions === 'all' ? { mentionsEveryOne: true } : {}),
+        },
+      },
+    );
+    return { messageId: data.key?.id };
+  }
+
+  async sendMenu(instanceToken: string, input: SendMenuInput): Promise<{ messageId?: string }> {
+    if (input.type === 'poll') {
+      const data = await this.request<{ key?: { id?: string } }>(
+        `/message/sendPoll/${encodeURIComponent(instanceToken)}`,
+        {
+          method: 'POST',
+          body: {
+            number: this.normalizeRecipient(input.to),
+            name: input.text,
+            selectableCount: input.selectableCount ?? 1,
+            values: input.choices,
+          },
+        },
+      );
+      return { messageId: data.key?.id };
+    }
+
+    const formatted = `${input.text}\n\n${input.choices
+      .map((c, idx) => `${idx + 1}. ${c}`)
+      .join('\n')}`;
+    return this.sendText(instanceToken, {
+      to: input.to,
+      text: formatted,
+      delayMs: input.delayMs,
+    });
+  }
+
+  async createGroup(instanceToken: string, input: CreateGroupInput): Promise<CreateGroupResult> {
+    const data = await this.request<{ id?: string; subject?: string }>(
+      `/group/create/${encodeURIComponent(instanceToken)}`,
+      {
+        method: 'POST',
+        body: {
+          subject: input.name,
+          participants: input.participants.map((p) => p.replace(/\D/g, '')),
+        },
+      },
+    );
+
+    const groupJid = data.id || '';
+    const inviteUrl = groupJid ? await this.getGroupInviteLink(instanceToken, groupJid).catch(() => '') : '';
+
+    return {
+      groupJid,
+      inviteUrl,
+    };
+  }
+
+  async getGroupInviteLink(instanceToken: string, groupJid: string): Promise<string> {
+    const data = await this.request<{ inviteUrl?: string; inviteCode?: string }>(
+      `/group/inviteCode/${encodeURIComponent(instanceToken)}?groupJid=${encodeURIComponent(groupJid)}`,
+    );
+    if (data.inviteUrl) return data.inviteUrl;
+    if (data.inviteCode) return `https://chat.whatsapp.com/${data.inviteCode}`;
+    return '';
+  }
+
+  async getGroupInfo(instanceToken: string, groupJid: string): Promise<GroupInfoResult> {
+    const data = await this.request<{
+      id?: string;
+      subject?: string;
+      size?: number;
+      participants?: unknown[];
+      announce?: boolean;
+    }>(
+      `/group/findGroupInfos/${encodeURIComponent(instanceToken)}?groupJid=${encodeURIComponent(groupJid)}`,
+    );
+
+    return {
+      groupJid: data.id || groupJid,
+      name: data.subject || '',
+      memberCount: data.size ?? (Array.isArray(data.participants) ? data.participants.length : 0),
+      isClosed: Boolean(data.announce),
+    };
+  }
+
+  async updateGroupName(instanceToken: string, groupJid: string, name: string): Promise<void> {
+    await this.request(
+      `/group/updateGroupSubject/${encodeURIComponent(instanceToken)}?groupJid=${encodeURIComponent(groupJid)}`,
+      {
+        method: 'POST',
+        body: { subject: name },
+      },
+    );
+  }
+
+  async updateGroupDescription(
+    instanceToken: string,
+    groupJid: string,
+    description: string,
+  ): Promise<void> {
+    await this.request(
+      `/group/updateGroupDescription/${encodeURIComponent(instanceToken)}?groupJid=${encodeURIComponent(groupJid)}`,
+      {
+        method: 'POST',
+        body: { description },
+      },
+    );
+  }
+
+  async updateGroupPhoto(instanceToken: string, groupJid: string, imageUrl: string): Promise<void> {
+    await this.request(
+      `/group/updateGroupPicture/${encodeURIComponent(instanceToken)}?groupJid=${encodeURIComponent(groupJid)}`,
+      {
+        method: 'POST',
+        body: { image: imageUrl },
+      },
+    );
+  }
+
+  async setGroupAnnounce(
+    instanceToken: string,
+    groupJid: string,
+    announceOnlyAdmins: boolean,
+  ): Promise<void> {
+    await this.request(
+      `/group/updateSetting/${encodeURIComponent(instanceToken)}?groupJid=${encodeURIComponent(groupJid)}`,
+      {
+        method: 'POST',
+        body: { action: announceOnlyAdmins ? 'announcement' : 'not_announcement' },
+      },
+    );
+  }
+
+  async getGroupParticipants(instanceToken: string, groupJid: string): Promise<string[]> {
+    const data = await this.request<{ participants?: Array<{ id?: string }> }>(
+      `/group/participants/${encodeURIComponent(instanceToken)}?groupJid=${encodeURIComponent(groupJid)}`,
+    );
+    return (data.participants || [])
+      .map((p) => String(p.id || '').replace(/@.*$/, '').replace(/\D/g, ''))
+      .filter(Boolean);
+  }
+
+  async removeGroupParticipant(
+    instanceToken: string,
+    groupJid: string,
+    phone: string,
+  ): Promise<void> {
+    await this.request(
+      `/group/updateParticipant/${encodeURIComponent(instanceToken)}?groupJid=${encodeURIComponent(groupJid)}`,
+      {
+        method: 'POST',
+        body: {
+          action: 'remove',
+          participants: [phone.replace(/\D/g, '')],
+        },
+      },
+    );
+  }
+}

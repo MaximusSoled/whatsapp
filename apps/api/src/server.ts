@@ -8,6 +8,7 @@ import { redis } from './lib/redis.js';
 import { authRoutes } from './modules/auth/auth.routes.js';
 import { instancesRoutes } from './modules/instances/instances.routes.js';
 import { uazapiWebhookRoutes } from './modules/webhooks/uazapi.webhook.js';
+import { evolutionWebhookRoutes } from './modules/webhooks/evolution.webhook.js';
 import { checkoutWebhookRoutes } from './modules/webhooks/checkout.webhook.js';
 import { redirectorRoutes } from './modules/redirector/redirector.routes.js';
 import { campaignsRoutes } from './modules/campaigns/campaigns.routes.js';
@@ -70,6 +71,7 @@ app.get('/health', async (_request, reply) => {
 await app.register(authRoutes);
 await app.register(instancesRoutes);
 await app.register(uazapiWebhookRoutes);
+await app.register(evolutionWebhookRoutes);
 await app.register(checkoutWebhookRoutes);
 await app.register(redirectorRoutes);
 await app.register(campaignsRoutes);

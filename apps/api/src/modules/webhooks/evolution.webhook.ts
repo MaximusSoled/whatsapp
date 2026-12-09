@@ -1,0 +1,204 @@
+import type { FastifyInstance } from 'fastify';
+import { prisma } from '../../lib/prisma.js';
+import { renderMessageTemplate } from '../../lib/text-utils.js';
+import { EvolutionProvider } from '../../providers/evolution.provider.js';
+import { startFunnelExecution, stepFunnelExecution } from '../funnels/funnel-engine.js';
+import { extractTrackingFromMessage, trackLeadEvent } from '../leads/tracking.service.js';
+
+interface EvolutionWebhookPayload {
+  event?: string;
+  instance?: string;
+  data?: {
+    state?: string;
+    statusReason?: number;
+    id?: string;
+    action?: string;
+    participants?: string[];
+    key?: {
+      remoteJid?: string;
+      fromMe?: boolean;
+      participant?: string;
+    };
+    pushName?: string;
+    message?: {
+      conversation?: string;
+      extendedTextMessage?: { text?: string };
+      imageMessage?: { caption?: string };
+      videoMessage?: { caption?: string };
+    };
+  };
+}
+
+const evolution = new EvolutionProvider();
+const URL_REGEX = /(https?:\/\/|chat\.whatsapp\.com\/|wa\.me\/)/i;
+
+export async function evolutionWebhookRoutes(app: FastifyInstance) {
+  app.post('/api/webhooks/evolution', async (request, reply) => {
+    const body = (request.body || {}) as EvolutionWebhookPayload;
+    const event = (body.event || '').toLowerCase();
+    const instanceName = body.instance || '';
+    const data = body.data || {};
+
+    app.log.info({ event, instanceName }, 'Received Evolution webhook');
+
+    // 1. Connection status sync
+    if (instanceName && (event.includes('connection') || data.state)) {
+      const isConnected = data.state === 'open';
+      await prisma.instance.updateMany({
+        where: { apiToken: instanceName },
+        data: {
+          status: isConnected ? 'connected' : data.state === 'connecting' ? 'qr_pending' : 'disconnected',
+          lastSeenAt: isConnected ? new Date() : undefined,
+        },
+      });
+    }
+
+    // 2. Group participant join/leave (Welcome/Goodbye + Blacklist + LeadEvent)
+    if (instanceName && event.includes('group-participants') && data.id && Array.isArray(data.participants)) {
+      const dbGroup = await prisma.whatsappGroup.findFirst({
+        where: { groupJid: data.id },
+        include: { campaign: true },
+      });
+
+      if (dbGroup) {
+        const action = (data.action || '').toLowerCase();
+        const isJoin = action === 'add';
+        const isLeave = action === 'remove';
+
+        for (const rawParticipant of data.participants) {
+          const phone = String(rawParticipant).replace(/@.*$/, '').replace(/\D/g, '');
+          if (!phone) continue;
+
+          if (isJoin && dbGroup.campaign.blacklistPhones.includes(phone)) {
+            await evolution.removeGroupParticipant(instanceName, dbGroup.groupJid, phone).catch(() => {});
+            continue;
+          }
+
+          if (isJoin) {
+            await trackLeadEvent({
+              phone,
+              eventType: 'group_join',
+              title: `Entrou no grupo ${dbGroup.name}`,
+              origin: 'whatsapp_group',
+              metadata: { groupJid: dbGroup.groupJid, groupName: dbGroup.name, campaignId: dbGroup.campaignId },
+            }).catch(() => {});
+          } else if (isLeave) {
+            await trackLeadEvent({
+              phone,
+              eventType: 'group_leave',
+              title: `Saiu do grupo ${dbGroup.name}`,
+              origin: 'whatsapp_group',
+              metadata: { groupJid: dbGroup.groupJid, groupName: dbGroup.name, campaignId: dbGroup.campaignId },
+            }).catch(() => {});
+          }
+
+          if (isJoin && dbGroup.campaign.welcomeMessage) {
+            const text = renderMessageTemplate(dbGroup.campaign.welcomeMessage, {
+              grupo: dbGroup.name,
+            });
+            await evolution.sendText(instanceName, { to: phone, text, delayMs: 2500 }).catch(() => {});
+          } else if (isLeave && dbGroup.campaign.goodbyeMessage) {
+            const text = renderMessageTemplate(dbGroup.campaign.goodbyeMessage, {
+              grupo: dbGroup.name,
+            });
+            await evolution.sendText(instanceName, { to: phone, text, delayMs: 2500 }).catch(() => {});
+          }
+        }
+      }
+    }
+
+    // 3. Messages Upsert (Group Anti-Spam + 1x1 Funnel Engine)
+    if (event.includes('messages.upsert') && data.key && !data.key.fromMe) {
+      const remoteJid = data.key.remoteJid || '';
+      const isGroup = remoteJid.endsWith('@g.us');
+      const text = (
+        data.message?.conversation ||
+        data.message?.extendedTextMessage?.text ||
+        data.message?.imageMessage?.caption ||
+        data.message?.videoMessage?.caption ||
+        ''
+      ).trim();
+
+      if (isGroup && instanceName) {
+        const senderPhone = (data.key.participant || '').replace(/@.*$/, '').replace(/\D/g, '');
+        if (senderPhone) {
+          const dbGroup = await prisma.whatsappGroup.findFirst({
+            where: { groupJid: remoteJid },
+            include: { campaign: true },
+          });
+          if (dbGroup && dbGroup.campaign.antiSpamEnabled) {
+            const isWhitelisted = dbGroup.campaign.whitelistPhones.includes(senderPhone);
+            const isBlacklisted = dbGroup.campaign.blacklistPhones.includes(senderPhone);
+            const hasLink = URL_REGEX.test(text);
+            if (!isWhitelisted && (isBlacklisted || hasLink || dbGroup.isClosed)) {
+              await evolution.removeGroupParticipant(instanceName, remoteJid, senderPhone).catch(() => {});
+            }
+          }
+        }
+      } else if (!isGroup && text) {
+        const phone = remoteJid.replace(/@.*$/, '').replace(/\D/g, '');
+        if (phone) {
+          const msgTracking = extractTrackingFromMessage(text);
+          const contact = await prisma.contact.upsert({
+            where: { phone },
+            update: {
+              ...(data.pushName ? { name: data.pushName } : {}),
+              lastEventAt: new Date(),
+              ...(msgTracking.utmSource ? { utmSource: msgTracking.utmSource } : {}),
+              ...(msgTracking.utmMedium ? { utmMedium: msgTracking.utmMedium } : {}),
+              ...(msgTracking.utmCampaign ? { utmCampaign: msgTracking.utmCampaign } : {}),
+            },
+            create: {
+              phone,
+              name: data.pushName,
+              origin: msgTracking.utmSource ? 'whatsapp_utm_msg' : 'whatsapp_direct',
+              utmSource: msgTracking.utmSource,
+              utmMedium: msgTracking.utmMedium,
+              utmCampaign: msgTracking.utmCampaign,
+              lastEventAt: new Date(),
+            },
+          });
+
+          await trackLeadEvent({
+            contactId: contact.id,
+            eventType: 'message_received',
+            title: `Mensagem recebida: "${text.slice(0, 80)}${text.length > 80 ? '...' : ''}"`,
+            origin: msgTracking.utmSource ? 'whatsapp_utm_msg' : 'whatsapp_direct',
+            tracking: msgTracking,
+            metadata: { text },
+          }).catch(() => {});
+
+          const waitingExecution = await prisma.funnelExecution.findFirst({
+            where: { contactId: contact.id, status: 'waiting_reply' },
+            orderBy: { updatedAt: 'desc' },
+          });
+
+          if (waitingExecution) {
+            await stepFunnelExecution(waitingExecution.id, text);
+          } else {
+            const keywordFunnels = await prisma.funnel.findMany({
+              where: { active: true, triggerType: 'keyword' },
+            });
+            const matched = keywordFunnels.find(
+              (f) => f.triggerKey && text.toLowerCase().includes(f.triggerKey.toLowerCase()),
+            );
+            if (matched) {
+              const inst = instanceName
+                ? await prisma.instance.findFirst({ where: { apiToken: instanceName } })
+                : null;
+              await startFunnelExecution(matched.id, contact.id, inst?.id);
+              await trackLeadEvent({
+                contactId: contact.id,
+                eventType: 'funnel_started',
+                title: `Funil iniciado por palavra-chave: ${matched.name}`,
+                metadata: { funnelId: matched.id, keyword: matched.triggerKey },
+              }).catch(() => {});
+            }
+          }
+        }
+      }
+    }
+
+    return reply.code(200).send({ received: true });
+  });
+}
