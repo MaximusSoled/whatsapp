@@ -857,14 +857,69 @@ export default function FunnelEditorPage() {
                 )}
 
                 {(selectedNode.data.nodeType === 'message' || selectedNode.data.nodeType === 'menu') && (
-                  <div className="space-y-2">
-                    <label className="text-xs font-medium text-zinc-400">Mensagem (Spintax + Variáveis)</label>
-                    <textarea
-                      rows={4}
-                      value={selectedNode.data.text || ''}
-                      onChange={(e) => updateSelectedData('text', e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
-                    />
+                  <div className="space-y-3">
+                    <div>
+                      <label className="text-xs font-medium text-zinc-400">Mensagem (Spintax + Variáveis)</label>
+                      <textarea
+                        rows={4}
+                        value={selectedNode.data.text || ''}
+                        onChange={(e) => updateSelectedData('text', e.target.value)}
+                        className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
+                      />
+                    </div>
+
+                    {selectedNode.data.nodeType === 'menu' && (
+                      <div className="space-y-2 rounded-xl border border-zinc-800 bg-[#111113] p-3">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                            Botões / Saídas ({(selectedNode.data.choices || []).length})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const current = Array.isArray(selectedNode.data.choices)
+                                ? selectedNode.data.choices
+                                : [];
+                              updateSelectedData('choices', [...current, `Opção ${current.length + 1}`]);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[10.5px] font-medium text-emerald-400 hover:bg-emerald-500/20"
+                          >
+                            <Plus className="h-3 w-3" /> Adicionar saída
+                          </button>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          {(selectedNode.data.choices || []).map((choice, idx) => (
+                            <div key={idx} className="flex items-center gap-1.5">
+                              <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
+                              <input
+                                type="text"
+                                value={choice}
+                                onChange={(e) => {
+                                  const next = [...(selectedNode.data.choices || [])];
+                                  next[idx] = e.target.value;
+                                  updateSelectedData('choices', next);
+                                }}
+                                placeholder={`Opção ${idx + 1}`}
+                                className="flex-1 rounded-lg border border-zinc-800 bg-[#09090b] px-2.5 py-1.5 text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = (selectedNode.data.choices || []).filter((_, i) => i !== idx);
+                                  updateSelectedData('choices', next);
+                                }}
+                                className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-rose-400"
+                                title="Remover opção"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     {selectedNode.data.nodeType === 'message' && (
                       <button
                         type="button"
