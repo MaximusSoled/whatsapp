@@ -27,6 +27,7 @@ const saveFunnelSchema = z.object({
         'tag',
         'subfunnel',
         'webhook',
+        'group_action',
       ]),
       label: z.string().optional(),
       position: z.object({ x: z.number(), y: z.number() }),
@@ -69,6 +70,7 @@ export async function funnelsRoutes(app: FastifyInstance) {
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
 
     const { name, folder, campaignId, triggerType, triggerKey, active, nodes, edges } = parsed.data;
+    const nodeIdMap = new Map(nodes.map((n) => [n.id, crypto.randomUUID()]));
 
     const funnel = await prisma.funnel.create({
       data: {
@@ -80,7 +82,7 @@ export async function funnelsRoutes(app: FastifyInstance) {
         active,
         nodes: {
           create: nodes.map((n) => ({
-            id: n.id,
+            id: nodeIdMap.get(n.id) || crypto.randomUUID(),
             type: n.type,
             label: n.label,
             position: n.position,
@@ -89,8 +91,8 @@ export async function funnelsRoutes(app: FastifyInstance) {
         },
         edges: {
           create: edges.map((e) => ({
-            sourceNodeId: e.sourceNodeId,
-            targetNodeId: e.targetNodeId,
+            sourceNodeId: nodeIdMap.get(e.sourceNodeId) || e.sourceNodeId,
+            targetNodeId: nodeIdMap.get(e.targetNodeId) || e.targetNodeId,
             sourceHandle: e.sourceHandle ?? null,
             label: e.label,
           })),

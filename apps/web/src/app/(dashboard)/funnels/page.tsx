@@ -50,6 +50,8 @@ export default function FunnelsDirectoryPage() {
   const [newFolder, setNewFolder] = useState('Geral');
   const [newTrigger, setNewTrigger] = useState('keyword');
   const [newTemplate, setNewTemplate] = useState<'blank' | 'pix' | 'welcome' | 'meteoric_open'>('welcome');
+  const [creatingFunnel, setCreatingFunnel] = useState(false);
+  const [createError, setCreateError] = useState('');
 
   async function loadFunnels() {
     const res = await apiFetch<{ funnels: FunnelSummary[] }>('/api/funnels');
@@ -137,20 +139,28 @@ export default function FunnelsDirectoryPage() {
     };
 
     const tpl = templates[newTemplate];
-    const res = await apiFetch<{ funnel: FunnelSummary }>('/api/funnels', {
-      method: 'POST',
-      body: JSON.stringify({
-        name: newName,
-        folder: newFolder,
-        triggerType: newTemplate === 'pix' ? 'checkout_pix' : newTrigger,
-        active: true,
-        nodes: tpl.nodes,
-        edges: tpl.edges,
-      }),
-    });
+    setCreateError('');
+    setCreatingFunnel(true);
+    try {
+      const res = await apiFetch<{ funnel: FunnelSummary }>('/api/funnels', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: newName,
+          folder: newFolder,
+          triggerType: newTemplate === 'pix' ? 'checkout_pix' : newTrigger,
+          active: true,
+          nodes: tpl.nodes,
+          edges: tpl.edges,
+        }),
+      });
 
-    setShowCreateModal(false);
-    router.push(`/funnels/${res.funnel.id}`);
+      setShowCreateModal(false);
+      router.push(`/funnels/${res.funnel.id}`);
+    } catch (err) {
+      setCreateError(err instanceof Error ? err.message : 'Erro ao criar fluxo');
+    } finally {
+      setCreatingFunnel(false);
+    }
   }
 
   const filtered = funnels.filter((f) => {
@@ -441,6 +451,12 @@ export default function FunnelsDirectoryPage() {
               </div>
             </div>
 
+            {createError && (
+              <p className="rounded-lg border border-rose-500/20 bg-rose-500/10 px-3 py-2 text-xs text-rose-400">
+                {createError}
+              </p>
+            )}
+
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -451,9 +467,10 @@ export default function FunnelsDirectoryPage() {
               </button>
               <button
                 type="submit"
-                className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
+                disabled={creatingFunnel}
+                className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
               >
-                Criar &amp; Abrir Editor →
+                {creatingFunnel ? 'Criando...' : 'Criar & Abrir Editor →'}
               </button>
             </div>
           </form>
