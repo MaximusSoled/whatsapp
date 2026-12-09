@@ -54,6 +54,20 @@ export default function BroadcastsPage() {
 
   useEffect(() => {
     loadData().catch(() => {});
+    try {
+      const raw = sessionStorage.getItem('broadcast_prefill');
+      if (raw) {
+        sessionStorage.removeItem('broadcast_prefill');
+        const parsed = JSON.parse(raw) as { name?: string; phones?: string[] };
+        if (parsed.name) setName(parsed.name);
+        if (Array.isArray(parsed.phones) && parsed.phones.length > 0) {
+          setRawContacts(parsed.phones.join('\n'));
+          setInfoMsg(`${parsed.phones.length} contato(s) carregado(s) da campanha!`);
+        }
+      }
+    } catch {
+      // ignore invalid prefill
+    }
   }, []);
 
   function toggleInstance(id: string) {

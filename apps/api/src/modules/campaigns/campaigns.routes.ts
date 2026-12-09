@@ -74,6 +74,93 @@ export async function campaignsRoutes(app: FastifyInstance) {
     return { campaign };
   });
 
+  app.get('/api/campaigns/:id/analytics', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const campaign = await prisma.campaign.findUnique({
+      where: { id },
+      include: { groups: true, redirectLinks: true },
+    });
+    if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
+
+    const totalClicks = campaign.groups.reduce((acc, g) => acc + g.clickCount, 0);
+    const activeMembers = campaign.groups.reduce((acc, g) => acc + g.memberCount, 0);
+
+    const events = await prisma.leadEvent.findMany({
+      where: {
+        eventType: { in: ['group_join', 'group_leave', 'message_received', 'funnel_completed', 'purchase'] },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 300,
+      include: {
+        contact: {
+          select: { id: true, phone: true, name: true, tags: true, ltvCents: true },
+        },
+      },
+    });
+
+    const campaignEvents = events.filter((ev) => {
+      const meta = (ev.metadata || {}) as Record<string, unknown>;
+      return meta.campaignId === id;
+    });
+
+    const joins = campaignEvents.filter((e) => e.eventType === 'group_join');
+    const leaves = campaignEvents.filter((e) => e.eventType === 'group_leave');
+
+    const scoreMap = new Map<
+      string,
+      { contactId: string; phone: string; name: string | null; score: number; events: number; lastAction: string }
+    >();
+
+    for (const ev of campaignEvents) {
+      if (!ev.contact) continue;
+      const pts =
+        ev.eventType === 'purchase'
+          ? 50
+          : ev.eventType === 'funnel_completed'
+            ? 20
+            : ev.eventType === 'message_received'
+              ? 10
+              : ev.eventType === 'group_join'
+                ? 5
+                : -5;
+      const prev = scoreMap.get(ev.contact.id) || {
+        contactId: ev.contact.id,
+        phone: ev.contact.phone,
+        name: ev.contact.name,
+        score: 0,
+        events: 0,
+        lastAction: ev.title,
+      };
+      prev.score += pts;
+      prev.events += 1;
+      scoreMap.set(ev.contact.id, prev);
+    }
+
+    const topLeads = Array.from(scoreMap.values())
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 15);
+
+    return {
+      funnel: {
+        clicks: totalClicks,
+        joins: joins.length,
+        leaves: leaves.length,
+        activeMembers,
+      },
+      joinPhones: Array.from(new Set(joins.map((e) => e.contact?.phone).filter(Boolean) as string[])),
+      leavePhones: Array.from(new Set(leaves.map((e) => e.contact?.phone).filter(Boolean) as string[])),
+      recentActivities: campaignEvents.slice(0, 25).map((e) => ({
+        id: e.id,
+        eventType: e.eventType,
+        title: e.title,
+        phone: e.contact?.phone || '',
+        name: e.contact?.name || null,
+        createdAt: e.createdAt,
+      })),
+      topLeads,
+    };
+  });
+
   app.post('/api/campaigns', async (request, reply) => {
     const parsed = createCampaignSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });

@@ -7,7 +7,9 @@ export async function redirectorRoutes(app: FastifyInstance) {
   app.get('/g/:slug', async (request, reply) => {
     const { slug } = request.params as { slug: string };
     const query = (request.query || {}) as Record<string, unknown>;
-    const targetUrl = await resolveRedirectTarget(slug);
+    const cookieKey = `zl_grp_${slug.replace(/[^a-z0-9_-]/gi, '')}`;
+    const existingGroupUrl = request.cookies?.[cookieKey];
+    const targetUrl = existingGroupUrl || (await resolveRedirectTarget(slug));
 
     const sessionId =
       (typeof query.sid === 'string' && query.sid) ||
@@ -30,7 +32,7 @@ export async function redirectorRoutes(app: FastifyInstance) {
       origin: tracking.utmSource ? 'utm_link' : 'group_invite',
       tracking,
       url: request.url,
-      metadata: { slug, targetFound: Boolean(targetUrl) },
+      metadata: { slug, targetFound: Boolean(targetUrl), returningCookie: Boolean(existingGroupUrl) },
     }).catch(() => {});
 
     reply.setCookie('zl_sid', sessionId, {
@@ -39,6 +41,15 @@ export async function redirectorRoutes(app: FastifyInstance) {
       httpOnly: true,
       sameSite: 'lax',
     });
+
+    if (targetUrl && !existingGroupUrl) {
+      reply.setCookie(cookieKey, targetUrl, {
+        path: '/',
+        maxAge: 60 * 60 * 24 * 30,
+        httpOnly: true,
+        sameSite: 'lax',
+      });
+    }
 
     if (!targetUrl) {
       return reply.code(404).type('text/html; charset=utf-8').send(`

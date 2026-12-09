@@ -1,9 +1,9 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { ArrowLeft, Lock, Unlock, RefreshCw, Plus, Calendar, Users, Download, Shield } from 'lucide-react';
+import { ArrowLeft, Lock, Unlock, RefreshCw, Plus, Calendar, Users, Download, Shield, TrendingUp, Send } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 
 interface GroupItem {
@@ -44,9 +44,33 @@ interface CampaignDetail {
   scheduledActions: ScheduleItem[];
 }
 
+interface CampaignAnalytics {
+  funnel: { clicks: number; joins: number; leaves: number; activeMembers: number };
+  joinPhones: string[];
+  leavePhones: string[];
+  recentActivities: Array<{
+    id: string;
+    eventType: string;
+    title: string;
+    phone: string;
+    name: string | null;
+    createdAt: string;
+  }>;
+  topLeads: Array<{
+    contactId: string;
+    phone: string;
+    name: string | null;
+    score: number;
+    events: number;
+    lastAction: string;
+  }>;
+}
+
 export default function CampaignDetailPage() {
   const { id } = useParams<{ id: string }>();
+  const router = useRouter();
   const [campaign, setCampaign] = useState<CampaignDetail | null>(null);
+  const [analytics, setAnalytics] = useState<CampaignAnalytics | null>(null);
   const [prefix, setPrefix] = useState('');
   const [count, setCount] = useState(5);
   const [description, setDescription] = useState('');
@@ -74,11 +98,24 @@ export default function CampaignDetailPage() {
   const [scheduledFor, setScheduledFor] = useState('');
 
   async function loadCampaign() {
-    const res = await apiFetch<{ campaign: CampaignDetail }>(`/api/campaigns/${id}`);
+    const [res, aRes] = await Promise.all([
+      apiFetch<{ campaign: CampaignDetail }>(`/api/campaigns/${id}`),
+      apiFetch<CampaignAnalytics>(`/api/campaigns/${id}/analytics`).catch(() => null),
+    ]);
     setCampaign(res.campaign);
+    if (aRes) setAnalytics(aRes);
     setAntiSpam(res.campaign.antiSpamEnabled);
     setWelcomeMsg(res.campaign.welcomeMessage || '');
     if (!prefix) setPrefix(res.campaign.name);
+  }
+
+  function handleSendToBroadcast(phones: string[], label: string) {
+    if (phones.length === 0) return;
+    sessionStorage.setItem(
+      'broadcast_prefill',
+      JSON.stringify({ name: `${campaign?.name || 'Campanha'} — ${label}`, phones }),
+    );
+    router.push('/broadcasts');
   }
 
   useEffect(() => {
@@ -479,6 +516,113 @@ export default function CampaignDetailPage() {
           </div>
         </div>
       </div>
+
+      {analytics && (
+        <div className="grid gap-6 lg:grid-cols-12">
+          <div className="lg:col-span-4 space-y-4 rounded-xl border border-zinc-800/80 bg-[#111113] p-5">
+            <div className="flex items-center gap-2">
+              <TrendingUp className="h-4 w-4 text-emerald-400" />
+              <h2 className="text-sm font-semibold text-zinc-100">Funil da Campanha</h2>
+            </div>
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3">
+                <p className="text-zinc-500">Cliques no Link</p>
+                <p className="mt-1 text-lg font-bold text-zinc-100">{analytics.funnel.clicks}</p>
+              </div>
+              <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3">
+                <p className="text-zinc-500">Membros Ativos</p>
+                <p className="mt-1 text-lg font-bold text-emerald-400">{analytics.funnel.activeMembers}</p>
+              </div>
+              <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3">
+                <p className="text-zinc-500">Entradas</p>
+                <p className="mt-1 text-lg font-bold text-sky-400">{analytics.funnel.joins}</p>
+              </div>
+              <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3">
+                <p className="text-zinc-500">Saídas</p>
+                <p className="mt-1 text-lg font-bold text-rose-400">{analytics.funnel.leaves}</p>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2 pt-1">
+              <button
+                type="button"
+                disabled={analytics.leavePhones.length === 0}
+                onClick={() => handleSendToBroadcast(analytics.leavePhones, 'Recuperação de Saídas')}
+                className="flex items-center justify-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs font-medium text-rose-300 hover:bg-rose-500/20 disabled:opacity-40"
+              >
+                <Send className="h-3.5 w-3.5" /> Disparar 1x1 para Quem Saiu ({analytics.leavePhones.length})
+              </button>
+              <button
+                type="button"
+                disabled={analytics.joinPhones.length === 0}
+                onClick={() => handleSendToBroadcast(analytics.joinPhones, 'Entradas nos Grupos')}
+                className="flex items-center justify-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-40"
+              >
+                <Send className="h-3.5 w-3.5" /> Disparar 1x1 para Quem Entrou ({analytics.joinPhones.length})
+              </button>
+            </div>
+          </div>
+
+          <div className="lg:col-span-4 space-y-3 rounded-xl border border-zinc-800/80 bg-[#111113] p-5">
+            <h2 className="text-sm font-semibold text-zinc-100">Lead Scoring (Mais Engajados)</h2>
+            {analytics.topLeads.length === 0 ? (
+              <p className="text-xs text-zinc-500">Sem interações registradas ainda nesta campanha.</p>
+            ) : (
+              <div className="max-h-60 space-y-2 overflow-y-auto pr-1">
+                {analytics.topLeads.map((lead, idx) => (
+                  <Link
+                    key={lead.contactId}
+                    href={`/leads/${lead.contactId}`}
+                    className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs hover:border-zinc-700"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-medium text-zinc-100">
+                        #{idx + 1} {lead.name || lead.phone}
+                      </p>
+                      <p className="truncate text-[11px] text-zinc-500">{lead.lastAction}</p>
+                    </div>
+                    <span className="ml-2 shrink-0 rounded bg-emerald-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-400">
+                      {lead.score} pts
+                    </span>
+                  </Link>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="lg:col-span-4 space-y-3 rounded-xl border border-zinc-800/80 bg-[#111113] p-5">
+            <h2 className="text-sm font-semibold text-zinc-100">Histórico de Entradas &amp; Saídas</h2>
+            {analytics.recentActivities.length === 0 ? (
+              <p className="text-xs text-zinc-500">Nenhuma atividade registrada ainda.</p>
+            ) : (
+              <div className="max-h-60 space-y-2 overflow-y-auto pr-1">
+                {analytics.recentActivities.map((act) => (
+                  <div
+                    key={act.id}
+                    className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-medium text-zinc-200">{act.title}</p>
+                      <p className="text-[11px] text-zinc-500">
+                        {act.name ? `${act.name} (${act.phone})` : act.phone}
+                      </p>
+                    </div>
+                    <span
+                      className={`ml-2 shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                        act.eventType === 'group_leave'
+                          ? 'bg-rose-500/15 text-rose-400'
+                          : 'bg-emerald-500/15 text-emerald-400'
+                      }`}
+                    >
+                      {act.eventType === 'group_leave' ? 'Saiu' : 'Entrou'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {importOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
