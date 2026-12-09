@@ -1,0 +1,24 @@
+name: Deploy ZapLaunch to Hostinger VPS
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy via SSH to Hostinger VPS
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          password: ${{ secrets.VPS_PASSWORD }}
+          script: |
+            set -e
+            cd /opt/zaplaunch
+            git pull origin main
+            docker compose --profile prod up -d --build
+            docker exec whatsapp_api npx prisma db push --schema=prisma/schema.prisma || true
+            docker image prune -f
