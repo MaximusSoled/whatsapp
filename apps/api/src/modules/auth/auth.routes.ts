@@ -41,7 +41,7 @@ export async function authRoutes(app: FastifyInstance) {
       path: '/',
       httpOnly: true,
       sameSite: 'lax',
-      secure: process.env.NODE_ENV === 'production',
+      secure: Boolean(process.env.WEB_URL?.startsWith('https://')),
       maxAge: 60 * 60 * 24 * 7,
     });
 
