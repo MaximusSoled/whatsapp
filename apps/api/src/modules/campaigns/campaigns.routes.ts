@@ -4,7 +4,8 @@ import { prisma } from '../../lib/prisma.js';
 import { authenticate } from '../auth/auth.guard.js';
 import { groupOpsQueue } from '../../queues/queues.js';
 import { refreshRedirectCache } from '../redirector/redirector.service.js';
-import { UazapiProvider } from '../../providers/uazapi.provider.js';
+import { getProvider } from '../../providers/provider.factory.js';
+import { EvolutionProvider } from '../../providers/evolution.provider.js';
 
 const createCampaignSchema = z.object({
   name: z.string().min(2).max(100),
@@ -42,8 +43,6 @@ const batchActionSchema = z.object({
   action: z.enum(['open', 'close', 'rename', 'description', 'photo']),
   value: z.string().optional(),
 });
-
-const uazapi = new UazapiProvider();
 
 export async function campaignsRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate);
@@ -176,6 +175,60 @@ export async function campaignsRoutes(app: FastifyInstance) {
     return reply.code(202).send({ queued: true });
   });
 
+  app.post('/api/campaigns/:id/groups/import', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const body = (request.body ?? {}) as { groupJids?: string[] };
+    const campaign = await prisma.campaign.findUnique({
+      where: { id },
+      include: { instance: true, groups: true, redirectLinks: true },
+    });
+    if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
+
+    const provider = getProvider(campaign.instance.provider);
+    if (!(provider instanceof EvolutionProvider)) {
+      return reply.code(400).send({
+        error: 'Importação automática de grupos disponível para instâncias Evolution API v2',
+      });
+    }
+
+    const remoteGroups = await provider.fetchAllGroups(campaign.instance.apiToken);
+    const existingJids = new Set(campaign.groups.map((g) => g.groupJid));
+    const filterSet =
+      Array.isArray(body.groupJids) && body.groupJids.length > 0 ? new Set(body.groupJids) : null;
+
+    let imported = 0;
+    let sortOrder = campaign.groups.length + 1;
+
+    for (const rg of remoteGroups) {
+      if (filterSet && !filterSet.has(rg.groupJid)) continue;
+      if (existingJids.has(rg.groupJid)) continue;
+
+      const inviteUrl = await provider
+        .getGroupInviteLink(campaign.instance.apiToken, rg.groupJid)
+        .catch(() => '');
+
+      await prisma.whatsappGroup.create({
+        data: {
+          campaignId: id,
+          groupJid: rg.groupJid,
+          name: rg.name,
+          inviteUrl,
+          memberCount: rg.memberCount,
+          isClosed: rg.isClosed,
+          isFull: rg.memberCount >= campaign.maxMembersPerGroup,
+          sortOrder: sortOrder++,
+        },
+      });
+      imported++;
+    }
+
+    for (const link of campaign.redirectLinks) {
+      await refreshRedirectCache(link.slug);
+    }
+
+    return { imported, totalRemote: remoteGroups.length };
+  });
+
   app.post('/api/campaigns/:id/groups/sync', async (request, reply) => {
     const { id } = request.params as { id: string };
     const campaign = await prisma.campaign.findUnique({
@@ -184,10 +237,11 @@ export async function campaignsRoutes(app: FastifyInstance) {
     });
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
 
+    const provider = getProvider(campaign.instance.provider);
     let updated = 0;
     for (const group of campaign.groups) {
       try {
-        const info = await uazapi.getGroupInfo(campaign.instance.apiToken, group.groupJid);
+        const info = await provider.getGroupInfo(campaign.instance.apiToken, group.groupJid);
         await prisma.whatsappGroup.update({
           where: { id: group.id },
           data: {
@@ -218,11 +272,12 @@ export async function campaignsRoutes(app: FastifyInstance) {
     });
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
 
+    const provider = getProvider(campaign.instance.provider);
     const rows: string[] = ['phone,group_name'];
     const seen = new Set<string>();
 
     for (const group of campaign.groups) {
-      const phones = await uazapi
+      const phones = await provider
         .getGroupParticipants(campaign.instance.apiToken, group.groupJid)
         .catch(() => [] as string[]);
       for (const phone of phones) {

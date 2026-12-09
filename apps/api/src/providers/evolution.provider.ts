@@ -377,4 +377,70 @@ export class EvolutionProvider implements WhatsAppProvider {
       },
     );
   }
+
+  async fetchAllGroups(instanceToken: string): Promise<GroupInfoResult[]> {
+    const data = await this.request<
+      Array<{
+        id?: string;
+        subject?: string;
+        size?: number;
+        announce?: boolean;
+        participants?: unknown[];
+      }>
+    >(`/group/fetchAllGroups/${encodeURIComponent(instanceToken)}?getParticipants=false`);
+
+    if (!Array.isArray(data)) return [];
+    return data
+      .filter((g) => Boolean(g.id))
+      .map((g) => ({
+        groupJid: String(g.id),
+        name: g.subject || 'Grupo sem nome',
+        memberCount: g.size ?? (Array.isArray(g.participants) ? g.participants.length : 0),
+        isClosed: Boolean(g.announce),
+      }));
+  }
+
+  async fetchContacts(
+    instanceToken: string,
+  ): Promise<Array<{ phone: string; name?: string }>> {
+    const seen = new Map<string, string | undefined>();
+
+    const contactsRes = await this.request<
+      Array<{ remoteJid?: string; id?: string; pushName?: string; name?: string }>
+    >(`/chat/findContacts/${encodeURIComponent(instanceToken)}`, {
+      method: 'POST',
+      body: { where: {} },
+    }).catch(() => []);
+
+    if (Array.isArray(contactsRes)) {
+      for (const c of contactsRes) {
+        const jid = c.remoteJid || c.id || '';
+        if (!jid.endsWith('@s.whatsapp.net')) continue;
+        const phone = jid.replace(/@.*$/, '').replace(/\D/g, '');
+        if (phone.length >= 10) {
+          seen.set(phone, c.pushName || c.name || seen.get(phone));
+        }
+      }
+    }
+
+    const chatsRes = await this.request<
+      Array<{ remoteJid?: string; id?: string; name?: string; pushName?: string }>
+    >(`/chat/findChats/${encodeURIComponent(instanceToken)}`, {
+      method: 'POST',
+      body: {},
+    }).catch(() => []);
+
+    if (Array.isArray(chatsRes)) {
+      for (const c of chatsRes) {
+        const jid = c.remoteJid || c.id || '';
+        if (!jid.endsWith('@s.whatsapp.net')) continue;
+        const phone = jid.replace(/@.*$/, '').replace(/\D/g, '');
+        if (phone.length >= 10 && !seen.has(phone)) {
+          seen.set(phone, c.name || c.pushName);
+        }
+      }
+    }
+
+    return Array.from(seen.entries()).map(([phone, name]) => ({ phone, name }));
+  }
 }

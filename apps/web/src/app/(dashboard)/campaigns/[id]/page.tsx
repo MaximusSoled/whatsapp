@@ -25,6 +25,13 @@ interface ScheduleItem {
   payload: { text?: string; messageType?: string; mentionAll?: boolean };
 }
 
+interface RemoteGroup {
+  groupJid: string;
+  name: string;
+  memberCount: number;
+  isClosed: boolean;
+}
+
 interface CampaignDetail {
   id: string;
   name: string;
@@ -32,6 +39,7 @@ interface CampaignDetail {
   maxClicksPerGroup: number;
   antiSpamEnabled: boolean;
   welcomeMessage?: string | null;
+  instance: { id: string; name: string; status: string };
   groups: GroupItem[];
   scheduledActions: ScheduleItem[];
 }
@@ -44,6 +52,13 @@ export default function CampaignDetailPage() {
   const [description, setDescription] = useState('');
   const [photoUrl, setPhotoUrl] = useState('');
   const [msg, setMsg] = useState('');
+
+  // Import existing WhatsApp groups modal
+  const [importOpen, setImportOpen] = useState(false);
+  const [remoteGroups, setRemoteGroups] = useState<RemoteGroup[]>([]);
+  const [selectedJids, setSelectedJids] = useState<string[]>([]);
+  const [loadingRemote, setLoadingRemote] = useState(false);
+  const [importing, setImporting] = useState(false);
 
   // Guardiã & Welcome
   const [antiSpam, setAntiSpam] = useState(false);
@@ -102,6 +117,48 @@ export default function CampaignDetailPage() {
     await loadCampaign();
   }
 
+  async function handleOpenImport() {
+    if (!campaign) return;
+    setImportOpen(true);
+    setLoadingRemote(true);
+    setMsg('');
+    try {
+      const res = await apiFetch<{ groups: RemoteGroup[] }>(
+        `/api/instances/${campaign.instance.id}/groups`,
+      );
+      const existing = new Set(campaign.groups.map((g) => g.groupJid));
+      const available = res.groups.filter((g) => !existing.has(g.groupJid));
+      setRemoteGroups(available);
+      setSelectedJids([]);
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : 'Erro ao buscar grupos do WhatsApp');
+      setImportOpen(false);
+    } finally {
+      setLoadingRemote(false);
+    }
+  }
+
+  async function handleConfirmImport() {
+    if (selectedJids.length === 0) return;
+    setImporting(true);
+    try {
+      const res = await apiFetch<{ imported: number }>(
+        `/api/campaigns/${id}/groups/import`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ groupJids: selectedJids }),
+        },
+      );
+      setMsg(`${res.imported} grupo(s) importado(s) do WhatsApp com sucesso!`);
+      setImportOpen(false);
+      await loadCampaign();
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : 'Erro ao importar grupos');
+    } finally {
+      setImporting(false);
+    }
+  }
+
   async function handleSaveGuardia(e: React.FormEvent) {
     e.preventDefault();
     await apiFetch(`/api/campaigns/${id}`, {
@@ -158,6 +215,13 @@ export default function CampaignDetailPage() {
         </div>
 
         <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={handleOpenImport}
+            className="flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/15 px-3 py-2 text-xs font-medium text-emerald-400 hover:bg-emerald-500/25"
+          >
+            <Users className="h-3.5 w-3.5" /> Puxar Grupos do WhatsApp
+          </button>
           <a
             href={`/api/campaigns/${id}/export-contacts`}
             className="flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-900"
@@ -415,6 +479,81 @@ export default function CampaignDetailPage() {
           </div>
         </div>
       </div>
+
+      {importOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-lg rounded-xl border border-zinc-800 bg-[#111113] p-5 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-zinc-800 pb-3">
+              <div>
+                <h3 className="text-sm font-semibold text-zinc-100">Puxar Grupos do WhatsApp</h3>
+                <p className="text-[11px] text-zinc-500">
+                  Selecione os grupos da instância {campaign.instance.name} para vincular à campanha.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedJids(remoteGroups.map((g) => g.groupJid))}
+                className="text-xs text-emerald-400 hover:underline"
+              >
+                Selecionar todos
+              </button>
+            </div>
+
+            <div className="my-4 max-h-72 space-y-2 overflow-y-auto pr-1">
+              {loadingRemote ? (
+                <p className="py-6 text-center text-xs text-zinc-400">Buscando grupos no WhatsApp...</p>
+              ) : remoteGroups.length === 0 ? (
+                <p className="py-6 text-center text-xs text-zinc-500">
+                  Nenhum grupo novo encontrado no WhatsApp para importar.
+                </p>
+              ) : (
+                remoteGroups.map((g) => {
+                  const checked = selectedJids.includes(g.groupJid);
+                  return (
+                    <label
+                      key={g.groupJid}
+                      className="flex cursor-pointer items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs hover:border-zinc-700"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setSelectedJids((prev) =>
+                              checked ? prev.filter((x) => x !== g.groupJid) : [...prev, g.groupJid],
+                            )
+                          }
+                          className="accent-emerald-500"
+                        />
+                        <span className="font-medium text-zinc-100">{g.name}</span>
+                      </div>
+                      <span className="text-[11px] text-zinc-500">{g.memberCount} membros</span>
+                    </label>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-zinc-800 pt-3">
+              <button
+                type="button"
+                onClick={() => setImportOpen(false)}
+                className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-300 hover:bg-zinc-800"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={importing || selectedJids.length === 0}
+                onClick={handleConfirmImport}
+                className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
+              >
+                {importing ? 'Importando...' : `Importar (${selectedJids.length})`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

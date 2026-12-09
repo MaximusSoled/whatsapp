@@ -2,14 +2,12 @@ import 'dotenv/config';
 import { Worker } from 'bullmq';
 import { prisma } from '../lib/prisma.js';
 import { redis } from '../lib/redis.js';
-import { UazapiProvider } from '../providers/uazapi.provider.js';
 import { getProvider } from '../providers/provider.factory.js';
 import { refreshRedirectCache } from '../modules/redirector/redirector.service.js';
 import { blastQueue } from './queues.js';
 import { formatMenuFallbackText, stepFunnelExecution } from '../modules/funnels/funnel-engine.js';
 
 const connection = redis as never;
-const uazapi = new UazapiProvider();
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -35,28 +33,29 @@ export const groupOpsWorker = new Worker(
         include: { instance: true, redirectLinks: true },
       });
       if (!campaign) return;
+      const provider = getProvider(campaign.instance.provider);
 
       for (let i = 0; i < count; i++) {
         const num = String(startIndex + i).padStart(2, '0');
         const groupName = `${prefix} #${num}`;
-        const created = await uazapi.createGroup(campaign.instance.apiToken, {
+        const created = await provider.createGroup(campaign.instance.apiToken, {
           name: groupName,
           participants,
         });
 
         if (description) {
-          await uazapi.updateGroupDescription(campaign.instance.apiToken, created.groupJid, description);
+          await provider.updateGroupDescription(campaign.instance.apiToken, created.groupJid, description);
         }
         if (photoUrl) {
-          await uazapi.updateGroupPhoto(campaign.instance.apiToken, created.groupJid, photoUrl);
+          await provider.updateGroupPhoto(campaign.instance.apiToken, created.groupJid, photoUrl);
         }
         if (announceOnlyAdmins) {
-          await uazapi.setGroupAnnounce(campaign.instance.apiToken, created.groupJid, true);
+          await provider.setGroupAnnounce(campaign.instance.apiToken, created.groupJid, true);
         }
 
         const inviteUrl =
           created.inviteUrl ||
-          (await uazapi.getGroupInviteLink(campaign.instance.apiToken, created.groupJid));
+          (await provider.getGroupInviteLink(campaign.instance.apiToken, created.groupJid));
 
         await prisma.whatsappGroup.create({
           data: {
@@ -90,27 +89,28 @@ export const groupOpsWorker = new Worker(
         include: { instance: true, groups: { orderBy: { sortOrder: 'asc' } } },
       });
       if (!campaign) return;
+      const provider = getProvider(campaign.instance.provider);
 
       for (let i = 0; i < campaign.groups.length; i++) {
         const group = campaign.groups[i];
         if (action === 'open' || action === 'close') {
           const close = action === 'close';
-          await uazapi.setGroupAnnounce(campaign.instance.apiToken, group.groupJid, close);
+          await provider.setGroupAnnounce(campaign.instance.apiToken, group.groupJid, close);
           await prisma.whatsappGroup.update({
             where: { id: group.id },
             data: { isClosed: close },
           });
         } else if (action === 'rename' && value) {
           const newName = `${value} #${String(i + 1).padStart(2, '0')}`;
-          await uazapi.updateGroupName(campaign.instance.apiToken, group.groupJid, newName);
+          await provider.updateGroupName(campaign.instance.apiToken, group.groupJid, newName);
           await prisma.whatsappGroup.update({
             where: { id: group.id },
             data: { name: newName },
           });
         } else if (action === 'description' && value) {
-          await uazapi.updateGroupDescription(campaign.instance.apiToken, group.groupJid, value);
+          await provider.updateGroupDescription(campaign.instance.apiToken, group.groupJid, value);
         } else if (action === 'photo' && value) {
-          await uazapi.updateGroupPhoto(campaign.instance.apiToken, group.groupJid, value);
+          await provider.updateGroupPhoto(campaign.instance.apiToken, group.groupJid, value);
         }
         await sleep(1500);
       }
@@ -141,12 +141,13 @@ export const schedulerWorker = new Worker(
 
     try {
       const payload = action.payload as Record<string, unknown>;
+      const provider = getProvider(action.campaign.instance.provider);
       const token = action.campaign.instance.apiToken;
 
       for (const group of action.campaign.groups) {
         if (action.actionType === 'open_group' || action.actionType === 'close_group') {
           const close = action.actionType === 'close_group';
-          await uazapi.setGroupAnnounce(token, group.groupJid, close);
+          await provider.setGroupAnnounce(token, group.groupJid, close);
           await prisma.whatsappGroup.update({ where: { id: group.id }, data: { isClosed: close } });
         } else if (action.actionType === 'send_message') {
           const msgType = String(payload.messageType || 'text');
@@ -154,16 +155,16 @@ export const schedulerWorker = new Worker(
           const text = String(payload.text || '');
 
           if (msgType === 'text') {
-            await uazapi.sendText(token, { to: group.groupJid, text, mentions });
+            await provider.sendText(token, { to: group.groupJid, text, mentions });
           } else if (msgType === 'poll' || msgType === 'menu') {
-            await uazapi.sendMenu(token, {
+            await provider.sendMenu(token, {
               to: group.groupJid,
               type: msgType === 'poll' ? 'poll' : 'button',
               text,
               choices: Array.isArray(payload.choices) ? payload.choices.map(String) : [],
             });
           } else {
-            await uazapi.sendMedia(token, {
+            await provider.sendMedia(token, {
               to: group.groupJid,
               type: msgType as 'image' | 'video' | 'audio' | 'ptt' | 'document',
               fileUrl: String(payload.fileUrl || ''),

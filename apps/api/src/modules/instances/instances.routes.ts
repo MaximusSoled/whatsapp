@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma } from '../../lib/prisma.js';
 import { getProvider } from '../../providers/provider.factory.js';
+import { EvolutionProvider } from '../../providers/evolution.provider.js';
 import { authenticate } from '../auth/auth.guard.js';
 
 const createInstanceSchema = z.object({
@@ -161,5 +162,69 @@ export async function instancesRoutes(app: FastifyInstance) {
 
     await prisma.instance.delete({ where: { id } });
     return { ok: true };
+  });
+
+  app.get('/api/instances/:id/groups', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const instance = await prisma.instance.findUnique({ where: { id } });
+    if (!instance) {
+      return reply.code(404).send({ error: 'Instância não encontrada' });
+    }
+
+    const provider = getProvider(instance.provider);
+    if (!(provider instanceof EvolutionProvider)) {
+      return reply.code(400).send({ error: 'Listagem de grupos disponível para Evolution API v2' });
+    }
+
+    try {
+      const groups = await provider.fetchAllGroups(instance.apiToken);
+      return { groups };
+    } catch (err) {
+      return reply.code(502).send({
+        error: err instanceof Error ? err.message : 'Erro ao buscar grupos no WhatsApp',
+      });
+    }
+  });
+
+  app.get('/api/instances/:id/contacts', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const instance = await prisma.instance.findUnique({ where: { id } });
+    if (!instance) {
+      return reply.code(404).send({ error: 'Instância não encontrada' });
+    }
+
+    const provider = getProvider(instance.provider);
+    if (!(provider instanceof EvolutionProvider)) {
+      return reply.code(400).send({ error: 'Importação de contatos disponível para Evolution API v2' });
+    }
+
+    try {
+      const contacts = await provider.fetchContacts(instance.apiToken);
+      return { contacts };
+    } catch (err) {
+      return reply.code(502).send({
+        error: err instanceof Error ? err.message : 'Erro ao buscar contatos no WhatsApp',
+      });
+    }
+  });
+
+  app.get('/api/instances/:id/groups/:groupJid/participants', async (request, reply) => {
+    const { id, groupJid } = request.params as { id: string; groupJid: string };
+    const instance = await prisma.instance.findUnique({ where: { id } });
+    if (!instance) {
+      return reply.code(404).send({ error: 'Instância não encontrada' });
+    }
+
+    try {
+      const phones = await getProvider(instance.provider).getGroupParticipants(
+        instance.apiToken,
+        decodeURIComponent(groupJid),
+      );
+      return { phones };
+    } catch (err) {
+      return reply.code(502).send({
+        error: err instanceof Error ? err.message : 'Erro ao buscar participantes do grupo',
+      });
+    }
   });
 }

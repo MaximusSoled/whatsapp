@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Play, Pause, Send } from 'lucide-react';
+import { Play, Pause, Send, Users, Smartphone, Database, Upload } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 
 interface Instance {
@@ -25,7 +25,7 @@ export default function BroadcastsPage() {
   const [selectedInstances, setSelectedInstances] = useState<string[]>([]);
   const [name, setName] = useState('');
   const [rawContacts, setRawContacts] = useState('');
-  const [msgType, setMsgType] = useState<'text' | 'ptt' | 'poll' | 'menu'>('text');
+  const [msgType, setMsgType] = useState<'text' | 'image' | 'video' | 'audio' | 'ptt' | 'document' | 'poll' | 'menu'>('text');
   const [buttonMode, setButtonMode] = useState<'poll' | 'text_menu' | 'native_buttons'>('poll');
   const [text, setText] = useState('');
   const [fileUrl, setFileUrl] = useState('');
@@ -33,6 +33,11 @@ export default function BroadcastsPage() {
   const [minDelay, setMinDelay] = useState(15);
   const [maxDelay, setMaxDelay] = useState(45);
   const [error, setError] = useState('');
+  const [infoMsg, setInfoMsg] = useState('');
+  const [importingAudience, setImportingAudience] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [groupList, setGroupList] = useState<Array<{ groupJid: string; name: string; memberCount: number }>>([]);
+  const [showGroupPicker, setShowGroupPicker] = useState(false);
 
   async function loadData() {
     const [bRes, iRes] = await Promise.all([
@@ -41,6 +46,10 @@ export default function BroadcastsPage() {
     ]);
     setBroadcasts(bRes.broadcasts);
     setInstances(iRes.instances);
+    if (selectedInstances.length === 0) {
+      const connected = iRes.instances.find((i) => i.status === 'connected') || iRes.instances[0];
+      if (connected) setSelectedInstances([connected.id]);
+    }
   }
 
   useEffect(() => {
@@ -53,9 +62,143 @@ export default function BroadcastsPage() {
     );
   }
 
+  function mergeContacts(incoming: Array<{ phone: string; name?: string }>) {
+    const existingLines = rawContacts
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const map = new Map<string, string>();
+    for (const line of existingLines) {
+      const [p, n] = line.split(/[,;]/).map((s) => s.trim());
+      const clean = (p || '').replace(/\D/g, '');
+      if (clean) map.set(clean, n || '');
+    }
+    let added = 0;
+    for (const c of incoming) {
+      const clean = c.phone.replace(/\D/g, '');
+      if (clean.length >= 10 && !map.has(clean)) {
+        map.set(clean, (c.name || '').replace(/[,;]/g, ' ').trim());
+        added++;
+      }
+    }
+    const nextLines = Array.from(map.entries()).map(([p, n]) => (n ? `${p},${n}` : p));
+    setRawContacts(nextLines.join('\n'));
+    return added;
+  }
+
+  async function handleImportWhatsappContacts() {
+    const instId = selectedInstances[0] || instances[0]?.id;
+    if (!instId) {
+      setError('Selecione ou conecte um chip primeiro.');
+      return;
+    }
+    setError('');
+    setInfoMsg('');
+    setImportingAudience(true);
+    try {
+      const res = await apiFetch<{ contacts: Array<{ phone: string; name?: string }> }>(
+        `/api/instances/${instId}/contacts`,
+      );
+      const added = mergeContacts(res.contacts);
+      setInfoMsg(`${added} contato(s) importado(s) do seu WhatsApp.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao puxar contatos do WhatsApp');
+    } finally {
+      setImportingAudience(false);
+    }
+  }
+
+  async function handleImportCrmLeads() {
+    setError('');
+    setInfoMsg('');
+    setImportingAudience(true);
+    try {
+      const res = await apiFetch<{ leads: Array<{ phone: string; name?: string | null }> }>(
+        '/api/leads?limit=500',
+      );
+      const added = mergeContacts(
+        res.leads.map((l) => ({ phone: l.phone, name: l.name || undefined })),
+      );
+      setInfoMsg(`${added} lead(s) importado(s) do CRM.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao puxar leads do CRM');
+    } finally {
+      setImportingAudience(false);
+    }
+  }
+
+  async function handleOpenGroupPicker() {
+    const instId = selectedInstances[0] || instances[0]?.id;
+    if (!instId) {
+      setError('Selecione ou conecte um chip primeiro.');
+      return;
+    }
+    setError('');
+    setImportingAudience(true);
+    try {
+      const res = await apiFetch<{ groups: Array<{ groupJid: string; name: string; memberCount: number }> }>(
+        `/api/instances/${instId}/groups`,
+      );
+      setGroupList(res.groups);
+      setShowGroupPicker(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao listar grupos do WhatsApp');
+    } finally {
+      setImportingAudience(false);
+    }
+  }
+
+  async function handleImportGroupParticipants(groupJid: string, groupName: string) {
+    const instId = selectedInstances[0] || instances[0]?.id;
+    if (!instId) return;
+    setImportingAudience(true);
+    try {
+      const res = await apiFetch<{ phones: string[] }>(
+        `/api/instances/${instId}/groups/${encodeURIComponent(groupJid)}/participants`,
+      );
+      const added = mergeContacts(res.phones.map((phone) => ({ phone })));
+      setShowGroupPicker(false);
+      setInfoMsg(`${added} participante(s) puxado(s) do grupo "${groupName}".`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao puxar participantes do grupo');
+    } finally {
+      setImportingAudience(false);
+    }
+  }
+
+  async function handleFileUpload(file: File) {
+    setUploading(true);
+    setError('');
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+      const res = await apiFetch<{ url: string }>('/api/uploads', {
+        method: 'POST',
+        body: JSON.stringify({
+          filename: file.name,
+          mimeType: file.type || 'application/octet-stream',
+          base64,
+        }),
+      });
+      const fullUrl = res.url.startsWith('http')
+        ? res.url
+        : `${window.location.origin}${res.url}`;
+      setFileUrl(fullUrl);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao subir arquivo');
+    } finally {
+      setUploading(false);
+    }
+  }
+
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
     setError('');
+    setInfoMsg('');
 
     const contacts = rawContacts
       .split('\n')
@@ -92,6 +235,8 @@ export default function BroadcastsPage() {
       setName('');
       setRawContacts('');
       setText('');
+      setFileUrl('');
+      setInfoMsg('Fila de disparo criada! Clique no botão ▶ abaixo para iniciar.');
       await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao criar disparo');
@@ -103,12 +248,17 @@ export default function BroadcastsPage() {
     await loadData();
   }
 
+  const contactCount = rawContacts
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean).length;
+
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-lg font-semibold tracking-tight text-zinc-100">Disparador 1x1 Anti-Ban</h1>
         <p className="text-xs text-zinc-500">
-          Spintax (&#123;Oi|Olá&#125;), delay aleatório (jitter), rotação de chips e botões otimizados para celular.
+          Puxe contatos direto do seu WhatsApp, grupos ou CRM, com Spintax (&#123;Oi|Olá&#125;), variável &#123;&#123;nome&#125;&#125; e delay aleatório.
         </p>
       </div>
 
@@ -161,14 +311,75 @@ export default function BroadcastsPage() {
         </div>
 
         <div className="grid gap-4 md:grid-cols-2">
-          <textarea
-            rows={5}
-            required
-            value={rawContacts}
-            onChange={(e) => setRawContacts(e.target.value)}
-            placeholder={'Contatos (um por linha: numero,nome)\n5511999999999,Maria\n5521988888888,João'}
-            className="rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 font-mono text-xs text-zinc-100 outline-none focus:border-emerald-500"
-          />
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-medium text-zinc-300">
+                Destinatários ({contactCount})
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  disabled={importingAudience}
+                  onClick={handleImportWhatsappContacts}
+                  className="flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-400 hover:bg-emerald-500/20 disabled:opacity-50"
+                >
+                  <Smartphone className="h-3 w-3" /> Puxar do WhatsApp
+                </button>
+                <button
+                  type="button"
+                  disabled={importingAudience}
+                  onClick={handleOpenGroupPicker}
+                  className="flex items-center gap-1 rounded-md border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 text-[11px] font-medium text-sky-400 hover:bg-sky-500/20 disabled:opacity-50"
+                >
+                  <Users className="h-3 w-3" /> Puxar de Grupo
+                </button>
+                <button
+                  type="button"
+                  disabled={importingAudience}
+                  onClick={handleImportCrmLeads}
+                  className="flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+                >
+                  <Database className="h-3 w-3" /> Puxar do CRM
+                </button>
+              </div>
+            </div>
+
+            {showGroupPicker && (
+              <div className="max-h-40 space-y-1 overflow-y-auto rounded-lg border border-zinc-800 bg-[#09090b] p-2">
+                <div className="mb-1 flex items-center justify-between text-[11px] text-zinc-400">
+                  <span>Escolha um grupo para extrair os números:</span>
+                  <button
+                    type="button"
+                    onClick={() => setShowGroupPicker(false)}
+                    className="text-zinc-500 hover:text-zinc-300"
+                  >
+                    Fechar
+                  </button>
+                </div>
+                {groupList.map((g) => (
+                  <button
+                    key={g.groupJid}
+                    type="button"
+                    onClick={() => handleImportGroupParticipants(g.groupJid, g.name)}
+                    className="flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-xs text-zinc-200 hover:bg-zinc-800"
+                  >
+                    <span className="truncate">{g.name}</span>
+                    <span className="text-[11px] text-zinc-500">{g.memberCount}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <textarea
+              rows={6}
+              required
+              value={rawContacts}
+              onChange={(e) => setRawContacts(e.target.value)}
+              placeholder={'Contatos (um por linha: numero,nome)\n5511999999999,Maria\n5521988888888,João'}
+              className="w-full rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 font-mono text-xs text-zinc-100 outline-none focus:border-emerald-500"
+            />
+          </div>
+
           <div className="space-y-3">
             <div className="grid grid-cols-2 gap-2">
               <select
@@ -176,8 +387,12 @@ export default function BroadcastsPage() {
                 onChange={(e) => setMsgType(e.target.value as typeof msgType)}
                 className="rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100"
               >
-                <option value="text">Texto (Spintax + {'{{nome}}'})</option>
-                <option value="ptt">Áudio PTT</option>
+                <option value="text">Texto (Spintax + &#123;&#123;nome&#125;&#125;)</option>
+                <option value="image">Imagem</option>
+                <option value="video">Vídeo</option>
+                <option value="ptt">Áudio PTT (Gravado)</option>
+                <option value="audio">Áudio MP3</option>
+                <option value="document">Documento / PDF</option>
                 <option value="poll">Enquete Mobile</option>
                 <option value="menu">Botões / Menu</option>
               </select>
@@ -189,26 +404,40 @@ export default function BroadcastsPage() {
                 >
                   <option value="poll">Enquete (100% iOS/Android)</option>
                   <option value="text_menu">Menu Numerado 1/2/3 (Seguro)</option>
-                  <option value="native_buttons">Botões Uazapi (/send/menu)</option>
+                  <option value="native_buttons">Botões Nativos</option>
                 </select>
               )}
             </div>
 
-            {msgType === 'ptt' && (
-              <input
-                type="url"
-                value={fileUrl}
-                onChange={(e) => setFileUrl(e.target.value)}
-                placeholder="URL pública do áudio (.ogg/.mp3)"
-                className="w-full rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100"
-              />
+            {['image', 'video', 'audio', 'ptt', 'document'].includes(msgType) && (
+              <div className="flex gap-2">
+                <input
+                  type="url"
+                  value={fileUrl}
+                  onChange={(e) => setFileUrl(e.target.value)}
+                  placeholder="URL do arquivo ou clique em Enviar"
+                  className="flex-1 rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100"
+                />
+                <label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800">
+                  <Upload className="h-3.5 w-3.5" />
+                  {uploading ? 'Subindo...' : 'Anexar'}
+                  <input
+                    type="file"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) handleFileUpload(f);
+                    }}
+                  />
+                </label>
+              </div>
             )}
 
             <textarea
-              rows={3}
+              rows={4}
               value={text}
               onChange={(e) => setText(e.target.value)}
-              placeholder="{Oi|Olá} {{nome}}, tudo bem?"
+              placeholder="{Oi|Olá} {{nome}}, tudo bem? Temos uma novidade..."
               className="w-full rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100"
             />
 
@@ -224,6 +453,7 @@ export default function BroadcastsPage() {
           </div>
         </div>
 
+        {infoMsg && <p className="text-xs text-emerald-400">{infoMsg}</p>}
         {error && <p className="text-xs text-rose-400">{error}</p>}
 
         <button
