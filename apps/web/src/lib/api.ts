@@ -1,7 +1,14 @@
-const API_URL = process.env.NEXT_PUBLIC_API_URL || '';
+const ENV_API_URL = process.env.NEXT_PUBLIC_API_URL || '';
+
+function getApiBaseUrl(): string {
+  if (typeof window !== 'undefined' && window.location.protocol === 'https:') {
+    return '';
+  }
+  return ENV_API_URL;
+}
 
 export async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const res = await fetch(`${API_URL}${path}`, {
+  const res = await fetch(`${getApiBaseUrl()}${path}`, {
     ...options,
     credentials: 'include',
     headers: {

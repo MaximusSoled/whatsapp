@@ -1,5 +1,13 @@
 zap.fluxohub.tech {
-    reverse_proxy web:3000
+    handle /api/* {
+        reverse_proxy api:3333
+    }
+    handle /g/* {
+        reverse_proxy api:3333
+    }
+    handle {
+        reverse_proxy web:3000
+    }
 }
 
 api.fluxohub.tech {
