@@ -15,6 +15,6 @@ api.fluxohub.tech {
 }
 
 capture.fluxohub.tech {
-    reverse_proxy host.docker.internal:7860
+    reverse_proxy visual_board_capture:7860
 }
 

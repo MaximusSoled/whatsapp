@@ -52,4 +52,7 @@ jobs:
               capture_downloads:
             EOF
             docker compose -f /opt/visual-board/docker-compose.capture.yml up -d --build
+            CADDY_NET=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' whatsapp_caddy | awk '{print $1}')
+            docker network connect "$CADDY_NET" visual_board_capture 2>/dev/null || true
+            docker compose --profile prod restart caddy
             docker image prune -f
