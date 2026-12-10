@@ -1424,29 +1424,57 @@ export default function FunnelEditorPage() {
                         )}
                       </div>
 
-                      {/* Entrada do usuário Toggle */}
-                      <div className="flex items-center justify-between rounded-xl border border-zinc-800/80 bg-[#09090b] px-3 py-2.5">
-                        <div>
-                          <p className="text-xs font-medium text-zinc-200">Entrada do usuário</p>
-                          <p className="text-[10.5px] text-zinc-500">
-                            Aguardar resposta do lead antes de seguir
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updateSelectedData('waitForReply', !selectedNode.data.waitForReply)
-                          }
-                          className={`relative h-5 w-9 rounded-full transition-colors ${
-                            selectedNode.data.waitForReply ? 'bg-emerald-500' : 'bg-zinc-700'
-                          }`}
-                        >
-                          <span
-                            className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white transition-transform ${
-                              selectedNode.data.waitForReply ? 'translate-x-4' : ''
+                      {/* Resposta do usuário Toggle + Timeout */}
+                      <div className="space-y-2.5 rounded-xl border border-zinc-800/80 bg-[#09090b] px-3 py-2.5">
+                        <div className="flex items-center justify-between">
+                          <div>
+                            <p className="text-xs font-medium text-zinc-200">Resposta do usuário</p>
+                            <p className="text-[10.5px] text-zinc-500">
+                              Aguardar resposta do lead antes de seguir
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateSelectedData('waitForReply', !selectedNode.data.waitForReply)
+                            }
+                            className={`relative h-5 w-9 rounded-full transition-colors ${
+                              selectedNode.data.waitForReply ? 'bg-emerald-500' : 'bg-zinc-700'
                             }`}
-                          />
-                        </button>
+                          >
+                            <span
+                              className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white transition-transform ${
+                                selectedNode.data.waitForReply ? 'translate-x-4' : ''
+                              }`}
+                            />
+                          </button>
+                        </div>
+
+                        {Boolean(selectedNode.data.waitForReply) && (
+                          <div className="border-t border-zinc-800/80 pt-2.5 space-y-1.5">
+                            <label className="text-[11px] font-medium text-amber-400">
+                              ⏱️ Se não responder em quanto tempo?
+                            </label>
+                            <select
+                              value={Number(selectedNode.data.timeoutSeconds || 7200)}
+                              onChange={(e) =>
+                                updateSelectedData('timeoutSeconds', Number(e.target.value))
+                              }
+                              className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100 outline-none focus:border-amber-500"
+                            >
+                              <option value={300}>5 minutos</option>
+                              <option value={900}>15 minutos</option>
+                              <option value={1800}>30 minutos</option>
+                              <option value={3600}>1 hora</option>
+                              <option value={7200}>2 horas (padrão)</option>
+                              <option value={21600}>6 horas</option>
+                              <option value={86400}>24 horas</option>
+                            </select>
+                            <p className="text-[10px] text-zinc-500">
+                              O bloco ganhou a saída âmbar <strong className="text-amber-400">Não respondeu</strong> para você ligar o próximo passo (ex: follow-up).
+                            </p>
+                          </div>
+                        )}
                       </div>
 
                       {/* Media & Delay 2x3 Grid (Exact match to mockup) */}

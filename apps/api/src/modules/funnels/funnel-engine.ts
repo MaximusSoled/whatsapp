@@ -203,34 +203,25 @@ export async function stepFunnelExecution(
     return;
   }
 
-  // Reply callback for wait_reply, menu, or content with choices
+  // Reply callback for wait_reply, message, menu, or content
   if (incomingReply !== undefined && execution.status === 'waiting_reply') {
-    if (currentNode.type === 'wait_reply') {
-      const repliedNext = resolveNextNodeId(currentNode, edges, incomingReply, 'replied');
-      if (!repliedNext) {
-        await prisma.funnelExecution.update({ where: { id: execution.id }, data: { status: 'completed' } });
-        return;
-      }
-      await prisma.funnelExecution.update({
-        where: { id: execution.id },
-        data: { status: 'running', currentNodeId: repliedNext },
-      });
-      await funnelQueue.add('step-funnel', { executionId: execution.id }, { delay: 500 });
+    const hasChoices =
+      Array.isArray(currentNode.data.choices) && currentNode.data.choices.length > 0;
+    const forced =
+      currentNode.type === 'wait_reply' || currentNode.type === 'message' || !hasChoices
+        ? 'replied'
+        : undefined;
+    const nextId = resolveNextNodeId(currentNode, edges, incomingReply, forced);
+    if (!nextId) {
+      await prisma.funnelExecution.update({ where: { id: execution.id }, data: { status: 'completed' } });
       return;
     }
-    if (currentNode.type === 'menu' || currentNode.type === 'content') {
-      const choiceNext = resolveNextNodeId(currentNode, edges, incomingReply);
-      if (!choiceNext) {
-        await prisma.funnelExecution.update({ where: { id: execution.id }, data: { status: 'completed' } });
-        return;
-      }
-      await prisma.funnelExecution.update({
-        where: { id: execution.id },
-        data: { status: 'running', currentNodeId: choiceNext },
-      });
-      await funnelQueue.add('step-funnel', { executionId: execution.id }, { delay: 500 });
-      return;
-    }
+    await prisma.funnelExecution.update({
+      where: { id: execution.id },
+      data: { status: 'running', currentNodeId: nextId },
+    });
+    await funnelQueue.add('step-funnel', { executionId: execution.id }, { delay: 500 });
+    return;
   }
 
   const ctx = (execution.context as Record<string, unknown>) || {};
@@ -306,10 +297,16 @@ export async function stepFunnelExecution(
       }
     }
     if (currentNode.data.waitForReply || choices.length > 0) {
+      const timeoutSeconds = Number(currentNode.data.timeoutSeconds || 7200);
       await prisma.funnelExecution.update({
         where: { id: execution.id },
         data: { status: 'waiting_reply', currentNodeId: currentNode.id },
       });
+      await funnelQueue.add(
+        'step-funnel',
+        { executionId: execution.id, timeoutCheckNodeId: currentNode.id },
+        { delay: timeoutSeconds * 1000 },
+      );
       return;
     }
   } else if (currentNode.type === 'message' && instance) {
@@ -317,6 +314,19 @@ export async function stepFunnelExecution(
     const { renderMessageTemplate } = await import('../../lib/text-utils.js');
     const text = renderMessageTemplate(String(currentNode.data.text || ''), templateVars);
     await provider.sendText(instance.apiToken, { to: execution.contact.phone, text });
+    if (currentNode.data.waitForReply) {
+      const timeoutSeconds = Number(currentNode.data.timeoutSeconds || 7200);
+      await prisma.funnelExecution.update({
+        where: { id: execution.id },
+        data: { status: 'waiting_reply', currentNodeId: currentNode.id },
+      });
+      await funnelQueue.add(
+        'step-funnel',
+        { executionId: execution.id, timeoutCheckNodeId: currentNode.id },
+        { delay: timeoutSeconds * 1000 },
+      );
+      return;
+    }
   } else if (currentNode.type === 'audio' && instance) {
     const provider = getProvider(instance.provider);
     await provider.sendMedia(instance.apiToken, {
@@ -347,10 +357,16 @@ export async function stepFunnelExecution(
     }
 
     if (currentNode.data.waitForReply || choices.length > 0) {
+      const timeoutSeconds = Number(currentNode.data.timeoutSeconds || 7200);
       await prisma.funnelExecution.update({
         where: { id: execution.id },
         data: { status: 'waiting_reply', currentNodeId: currentNode.id },
       });
+      await funnelQueue.add(
+        'step-funnel',
+        { executionId: execution.id, timeoutCheckNodeId: currentNode.id },
+        { delay: timeoutSeconds * 1000 },
+      );
       return;
     }
   } else if (currentNode.type === 'wait_reply') {
