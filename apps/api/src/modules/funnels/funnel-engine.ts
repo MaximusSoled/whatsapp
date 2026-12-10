@@ -600,7 +600,8 @@ export async function stepFunnelExecution(
       } else if (op.type === 'set_field' && op.key) {
         const key = String(op.key).replace(/^customFields\./, '').trim();
         if (key) {
-          customFields[key] = val;
+          const { renderMessageTemplate } = await import('../../lib/text-utils.js');
+          customFields[key] = renderMessageTemplate(val, templateVars);
           contactChanged = true;
         }
       } else if (op.type === 'pause_bot') {

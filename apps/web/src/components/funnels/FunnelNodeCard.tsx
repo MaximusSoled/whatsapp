@@ -414,7 +414,12 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
             <div className="space-y-2">
               {/* Left-aligned incoming client bubble preview */}
               <div className="mr-4 rounded-lg rounded-tl-none bg-[#202c33] px-3 py-2 text-[11px] text-[#aebac1]">
-                Aguardando resposta do lead... ({Math.round((nodeData.timeoutSeconds || 7200) / 60)} min)
+                Aguardando resposta... ({Math.round((nodeData.timeoutSeconds || 7200) / 60)} min)
+                {Boolean(nodeData.saveToField) && (
+                  <span className="mt-1 block font-mono text-[10px] text-emerald-400">
+                    💾 Salvar em: {String(nodeData.saveToField).replace('customFields.', '')}
+                  </span>
+                )}
               </div>
               <div className="space-y-1">
                 <div className="relative flex items-center justify-between rounded-lg border border-white/[0.08] bg-[#232329] px-2.5 py-1.5 text-[11px] text-emerald-400">

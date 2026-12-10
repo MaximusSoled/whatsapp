@@ -803,7 +803,7 @@ export default function FunnelEditorPage() {
                     className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-zinc-100 transition hover:bg-white/[0.07]"
                   >
                     <Tag className="h-4 w-4 text-teal-400" />
-                    Ação CRM (Tag)
+                    Ação (Tag / Campo / Pausar)
                   </button>
                   <button
                     type="button"
@@ -851,7 +851,7 @@ export default function FunnelEditorPage() {
                     className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-zinc-100 transition hover:bg-white/[0.07]"
                   >
                     <Hourglass className="h-4 w-4 text-orange-400" />
-                    Aguardar Resposta
+                    Capturar Resposta
                   </button>
                   <button
                     type="button"
@@ -1032,11 +1032,11 @@ export default function FunnelEditorPage() {
                       { type: 'content' as const, label: 'Enviar mensagem', Icon: MessageSquare, color: 'text-emerald-400' },
                       { type: 'menu' as const, label: 'Botões / Enquete', Icon: ListChecks, color: 'text-sky-400' },
                       { type: 'group_action' as const, label: 'Ação de Grupo', Icon: Users, color: 'text-emerald-400' },
-                      { type: 'tag' as const, label: 'Ação CRM (Tag)', Icon: Tag, color: 'text-teal-400' },
+                      { type: 'tag' as const, label: 'Ação (Tag / Campo / Pausar)', Icon: Tag, color: 'text-teal-400' },
                       { type: 'condition' as const, label: 'Condição', Icon: GitBranch, color: 'text-indigo-400' },
                       { type: 'randomizer' as const, label: 'Randomizador (A/B)', Icon: Shuffle, color: 'text-fuchsia-400' },
                       { type: 'delay' as const, label: 'Atraso Inteligente', Icon: Clock, color: 'text-amber-400' },
-                      { type: 'wait_reply' as const, label: 'Aguardar Resposta', Icon: Hourglass, color: 'text-orange-400' },
+                      { type: 'wait_reply' as const, label: 'Capturar Resposta', Icon: Hourglass, color: 'text-orange-400' },
                       { type: 'webhook' as const, label: 'Integração Webhook', Icon: Globe, color: 'text-pink-400' },
                       { type: 'subfunnel' as const, label: 'Conexão de Fluxo', Icon: Link2, color: 'text-cyan-400' },
                     ] as const
@@ -1838,15 +1838,111 @@ export default function FunnelEditorPage() {
                 )}
 
                 {selectedNode.data.nodeType === 'wait_reply' && (
-                  <div>
-                    <label className="text-xs font-medium text-zinc-400">Timeout sem resposta (segundos)</label>
-                    <input
-                      type="number"
-                      min={30}
-                      value={selectedNode.data.timeoutSeconds || 7200}
-                      onChange={(e) => updateSelectedData('timeoutSeconds', Number(e.target.value))}
-                      className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
-                    />
+                  <div className="space-y-3">
+                    <div>
+                      <label className="text-xs font-medium text-emerald-400">
+                        💾 Salvar resposta em qual campo?
+                      </label>
+                      <select
+                        value={
+                          String(selectedNode.data.saveToField || '').startsWith('customFields.')
+                            ? 'custom'
+                            : String(selectedNode.data.saveToField || '')
+                        }
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          if (v === 'custom') {
+                            updateSelectedData('saveToField', 'customFields.resposta');
+                          } else {
+                            updateSelectedData('saveToField', v || undefined);
+                          }
+                        }}
+                        className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500"
+                      >
+                        <option value="">Não salvar (apenas aguardar)</option>
+                        <option value="name">Nome do Lead ({'{{nome}}'})</option>
+                        <option value="email">E-mail do Lead ({'{{email}}'})</option>
+                        <option value="custom">Campo Personalizado...</option>
+                      </select>
+                      {String(selectedNode.data.saveToField || '').startsWith('customFields.') && (
+                        <input
+                          type="text"
+                          value={String(selectedNode.data.saveToField || '').replace('customFields.', '')}
+                          onChange={(e) =>
+                            updateSelectedData(
+                              'saveToField',
+                              `customFields.${e.target.value.replace(/[^a-zA-Z0-9_]/g, '')}`,
+                            )
+                          }
+                          placeholder="ex: cidade, plano, cpf"
+                          className="mt-1.5 w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100 outline-none focus:border-emerald-500"
+                        />
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[11px] font-medium text-zinc-400">Tipo / Validação</label>
+                        <select
+                          value={String(selectedNode.data.validationType || 'text')}
+                          onChange={(e) => updateSelectedData('validationType', e.target.value)}
+                          className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1.5 text-xs text-zinc-100 outline-none focus:border-emerald-500"
+                        >
+                          <option value="text">Texto livre</option>
+                          <option value="number">Apenas números</option>
+                          <option value="email">E-mail válido</option>
+                          <option value="cpf">CPF (11 dígitos)</option>
+                          <option value="date">Data (DD/MM)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="text-[11px] font-medium text-zinc-400">Tentativas</label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={10}
+                          value={Number(selectedNode.data.maxRetries || 3)}
+                          onChange={(e) =>
+                            updateSelectedData('maxRetries', Number(e.target.value) || 3)
+                          }
+                          className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100 outline-none focus:border-emerald-500"
+                        />
+                      </div>
+                    </div>
+
+                    {String(selectedNode.data.validationType || 'text') !== 'text' && (
+                      <div>
+                        <label className="text-[11px] font-medium text-rose-400">
+                          Mensagem se resposta inválida
+                        </label>
+                        <input
+                          type="text"
+                          value={String(selectedNode.data.errorMessage || '')}
+                          onChange={(e) => updateSelectedData('errorMessage', e.target.value)}
+                          placeholder="Formato inválido! Tente novamente:"
+                          className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100 outline-none focus:border-rose-500"
+                        />
+                      </div>
+                    )}
+
+                    <div>
+                      <label className="text-xs font-medium text-amber-400">
+                        ⏱️ Se não responder em quanto tempo?
+                      </label>
+                      <select
+                        value={Number(selectedNode.data.timeoutSeconds || 7200)}
+                        onChange={(e) => updateSelectedData('timeoutSeconds', Number(e.target.value))}
+                        className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-amber-500"
+                      >
+                        <option value={300}>5 minutos</option>
+                        <option value={900}>15 minutos</option>
+                        <option value={1800}>30 minutos</option>
+                        <option value={3600}>1 hora</option>
+                        <option value={7200}>2 horas (padrão)</option>
+                        <option value={21600}>6 horas</option>
+                        <option value={86400}>24 horas</option>
+                      </select>
+                    </div>
                   </div>
                 )}
 
@@ -2086,23 +2182,38 @@ export default function FunnelEditorPage() {
                           )}
 
                           {op.type !== 'pause_bot' && (
-                            <input
-                              type="text"
-                              value={op.value || ''}
-                              onChange={(e) => {
-                                const next = [...actions];
-                                next[idx] = { ...op, value: e.target.value };
-                                updateActions(next);
-                              }}
-                              placeholder={
-                                op.type === 'notify_team'
-                                  ? 'WhatsApp do atendente (5511...)'
-                                  : op.type === 'set_field'
-                                    ? 'Valor a gravar'
-                                    : 'Nome da etiqueta'
-                              }
-                              className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
-                            />
+                            <div className="space-y-1.5">
+                              <input
+                                type="text"
+                                value={op.value || ''}
+                                onChange={(e) => {
+                                  const next = [...actions];
+                                  next[idx] = { ...op, value: e.target.value };
+                                  updateActions(next);
+                                }}
+                                placeholder={
+                                  op.type === 'notify_team'
+                                    ? 'WhatsApp do atendente (5511...)'
+                                    : op.type === 'set_field'
+                                      ? 'Ex: VIP ou {{ultima_resposta}}'
+                                      : 'Nome da etiqueta'
+                                }
+                                className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
+                              />
+                              {op.type === 'set_field' && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const next = [...actions];
+                                    next[idx] = { ...op, value: '{{ultima_resposta}}' };
+                                    updateActions(next);
+                                  }}
+                                  className="rounded-md border border-teal-500/30 bg-teal-500/10 px-2 py-0.5 text-[10px] font-medium text-teal-300 hover:bg-teal-500/20"
+                                >
+                                  + {'{{ultima_resposta}}'}
+                                </button>
+                              )}
+                            </div>
                           )}
                         </div>
                       ))}
