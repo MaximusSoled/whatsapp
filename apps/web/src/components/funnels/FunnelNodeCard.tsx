@@ -62,6 +62,8 @@ export interface CustomNodeData extends Record<string, unknown> {
   campaignId?: string;
   groupAction?: 'send_message' | 'open_group' | 'close_group';
   mentionAll?: boolean;
+  triggerType?: string;
+  triggerKey?: string;
   expectedReply?: string;
   tag?: string;
   choices?: string[];
@@ -191,28 +193,50 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
   const items = Array.isArray(nodeData.items) ? nodeData.items : [];
   const menuChoices = Array.isArray(nodeData.choices) ? nodeData.choices : [];
 
-  // Starting Step Card (ManyChat / Typebot style)
+  // Starting Step Card (WhatsApp Launch Trigger)
   if (nodeData.nodeType === 'start') {
+    const tType = nodeData.triggerType || 'keyword';
+    const tKey = nodeData.triggerKey;
+    const triggerSummary =
+      tType === 'group_join'
+        ? '👥 Quando o lead entrar no Grupo'
+        : tType === 'group_leave'
+          ? '🚪 Quando o lead sair do Grupo'
+          : tType === 'checkout_pix'
+            ? '💸 Quando gerar PIX Pendente'
+            : tType === 'checkout_abandoned'
+              ? '🛒 Quando abandonar o Carrinho'
+              : tType === 'checkout_approved'
+                ? '✅ Quando a Compra for Aprovada'
+                : tType === 'manual'
+                  ? '🚀 Disparo Manual ou via API'
+                  : `🔑 Palavra-chave: "${tKey || 'qualquer mensagem'}"`;
+
     return (
       <div
-        className={`group relative w-[240px] rounded-xl border bg-[#18181b] text-zinc-100 transition-all ${
+        className={`group relative w-[264px] rounded-xl border bg-[#18181b] text-zinc-100 transition-all ${
           selected
             ? 'border-emerald-500 shadow-[0_0_0_1px_rgba(16,185,129,0.5),0_12px_30px_rgba(0,0,0,0.6)]'
             : 'border-emerald-500/30 shadow-[0_8px_24px_rgba(0,0,0,0.45)] hover:border-emerald-500/60'
         }`}
       >
-        <div className="flex items-center gap-2 rounded-t-xl border-b border-emerald-500/20 bg-emerald-500/10 px-3.5 py-2">
-          <Zap className="h-3.5 w-3.5 text-emerald-400" />
-          <span className="text-[10.5px] font-bold uppercase tracking-wider text-emerald-400">
-            Gatilho Inicial
+        <div className="flex items-center justify-between rounded-t-xl border-b border-emerald-500/20 bg-emerald-500/10 px-3.5 py-2">
+          <div className="flex items-center gap-2">
+            <Zap className="h-3.5 w-3.5 text-emerald-400" />
+            <span className="text-[10.5px] font-bold uppercase tracking-wider text-emerald-400">
+              Gatilho do Fluxo
+            </span>
+          </div>
+          <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-300">
+            INÍCIO
           </span>
         </div>
         <div className="px-3.5 py-2.5">
-          <p className="text-[13px] font-semibold text-zinc-100">
-            {nodeData.label || 'Início do Fluxo'}
+          <p className="text-[12.5px] font-semibold text-zinc-100">
+            {nodeData.label || 'Quando iniciar'}
           </p>
-          <p className="mt-0.5 text-[11px] text-zinc-500">
-            Arraste a bolinha verde para conectar →
+          <p className="mt-1 rounded-md border border-white/[0.06] bg-[#111113] px-2.5 py-1.5 text-[11px] text-zinc-300">
+            {triggerSummary}
           </p>
         </div>
         <Handle

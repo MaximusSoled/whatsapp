@@ -115,7 +115,14 @@ export default function FunnelEditorPage() {
         id: n.id,
         type: 'custom' as const,
         position: n.position?.x === 250 ? { x: 60 + idx * 340, y: 120 } : n.position,
-        data: { nodeType: n.type, label: n.label || n.type, ...n.data },
+        data: {
+          nodeType: n.type,
+          label: n.label || n.type,
+          ...n.data,
+          ...(n.type === 'start'
+            ? { triggerType: res.funnel.triggerType, triggerKey: res.funnel.triggerKey || '' }
+            : {}),
+        },
       }));
       setNodes(loadedNodes);
       setEdges(
@@ -457,14 +464,26 @@ export default function FunnelEditorPage() {
           />
           <select
             value={triggerType}
-            onChange={(e) => setTriggerType(e.target.value)}
+            onChange={(e) => {
+              const val = e.target.value;
+              setTriggerType(val);
+              setNodes((nds) =>
+                nds.map((n) =>
+                  n.data.nodeType === 'start'
+                    ? { ...n, data: { ...n.data, triggerType: val, triggerKey } }
+                    : n,
+                ),
+              );
+            }}
             className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-300 outline-none"
           >
-            <option value="keyword">⚡ Gatilho: Palavra-chave</option>
-            <option value="group_join">⚡ Gatilho: Entrou no Grupo</option>
-            <option value="checkout_pix">⚡ Gatilho: PIX Pendente</option>
-            <option value="checkout_abandoned">⚡ Gatilho: Carrinho Abandonado</option>
-            <option value="manual">⚡ Gatilho: Manual / Disparo</option>
+            <option value="keyword">🔑 Gatilho: Palavra-chave no PV</option>
+            <option value="group_join">👥 Gatilho: Entrou no Grupo</option>
+            <option value="group_leave">🚪 Gatilho: Saiu do Grupo</option>
+            <option value="checkout_pix">💸 Gatilho: PIX Pendente</option>
+            <option value="checkout_abandoned">🛒 Gatilho: Carrinho Abandonado</option>
+            <option value="checkout_approved">✅ Gatilho: Compra Aprovada</option>
+            <option value="manual">🚀 Gatilho: Manual / Disparo</option>
           </select>
         </div>
 
@@ -508,7 +527,7 @@ export default function FunnelEditorPage() {
         <aside className="w-[268px] shrink-0 overflow-y-auto border-r border-white/[0.08] bg-[#141417] p-3.5 space-y-5">
           <div>
             <p className="mb-2 px-1 text-[10.5px] font-semibold uppercase tracking-wider text-zinc-500">
-              Bolhas (Mensagens)
+              WhatsApp 1x1 (PV)
             </p>
             <div className="grid grid-cols-2 gap-1.5">
               {(
@@ -721,8 +740,20 @@ export default function FunnelEditorPage() {
             selectedNode ? (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-semibold uppercase text-zinc-500">
-                    {selectedNode.data.nodeType}
+                  <span className="text-[11px] font-semibold uppercase text-emerald-400">
+                    {selectedNode.data.nodeType === 'start'
+                      ? 'Gatilho do Fluxo'
+                      : selectedNode.data.nodeType === 'content' || selectedNode.data.nodeType === 'message'
+                        ? 'Mensagem WhatsApp'
+                        : selectedNode.data.nodeType === 'group_action'
+                          ? 'Ação em Grupos (Meteórico)'
+                          : selectedNode.data.nodeType === 'wait_reply'
+                            ? 'Aguardar Resposta'
+                            : selectedNode.data.nodeType === 'delay'
+                              ? 'Espera Inteligente'
+                              : selectedNode.data.nodeType === 'condition'
+                                ? 'Condição (Se / Senão)'
+                                : selectedNode.data.nodeType}
                   </span>
                   {selectedNode.data.nodeType !== 'start' && (
                     <button onClick={deleteSelectedNode} className="text-rose-400 hover:text-rose-300">
@@ -740,6 +771,58 @@ export default function FunnelEditorPage() {
                     className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500"
                   />
                 </div>
+
+                {selectedNode.data.nodeType === 'start' && (
+                  <div className="space-y-3 rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-3">
+                    <div>
+                      <label className="text-xs font-medium text-zinc-300">Quando este fluxo dispara?</label>
+                      <select
+                        value={triggerType}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setTriggerType(val);
+                          updateSelectedData('triggerType', val);
+                        }}
+                        className="mt-1.5 w-full rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500"
+                      >
+                        <option value="keyword">Palavra-chave no WhatsApp (PV)</option>
+                        <option value="group_join">Entrou no Grupo do WhatsApp</option>
+                        <option value="group_leave">Saiu do Grupo (Recuperação)</option>
+                        <option value="checkout_pix">PIX Pendente (Checkout)</option>
+                        <option value="checkout_abandoned">Carrinho Abandonado</option>
+                        <option value="checkout_approved">Compra Aprovada (Onboarding)</option>
+                        <option value="manual">Disparo Manual / Via API</option>
+                      </select>
+                    </div>
+
+                    {triggerType === 'keyword' && (
+                      <div>
+                        <label className="text-xs font-medium text-zinc-400">
+                          Palavra-chave que ativa o robô
+                        </label>
+                        <input
+                          type="text"
+                          value={triggerKey}
+                          onChange={(e) => {
+                            setTriggerKey(e.target.value);
+                            updateSelectedData('triggerKey', e.target.value);
+                          }}
+                          placeholder="ex: quero, aula, link (vazio = qualquer msg)"
+                          className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500"
+                        />
+                      </div>
+                    )}
+
+                    {triggerType.startsWith('checkout_') && (
+                      <div className="rounded-lg border border-zinc-800 bg-[#09090b] p-2.5 text-[11px] text-zinc-400">
+                        <p className="font-medium text-zinc-300">Webhook Hotmart / Kiwify / Eduzz:</p>
+                        <p className="mt-1 break-all font-mono text-emerald-400">
+                          https://api.fluxohub.tech/api/webhooks/checkout
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Multi-step Content Block Editor (BotConversa style with real file attachments) */}
                 {selectedNode.data.nodeType === 'content' && (
