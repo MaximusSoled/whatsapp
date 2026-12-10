@@ -402,11 +402,18 @@ export class EvolutionProvider implements WhatsAppProvider {
 
   async fetchContacts(
     instanceToken: string,
-  ): Promise<Array<{ phone: string; name?: string }>> {
-    const seen = new Map<string, string | undefined>();
+  ): Promise<Array<{ phone: string; name?: string; avatarUrl?: string }>> {
+    const seen = new Map<string, { name?: string; avatarUrl?: string }>();
 
     const contactsRes = await this.request<
-      Array<{ remoteJid?: string; id?: string; pushName?: string; name?: string }>
+      Array<{
+        remoteJid?: string;
+        id?: string;
+        pushName?: string;
+        name?: string;
+        profilePicUrl?: string;
+        profilePictureUrl?: string;
+      }>
     >(`/chat/findContacts/${encodeURIComponent(instanceToken)}`, {
       method: 'POST',
       body: { where: {} },
@@ -418,13 +425,24 @@ export class EvolutionProvider implements WhatsAppProvider {
         if (!jid.endsWith('@s.whatsapp.net')) continue;
         const phone = jid.replace(/@.*$/, '').replace(/\D/g, '');
         if (phone.length >= 10) {
-          seen.set(phone, c.pushName || c.name || seen.get(phone));
+          const prev = seen.get(phone);
+          seen.set(phone, {
+            name: c.pushName || c.name || prev?.name,
+            avatarUrl: c.profilePicUrl || c.profilePictureUrl || prev?.avatarUrl,
+          });
         }
       }
     }
 
     const chatsRes = await this.request<
-      Array<{ remoteJid?: string; id?: string; name?: string; pushName?: string }>
+      Array<{
+        remoteJid?: string;
+        id?: string;
+        name?: string;
+        pushName?: string;
+        profilePicUrl?: string;
+        profilePictureUrl?: string;
+      }>
     >(`/chat/findChats/${encodeURIComponent(instanceToken)}`, {
       method: 'POST',
       body: {},
@@ -435,12 +453,20 @@ export class EvolutionProvider implements WhatsAppProvider {
         const jid = c.remoteJid || c.id || '';
         if (!jid.endsWith('@s.whatsapp.net')) continue;
         const phone = jid.replace(/@.*$/, '').replace(/\D/g, '');
-        if (phone.length >= 10 && !seen.has(phone)) {
-          seen.set(phone, c.name || c.pushName);
+        if (phone.length >= 10) {
+          const prev = seen.get(phone);
+          seen.set(phone, {
+            name: prev?.name || c.name || c.pushName,
+            avatarUrl: prev?.avatarUrl || c.profilePicUrl || c.profilePictureUrl,
+          });
         }
       }
     }
 
-    return Array.from(seen.entries()).map(([phone, name]) => ({ phone, name }));
+    return Array.from(seen.entries()).map(([phone, info]) => ({
+      phone,
+      name: info.name,
+      avatarUrl: info.avatarUrl,
+    }));
   }
 }

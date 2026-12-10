@@ -34,6 +34,7 @@ interface Instance {
 interface ContactOption {
   phone: string;
   name?: string;
+  avatarUrl?: string;
   source?: string;
   tags?: string[];
 }
@@ -146,11 +147,16 @@ export default function BroadcastsPage() {
     setLoadingAudience(true);
     setError('');
     try {
-      const res = await apiFetch<{ contacts: Array<{ phone: string; name?: string }> }>(
+      const res = await apiFetch<{ contacts: Array<{ phone: string; name?: string; avatarUrl?: string }> }>(
         `/api/instances/${activeInstanceId}/contacts`,
       );
       setAvailableContacts(
-        res.contacts.map((c) => ({ phone: c.phone, name: c.name, source: 'WhatsApp' })),
+        res.contacts.map((c) => ({
+          phone: c.phone,
+          name: c.name,
+          avatarUrl: c.avatarUrl,
+          source: 'WhatsApp',
+        })),
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao buscar contatos do WhatsApp');
@@ -618,8 +624,19 @@ export default function BroadcastsPage() {
                             >
                               {isSelected && <Check className="h-3.5 w-3.5 stroke-[3]" />}
                             </div>
-                            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-zinc-800 text-[10px] font-semibold text-zinc-300">
-                              {initials}
+                            <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-zinc-800 text-[10px] font-semibold text-zinc-300">
+                              {c.avatarUrl ? (
+                                <img
+                                  src={c.avatarUrl}
+                                  alt={c.name || c.phone}
+                                  className="h-full w-full object-cover"
+                                  onError={(e) => {
+                                    (e.currentTarget as HTMLImageElement).style.display = 'none';
+                                  }}
+                                />
+                              ) : (
+                                initials
+                              )}
                             </div>
                             <div className="min-w-0">
                               <p className="truncate text-xs font-medium text-zinc-100">
