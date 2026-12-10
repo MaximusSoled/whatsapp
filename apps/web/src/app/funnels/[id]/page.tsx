@@ -510,6 +510,7 @@ export default function FunnelEditorPage() {
   }
 
   function startSimulator() {
+    setInspectorOpen(true);
     setRightTab('simulator');
     setSimMessages([]);
     const start = nodes.find((n) => n.data.nodeType === 'start') || nodes[0];
@@ -535,18 +536,63 @@ export default function FunnelEditorPage() {
           nextHistory.push({ from: 'bot', text: resolvePreviewSpintax(item.text || '') });
         } else if (item.kind === 'ptt') {
           nextHistory.push({ from: 'bot', text: '🎙️ [Áudio gravado na hora]' });
+        } else if (item.kind === 'image') {
+          nextHistory.push({ from: 'bot', text: `🖼️ [Imagem${item.text ? `: ${resolvePreviewSpintax(item.text)}` : ''}]` });
+        } else if (item.kind === 'video') {
+          nextHistory.push({ from: 'bot', text: '🎬 [Vídeo]' });
+        } else if (item.kind === 'file') {
+          nextHistory.push({ from: 'bot', text: `📎 [Arquivo: ${item.fileName || 'documento'}]` });
         } else if (item.kind === 'delay') {
           nextHistory.push({ from: 'bot', text: `✍️ [Digitando ${item.seconds || 3}s...]` });
         }
       }
+      const choices = Array.isArray(current.data.choices) ? current.data.choices.filter(Boolean) : [];
+      if (choices.length > 0) {
+        nextHistory.push({ from: 'bot', text: `📊 Opções: ${choices.join(' | ')}` });
+      }
+      if (current.data.waitForReply || choices.length > 0) {
+        setSimMessages(nextHistory);
+        setSimNodeId(current.id);
+        return;
+      }
     } else if (current.data.nodeType === 'message') {
       nextHistory.push({ from: 'bot', text: resolvePreviewSpintax(String(current.data.text || '')) });
+      if (current.data.waitForReply) {
+        setSimMessages(nextHistory);
+        setSimNodeId(current.id);
+        return;
+      }
     } else if (current.data.nodeType === 'audio') {
       nextHistory.push({ from: 'bot', text: '🎙️ [Áudio PTT gravado na hora]' });
     } else if (current.data.nodeType === 'delay') {
       nextHistory.push({ from: 'bot', text: `⏳ [Espera de ${current.data.seconds || 60}s]` });
+    } else if (current.data.nodeType === 'wait_reply') {
+      nextHistory.push({ from: 'bot', text: '⏳ [Aguardando resposta do lead...]' });
+      setSimMessages(nextHistory);
+      setSimNodeId(current.id);
+      return;
     } else if (current.data.nodeType === 'tag') {
-      nextHistory.push({ from: 'bot', text: `🏷️ [Tag aplicada: #${current.data.tag || 'lead'}]` });
+      const actions = Array.isArray(current.data.actions) ? current.data.actions : [];
+      nextHistory.push({
+        from: 'bot',
+        text:
+          actions.length > 0
+            ? `⚡ [${actions.length} ação(ões) silenciosa(s) executada(s)]`
+            : `🏷️ [Tag aplicada: #${current.data.tag || 'lead'}]`,
+      });
+    } else if (current.data.nodeType === 'group_action') {
+      const act = current.data.groupAction || 'send_message';
+      const label =
+        act === 'open_group'
+          ? 'Abrir todos os grupos'
+          : act === 'close_group'
+            ? 'Fechar todos os grupos'
+            : `Enviar nos grupos: "${resolvePreviewSpintax(String(current.data.text || ''))}"`;
+      nextHistory.push({ from: 'bot', text: `👥 [Ação de Grupo: ${label}]` });
+    } else if (current.data.nodeType === 'webhook') {
+      nextHistory.push({ from: 'bot', text: `🌐 [POST Webhook: ${current.data.webhookUrl || 'URL'}]` });
+    } else if (current.data.nodeType === 'subfunnel') {
+      nextHistory.push({ from: 'bot', text: '🔗 [Redirecionando para outro fluxo]' });
     } else if (current.data.nodeType === 'menu') {
       const choices = Array.isArray(current.data.choices) ? current.data.choices.join(' / ') : '';
       nextHistory.push({
@@ -572,7 +618,7 @@ export default function FunnelEditorPage() {
       nextEdge = outgoing.find((e) => e.sourceHandle === (matched ? 'true' : 'false')) || outgoing[0];
     }
 
-    advanceSimulator(nextEdge.target, nextHistory);
+    advanceSimulator(nextEdge.target, nextHistory, reply);
   }
 
   function sendSimReply(e: React.FormEvent) {
@@ -581,8 +627,25 @@ export default function FunnelEditorPage() {
     const reply = simInput.trim();
     const updatedHistory = [...simMessages, { from: 'user' as const, text: reply }];
     setSimInput('');
+    const current = nodes.find((n) => n.id === simNodeId);
     const outgoing = edges.filter((ed) => ed.source === simNodeId);
-    if (outgoing[0]) advanceSimulator(outgoing[0].target, updatedHistory, reply);
+    if (outgoing.length === 0) {
+      setSimMessages([...updatedHistory, { from: 'bot', text: '✅ Fim do fluxo.' }]);
+      setSimNodeId(null);
+      return;
+    }
+    let nextEdge = outgoing[0];
+    if (current && Array.isArray(current.data.choices) && current.data.choices.length > 0) {
+      const idx = current.data.choices.findIndex(
+        (c) => String(c).trim().toLowerCase() === reply.toLowerCase(),
+      );
+      if (idx >= 0) {
+        nextEdge = outgoing.find((ed) => ed.sourceHandle === `choice_${idx}`) || outgoing[0];
+      }
+    } else {
+      nextEdge = outgoing.find((ed) => ed.sourceHandle === 'replied') || outgoing[0];
+    }
+    advanceSimulator(nextEdge.target, updatedHistory, reply);
   }
 
   return (
