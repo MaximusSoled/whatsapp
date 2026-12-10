@@ -34,7 +34,27 @@ export async function broadcastsRoutes(app: FastifyInstance) {
         _count: { select: { items: true } },
       },
     });
-    return { broadcasts };
+
+    const stats = await prisma.broadcastItem.groupBy({
+      by: ['broadcastId', 'status'],
+      _count: { _all: true },
+    });
+
+    const statsMap = new Map<string, { sent: number; failed: number; queued: number }>();
+    for (const s of stats) {
+      const entry = statsMap.get(s.broadcastId) || { sent: 0, failed: 0, queued: 0 };
+      if (s.status === 'sent') entry.sent += s._count._all;
+      else if (s.status === 'failed') entry.failed += s._count._all;
+      else entry.queued += s._count._all;
+      statsMap.set(s.broadcastId, entry);
+    }
+
+    return {
+      broadcasts: broadcasts.map((b) => ({
+        ...b,
+        stats: statsMap.get(b.id) || { sent: 0, failed: 0, queued: 0 },
+      })),
+    };
   });
 
   app.get('/api/broadcasts/:id', async (request, reply) => {
@@ -111,5 +131,13 @@ export async function broadcastsRoutes(app: FastifyInstance) {
 
     await prisma.broadcast.update({ where: { id }, data: { status: 'paused' } });
     return { status: 'paused' };
+  });
+
+  app.delete('/api/broadcasts/:id', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const existing = await prisma.broadcast.findUnique({ where: { id } });
+    if (!existing) return reply.code(404).send({ error: 'Disparo não encontrado' });
+    await prisma.broadcast.delete({ where: { id } });
+    return { ok: true };
   });
 }

@@ -1,13 +1,41 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { Play, Pause, Send, Users, Smartphone, Database, Upload } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Play,
+  Pause,
+  Send,
+  Users,
+  Smartphone,
+  Database,
+  Upload,
+  Search,
+  Check,
+  Trash2,
+  MessageSquare,
+  Image as ImageIcon,
+  Video,
+  Mic,
+  FileText,
+  BarChart2,
+  ListChecks,
+  ShieldCheck,
+  Sparkles,
+  FileSpreadsheet,
+} from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 
 interface Instance {
   id: string;
   name: string;
   status: string;
+}
+
+interface ContactOption {
+  phone: string;
+  name?: string;
+  source?: string;
+  tags?: string[];
 }
 
 interface Broadcast {
@@ -17,27 +45,52 @@ interface Broadcast {
   minDelaySec: number;
   maxDelaySec: number;
   _count: { items: number };
+  stats?: { sent: number; failed: number; queued: number };
 }
+
+type AudienceTab = 'whatsapp' | 'group' | 'crm' | 'manual';
+type MsgType = 'text' | 'image' | 'video' | 'ptt' | 'audio' | 'document' | 'poll' | 'menu';
+
+const MSG_TYPES: Array<{ id: MsgType; label: string; Icon: typeof MessageSquare }> = [
+  { id: 'text', label: 'Texto', Icon: MessageSquare },
+  { id: 'image', label: 'Imagem', Icon: ImageIcon },
+  { id: 'video', label: 'Vídeo', Icon: Video },
+  { id: 'ptt', label: 'Áudio PTT', Icon: Mic },
+  { id: 'document', label: 'PDF / Doc', Icon: FileText },
+  { id: 'poll', label: 'Enquete', Icon: BarChart2 },
+  { id: 'menu', label: 'Menu', Icon: ListChecks },
+];
 
 export default function BroadcastsPage() {
   const [broadcasts, setBroadcasts] = useState<Broadcast[]>([]);
   const [instances, setInstances] = useState<Instance[]>([]);
   const [selectedInstances, setSelectedInstances] = useState<string[]>([]);
+
+  // Audience state
+  const [audienceTab, setAudienceTab] = useState<AudienceTab>('whatsapp');
+  const [availableContacts, setAvailableContacts] = useState<ContactOption[]>([]);
+  const [selectedPhones, setSelectedPhones] = useState<Record<string, ContactOption>>({});
+  const [searchQuery, setSearchQuery] = useState('');
+  const [loadingAudience, setLoadingAudience] = useState(false);
+  const [manualText, setManualText] = useState('');
+  const [groups, setGroups] = useState<Array<{ groupJid: string; name: string; memberCount: number }>>([]);
+  const [selectedGroupJid, setSelectedGroupJid] = useState('');
+
+  // Message & Cadence state
   const [name, setName] = useState('');
-  const [rawContacts, setRawContacts] = useState('');
-  const [msgType, setMsgType] = useState<'text' | 'image' | 'video' | 'audio' | 'ptt' | 'document' | 'poll' | 'menu'>('text');
+  const [msgType, setMsgType] = useState<MsgType>('text');
   const [buttonMode, setButtonMode] = useState<'poll' | 'text_menu' | 'native_buttons'>('poll');
-  const [text, setText] = useState('');
+  const [text, setText] = useState('{Oi|Olá} {{nome}}, tudo bem? Passando para te avisar que...');
   const [fileUrl, setFileUrl] = useState('');
-  const [choices, setChoices] = useState('');
-  const [minDelay, setMinDelay] = useState(15);
-  const [maxDelay, setMaxDelay] = useState(45);
+  const [fileName, setFileName] = useState('');
+  const [choices, setChoices] = useState('Quero saber mais\nAgora não');
+  const [minDelay, setMinDelay] = useState(20);
+  const [maxDelay, setMaxDelay] = useState(50);
+  const [speedPreset, setSpeedPreset] = useState<'safe' | 'balanced' | 'fast'>('safe');
+  const [uploading, setUploading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [infoMsg, setInfoMsg] = useState('');
-  const [importingAudience, setImportingAudience] = useState(false);
-  const [uploading, setUploading] = useState(false);
-  const [groupList, setGroupList] = useState<Array<{ groupJid: string; name: string; memberCount: number }>>([]);
-  const [showGroupPicker, setShowGroupPicker] = useState(false);
 
   async function loadData() {
     const [bRes, iRes] = await Promise.all([
@@ -61,123 +114,162 @@ export default function BroadcastsPage() {
         const parsed = JSON.parse(raw) as { name?: string; phones?: string[] };
         if (parsed.name) setName(parsed.name);
         if (Array.isArray(parsed.phones) && parsed.phones.length > 0) {
-          setRawContacts(parsed.phones.join('\n'));
+          const preMap: Record<string, ContactOption> = {};
+          for (const p of parsed.phones) {
+            const clean = p.replace(/\D/g, '');
+            if (clean) preMap[clean] = { phone: clean, source: 'Campanha' };
+          }
+          setSelectedPhones(preMap);
+          setAvailableContacts(Object.values(preMap));
           setInfoMsg(`${parsed.phones.length} contato(s) carregado(s) da campanha!`);
         }
       }
     } catch {
-      // ignore invalid prefill
+      // ignore
     }
   }, []);
 
-  function toggleInstance(id: string) {
-    setSelectedInstances((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
-    );
+  // Poll running broadcasts every 6s
+  useEffect(() => {
+    const hasRunning = broadcasts.some((b) => b.status === 'running');
+    if (!hasRunning) return;
+    const t = setInterval(() => {
+      loadData().catch(() => {});
+    }, 6000);
+    return () => clearInterval(t);
+  }, [broadcasts]);
+
+  const activeInstanceId = selectedInstances[0] || instances[0]?.id;
+
+  async function loadWhatsappContacts() {
+    if (!activeInstanceId) return;
+    setLoadingAudience(true);
+    setError('');
+    try {
+      const res = await apiFetch<{ contacts: Array<{ phone: string; name?: string }> }>(
+        `/api/instances/${activeInstanceId}/contacts`,
+      );
+      setAvailableContacts(
+        res.contacts.map((c) => ({ phone: c.phone, name: c.name, source: 'WhatsApp' })),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao buscar contatos do WhatsApp');
+    } finally {
+      setLoadingAudience(false);
+    }
   }
 
-  function mergeContacts(incoming: Array<{ phone: string; name?: string }>) {
-    const existingLines = rawContacts
+  async function loadCrmLeads() {
+    setLoadingAudience(true);
+    setError('');
+    try {
+      const res = await apiFetch<{ leads: Array<{ phone: string; name?: string | null; tags?: string[] }> }>(
+        '/api/leads?limit=500',
+      );
+      setAvailableContacts(
+        res.leads.map((l) => ({
+          phone: l.phone,
+          name: l.name || undefined,
+          tags: l.tags || [],
+          source: 'CRM',
+        })),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao buscar leads do CRM');
+    } finally {
+      setLoadingAudience(false);
+    }
+  }
+
+  async function loadGroupsList() {
+    if (!activeInstanceId) return;
+    setLoadingAudience(true);
+    setError('');
+    try {
+      const res = await apiFetch<{ groups: Array<{ groupJid: string; name: string; memberCount: number }> }>(
+        `/api/instances/${activeInstanceId}/groups`,
+      );
+      setGroups(res.groups);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao buscar grupos');
+    } finally {
+      setLoadingAudience(false);
+    }
+  }
+
+  async function loadGroupParticipants(groupJid: string) {
+    if (!activeInstanceId || !groupJid) return;
+    setSelectedGroupJid(groupJid);
+    setLoadingAudience(true);
+    setError('');
+    try {
+      const res = await apiFetch<{ phones: string[] }>(
+        `/api/instances/${activeInstanceId}/groups/${encodeURIComponent(groupJid)}/participants`,
+      );
+      setAvailableContacts(res.phones.map((p) => ({ phone: p, source: 'Grupo' })));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao carregar membros do grupo');
+    } finally {
+      setLoadingAudience(false);
+    }
+  }
+
+  function handleTabChange(tab: AudienceTab) {
+    setAudienceTab(tab);
+    if (tab === 'whatsapp') loadWhatsappContacts();
+    if (tab === 'crm') loadCrmLeads();
+    if (tab === 'group') loadGroupsList();
+  }
+
+  const filteredContacts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return availableContacts;
+    return availableContacts.filter(
+      (c) =>
+        c.phone.includes(q) ||
+        (c.name || '').toLowerCase().includes(q) ||
+        (c.tags || []).some((t) => t.toLowerCase().includes(q)),
+    );
+  }, [availableContacts, searchQuery]);
+
+  function toggleContact(c: ContactOption) {
+    setSelectedPhones((prev) => {
+      const next = { ...prev };
+      if (next[c.phone]) delete next[c.phone];
+      else next[c.phone] = c;
+      return next;
+    });
+  }
+
+  function selectAllFiltered() {
+    setSelectedPhones((prev) => {
+      const next = { ...prev };
+      for (const c of filteredContacts) next[c.phone] = c;
+      return next;
+    });
+  }
+
+  function clearSelection() {
+    setSelectedPhones({});
+  }
+
+  function handleImportManual() {
+    const lines = manualText
       .split('\n')
       .map((l) => l.trim())
       .filter(Boolean);
-    const map = new Map<string, string>();
-    for (const line of existingLines) {
-      const [p, n] = line.split(/[,;]/).map((s) => s.trim());
-      const clean = (p || '').replace(/\D/g, '');
-      if (clean) map.set(clean, n || '');
-    }
-    let added = 0;
-    for (const c of incoming) {
-      const clean = c.phone.replace(/\D/g, '');
-      if (clean.length >= 10 && !map.has(clean)) {
-        map.set(clean, (c.name || '').replace(/[,;]/g, ' ').trim());
-        added++;
+    const next = { ...selectedPhones };
+    let count = 0;
+    for (const line of lines) {
+      const [rawP, rawN] = line.split(/[,;\t]/).map((s) => s.trim());
+      const clean = (rawP || '').replace(/\D/g, '');
+      if (clean.length >= 10) {
+        next[clean] = { phone: clean, name: rawN || undefined, source: 'Manual' };
+        count++;
       }
     }
-    const nextLines = Array.from(map.entries()).map(([p, n]) => (n ? `${p},${n}` : p));
-    setRawContacts(nextLines.join('\n'));
-    return added;
-  }
-
-  async function handleImportWhatsappContacts() {
-    const instId = selectedInstances[0] || instances[0]?.id;
-    if (!instId) {
-      setError('Selecione ou conecte um chip primeiro.');
-      return;
-    }
-    setError('');
-    setInfoMsg('');
-    setImportingAudience(true);
-    try {
-      const res = await apiFetch<{ contacts: Array<{ phone: string; name?: string }> }>(
-        `/api/instances/${instId}/contacts`,
-      );
-      const added = mergeContacts(res.contacts);
-      setInfoMsg(`${added} contato(s) importado(s) do seu WhatsApp.`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao puxar contatos do WhatsApp');
-    } finally {
-      setImportingAudience(false);
-    }
-  }
-
-  async function handleImportCrmLeads() {
-    setError('');
-    setInfoMsg('');
-    setImportingAudience(true);
-    try {
-      const res = await apiFetch<{ leads: Array<{ phone: string; name?: string | null }> }>(
-        '/api/leads?limit=500',
-      );
-      const added = mergeContacts(
-        res.leads.map((l) => ({ phone: l.phone, name: l.name || undefined })),
-      );
-      setInfoMsg(`${added} lead(s) importado(s) do CRM.`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao puxar leads do CRM');
-    } finally {
-      setImportingAudience(false);
-    }
-  }
-
-  async function handleOpenGroupPicker() {
-    const instId = selectedInstances[0] || instances[0]?.id;
-    if (!instId) {
-      setError('Selecione ou conecte um chip primeiro.');
-      return;
-    }
-    setError('');
-    setImportingAudience(true);
-    try {
-      const res = await apiFetch<{ groups: Array<{ groupJid: string; name: string; memberCount: number }> }>(
-        `/api/instances/${instId}/groups`,
-      );
-      setGroupList(res.groups);
-      setShowGroupPicker(true);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao listar grupos do WhatsApp');
-    } finally {
-      setImportingAudience(false);
-    }
-  }
-
-  async function handleImportGroupParticipants(groupJid: string, groupName: string) {
-    const instId = selectedInstances[0] || instances[0]?.id;
-    if (!instId) return;
-    setImportingAudience(true);
-    try {
-      const res = await apiFetch<{ phones: string[] }>(
-        `/api/instances/${instId}/groups/${encodeURIComponent(groupJid)}/participants`,
-      );
-      const added = mergeContacts(res.phones.map((phone) => ({ phone })));
-      setShowGroupPicker(false);
-      setInfoMsg(`${added} participante(s) puxado(s) do grupo "${groupName}".`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao puxar participantes do grupo');
-    } finally {
-      setImportingAudience(false);
-    }
+    setSelectedPhones(next);
+    setInfoMsg(`${count} contato(s) adicionado(s) à seleção.`);
   }
 
   async function handleFileUpload(file: File) {
@@ -198,10 +290,8 @@ export default function BroadcastsPage() {
           base64,
         }),
       });
-      const fullUrl = res.url.startsWith('http')
-        ? res.url
-        : `${window.location.origin}${res.url}`;
-      setFileUrl(fullUrl);
+      setFileUrl(res.url.startsWith('http') ? res.url : `${window.location.origin}${res.url}`);
+      setFileName(file.name);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao subir arquivo');
     } finally {
@@ -209,34 +299,45 @@ export default function BroadcastsPage() {
     }
   }
 
-  async function handleCreate(e: React.FormEvent) {
+  function applySpeedPreset(preset: 'safe' | 'balanced' | 'fast') {
+    setSpeedPreset(preset);
+    if (preset === 'safe') {
+      setMinDelay(25);
+      setMaxDelay(60);
+    } else if (preset === 'balanced') {
+      setMinDelay(15);
+      setMaxDelay(35);
+    } else {
+      setMinDelay(6);
+      setMaxDelay(15);
+    }
+  }
+
+  async function handleCreate(e: React.FormEvent, autoStart = false) {
     e.preventDefault();
     setError('');
     setInfoMsg('');
 
-    const contacts = rawContacts
-      .split('\n')
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .map((line) => {
-        const [phone, contactName] = line.split(/[,;]/).map((s) => s.trim());
-        return { phone, name: contactName };
-      });
-
+    const contacts = Object.values(selectedPhones);
+    if (contacts.length === 0) {
+      setError('Selecione pelo menos 1 contato na lista acima antes de disparar.');
+      return;
+    }
     if (selectedInstances.length === 0) {
-      setError('Selecione pelo menos 1 chip para o disparo.');
+      setError('Selecione pelo menos 1 chip conectado.');
       return;
     }
 
+    setSubmitting(true);
     try {
-      await apiFetch('/api/broadcasts', {
+      const res = await apiFetch<{ broadcast: Broadcast }>('/api/broadcasts', {
         method: 'POST',
         body: JSON.stringify({
-          name,
+          name: name.trim() || `Disparo 1x1 (${new Date().toLocaleDateString('pt-BR')})`,
           minDelaySec: Number(minDelay),
           maxDelaySec: Number(maxDelay),
           instanceIds: selectedInstances,
-          contacts,
+          contacts: contacts.map((c) => ({ phone: c.phone, name: c.name })),
           messagePayload: {
             type: msgType,
             text,
@@ -246,14 +347,23 @@ export default function BroadcastsPage() {
           },
         }),
       });
+
+      if (autoStart) {
+        await apiFetch(`/api/broadcasts/${res.broadcast.id}/start`, {
+          method: 'POST',
+          body: JSON.stringify({}),
+        });
+        setInfoMsg(`Disparo "${res.broadcast.name}" iniciado para ${contacts.length} contatos!`);
+      } else {
+        setInfoMsg(`Disparo salvo na fila com ${contacts.length} contatos.`);
+      }
+
       setName('');
-      setRawContacts('');
-      setText('');
-      setFileUrl('');
-      setInfoMsg('Fila de disparo criada! Clique no botão ▶ abaixo para iniciar.');
       await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao criar disparo');
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -262,179 +372,313 @@ export default function BroadcastsPage() {
     await loadData();
   }
 
-  const contactCount = rawContacts
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean).length;
+  async function handleDeleteBroadcast(id: string) {
+    await apiFetch(`/api/broadcasts/${id}`, { method: 'DELETE' });
+    await loadData();
+  }
+
+  const selectedList = Object.values(selectedPhones);
+  const previewText = text
+    .replace(/\{([^|}]+)\|[^}]+\}/g, '$1')
+    .replace(/\{\{nome\}\}/gi, 'Maria Silva')
+    .replace(/\{\{primeiro_nome\}\}/gi, 'Maria');
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-lg font-semibold tracking-tight text-zinc-100">Disparador 1x1 Anti-Ban</h1>
-        <p className="text-xs text-zinc-500">
-          Puxe contatos direto do seu WhatsApp, grupos ou CRM, com Spintax (&#123;Oi|Olá&#125;), variável &#123;&#123;nome&#125;&#125; e delay aleatório.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
+            Disparador 1x1 Profissional
+          </h1>
+          <p className="text-xs text-zinc-500">
+            Selecione contatos do seu WhatsApp, grupos ou CRM, personalize com variáveis e visualize no celular antes de disparar.
+          </p>
+        </div>
+        <div className="flex items-center gap-2 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-400">
+          <ShieldCheck className="h-3.5 w-3.5" />
+          Modo Anti-Ban Ativo ({minDelay}–{maxDelay}s)
+        </div>
       </div>
 
-      <form onSubmit={handleCreate} className="space-y-4 rounded-xl border border-zinc-800/80 bg-[#111113] p-5">
-        <div className="grid gap-3 md:grid-cols-3">
-          <input
-            type="text"
-            required
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Nome da campanha 1x1"
-            className="rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500"
-          />
-          <input
-            type="number"
-            min={3}
-            value={minDelay}
-            onChange={(e) => setMinDelay(Number(e.target.value))}
-            placeholder="Delay mín (seg)"
-            className="rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500"
-          />
-          <input
-            type="number"
-            min={5}
-            value={maxDelay}
-            onChange={(e) => setMaxDelay(Number(e.target.value))}
-            placeholder="Delay máx (seg)"
-            className="rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500"
-          />
-        </div>
-
-        <div>
-          <p className="mb-2 text-xs font-medium text-zinc-400">Chips para rotação:</p>
-          <div className="flex flex-wrap gap-2">
-            {instances.map((i) => (
-              <button
-                type="button"
-                key={i.id}
-                onClick={() => toggleInstance(i.id)}
-                className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
-                  selectedInstances.includes(i.id)
-                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
-                    : 'border-zinc-800 bg-[#09090b] text-zinc-400'
-                }`}
-              >
-                {i.name} ({i.status})
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="grid gap-4 md:grid-cols-2">
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-medium text-zinc-300">
-                Destinatários ({contactCount})
+      {/* Main 2-Column SaaS Workspace */}
+      <div className="grid gap-6 xl:grid-cols-12">
+        {/* Left Builder (8 cols) */}
+        <form
+          onSubmit={(e) => handleCreate(e, true)}
+          className="space-y-5 xl:col-span-8"
+        >
+          {/* Card 1: Campanha & Chips */}
+          <div className="rounded-2xl border border-zinc-800/80 bg-[#111113] p-5 shadow-sm">
+            <div className="mb-4 flex items-center justify-between">
+              <span className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                1. Configuração &amp; Chips de Envio
               </span>
-              <div className="flex flex-wrap gap-1.5">
-                <button
-                  type="button"
-                  disabled={importingAudience}
-                  onClick={handleImportWhatsappContacts}
-                  className="flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-400 hover:bg-emerald-500/20 disabled:opacity-50"
-                >
-                  <Smartphone className="h-3 w-3" /> Puxar do WhatsApp
-                </button>
-                <button
-                  type="button"
-                  disabled={importingAudience}
-                  onClick={handleOpenGroupPicker}
-                  className="flex items-center gap-1 rounded-md border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 text-[11px] font-medium text-sky-400 hover:bg-sky-500/20 disabled:opacity-50"
-                >
-                  <Users className="h-3 w-3" /> Puxar de Grupo
-                </button>
-                <button
-                  type="button"
-                  disabled={importingAudience}
-                  onClick={handleImportCrmLeads}
-                  className="flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
-                >
-                  <Database className="h-3 w-3" /> Puxar do CRM
-                </button>
-              </div>
+              <span className="text-[11px] text-zinc-500">
+                {selectedInstances.length} chip(s) selecionado(s)
+              </span>
             </div>
 
-            {showGroupPicker && (
-              <div className="max-h-40 space-y-1 overflow-y-auto rounded-lg border border-zinc-800 bg-[#09090b] p-2">
-                <div className="mb-1 flex items-center justify-between text-[11px] text-zinc-400">
-                  <span>Escolha um grupo para extrair os números:</span>
-                  <button
-                    type="button"
-                    onClick={() => setShowGroupPicker(false)}
-                    className="text-zinc-500 hover:text-zinc-300"
-                  >
-                    Fechar
-                  </button>
-                </div>
-                {groupList.map((g) => (
-                  <button
-                    key={g.groupJid}
-                    type="button"
-                    onClick={() => handleImportGroupParticipants(g.groupJid, g.name)}
-                    className="flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-xs text-zinc-200 hover:bg-zinc-800"
-                  >
-                    <span className="truncate">{g.name}</span>
-                    <span className="text-[11px] text-zinc-500">{g.memberCount}</span>
-                  </button>
-                ))}
+            <div className="grid gap-4 md:grid-cols-2">
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-zinc-400">
+                  Nome da Campanha 1x1
+                </label>
+                <input
+                  type="text"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Ex: Recuperação Lançamento — Dia D"
+                  className="w-full rounded-xl border border-zinc-800 bg-[#09090b] px-3.5 py-2.5 text-xs text-zinc-100 outline-none transition focus:border-emerald-500"
+                />
               </div>
-            )}
 
-            <textarea
-              rows={6}
-              required
-              value={rawContacts}
-              onChange={(e) => setRawContacts(e.target.value)}
-              placeholder={'Contatos (um por linha: numero,nome)\n5511999999999,Maria\n5521988888888,João'}
-              className="w-full rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 font-mono text-xs text-zinc-100 outline-none focus:border-emerald-500"
-            />
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-zinc-400">
+                  Chips para Rotação (Anti-Ban)
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {instances.map((i) => {
+                    const active = selectedInstances.includes(i.id);
+                    return (
+                      <button
+                        type="button"
+                        key={i.id}
+                        onClick={() =>
+                          setSelectedInstances((prev) =>
+                            active ? prev.filter((x) => x !== i.id) : [...prev, i.id],
+                          )
+                        }
+                        className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition ${
+                          active
+                            ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                            : 'border-zinc-800 bg-[#09090b] text-zinc-400 hover:border-zinc-700'
+                        }`}
+                      >
+                        <span
+                          className={`h-2 w-2 rounded-full ${
+                            i.status === 'connected' ? 'bg-emerald-400' : 'bg-zinc-600'
+                          }`}
+                        />
+                        {i.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
           </div>
 
-          <div className="space-y-3">
-            <div className="grid grid-cols-2 gap-2">
-              <select
-                value={msgType}
-                onChange={(e) => setMsgType(e.target.value as typeof msgType)}
-                className="rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100"
-              >
-                <option value="text">Texto (Spintax + &#123;&#123;nome&#125;&#125;)</option>
-                <option value="image">Imagem</option>
-                <option value="video">Vídeo</option>
-                <option value="ptt">Áudio PTT (Gravado)</option>
-                <option value="audio">Áudio MP3</option>
-                <option value="document">Documento / PDF</option>
-                <option value="poll">Enquete Mobile</option>
-                <option value="menu">Botões / Menu</option>
-              </select>
-              {(msgType === 'menu' || msgType === 'poll') && (
-                <select
-                  value={buttonMode}
-                  onChange={(e) => setButtonMode(e.target.value as typeof buttonMode)}
-                  className="rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100"
+          {/* Card 2: Seletor de Audiência (Tabela Interativa) */}
+          <div className="rounded-2xl border border-zinc-800/80 bg-[#111113] p-5 shadow-sm">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                  2. Selecionar Destinatários
+                </span>
+                <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-400">
+                  {selectedList.length} selecionado(s)
+                </span>
+              </div>
+
+              {selectedList.length > 0 && (
+                <button
+                  type="button"
+                  onClick={clearSelection}
+                  className="text-[11px] text-zinc-500 hover:text-rose-400"
                 >
-                  <option value="poll">Enquete (100% iOS/Android)</option>
-                  <option value="text_menu">Menu Numerado 1/2/3 (Seguro)</option>
-                  <option value="native_buttons">Botões Nativos</option>
-                </select>
+                  Limpar seleção
+                </button>
               )}
             </div>
 
+            {/* Source Tabs */}
+            <div className="mb-4 flex flex-wrap gap-1.5 rounded-xl border border-zinc-800 bg-[#09090b] p-1">
+              {(
+                [
+                  { id: 'whatsapp', label: 'Contatos do WhatsApp', Icon: Smartphone },
+                  { id: 'group', label: 'Membros de Grupo', Icon: Users },
+                  { id: 'crm', label: 'Leads do CRM', Icon: Database },
+                  { id: 'manual', label: 'Colar / CSV', Icon: FileSpreadsheet },
+                ] as const
+              ).map(({ id, label, Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => handleTabChange(id)}
+                  className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition ${
+                    audienceTab === id
+                      ? 'bg-zinc-800 text-zinc-100 shadow-sm'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {audienceTab === 'group' && (
+              <div className="mb-3">
+                <select
+                  value={selectedGroupJid}
+                  onChange={(e) => loadGroupParticipants(e.target.value)}
+                  className="w-full rounded-xl border border-zinc-800 bg-[#09090b] px-3.5 py-2.5 text-xs text-zinc-100 outline-none focus:border-emerald-500"
+                >
+                  <option value="">Escolha um grupo do seu WhatsApp para listar os membros...</option>
+                  {groups.map((g) => (
+                    <option key={g.groupJid} value={g.groupJid}>
+                      {g.name} ({g.memberCount} membros)
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {audienceTab === 'manual' ? (
+              <div className="space-y-2">
+                <textarea
+                  rows={4}
+                  value={manualText}
+                  onChange={(e) => setManualText(e.target.value)}
+                  placeholder={'Cole uma lista (numero,nome):\n5511999999999,Maria\n5521988888888,João'}
+                  className="w-full rounded-xl border border-zinc-800 bg-[#09090b] px-3.5 py-2.5 font-mono text-xs text-zinc-100 outline-none focus:border-emerald-500"
+                />
+                <button
+                  type="button"
+                  onClick={handleImportManual}
+                  className="rounded-lg border border-emerald-500/30 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/25"
+                >
+                  Adicionar à Seleção
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative flex-1">
+                    <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-zinc-500" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Buscar por nome, telefone ou tag..."
+                      className="w-full rounded-xl border border-zinc-800 bg-[#09090b] py-2 pl-9 pr-3 text-xs text-zinc-100 outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleTabChange(audienceTab)}
+                    disabled={loadingAudience}
+                    className="rounded-xl border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-300 hover:bg-zinc-800"
+                  >
+                    {loadingAudience ? 'Buscando...' : 'Atualizar Lista'}
+                  </button>
+                  {filteredContacts.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={selectAllFiltered}
+                      className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-400 hover:bg-emerald-500/20"
+                    >
+                      Selecionar Todos ({filteredContacts.length})
+                    </button>
+                  )}
+                </div>
+
+                {/* Interactive Contacts List */}
+                <div className="max-h-56 divide-y divide-zinc-800/60 overflow-y-auto rounded-xl border border-zinc-800 bg-[#09090b]">
+                  {loadingAudience ? (
+                    <p className="py-8 text-center text-xs text-zinc-500">
+                      Carregando contatos do WhatsApp...
+                    </p>
+                  ) : filteredContacts.length === 0 ? (
+                    <div className="py-8 text-center">
+                      <p className="text-xs text-zinc-500">
+                        Clique em &quot;Atualizar Lista&quot; para puxar os contatos.
+                      </p>
+                    </div>
+                  ) : (
+                    filteredContacts.slice(0, 200).map((c) => {
+                      const isSelected = Boolean(selectedPhones[c.phone]);
+                      const initials = (c.name || c.phone).slice(0, 2).toUpperCase();
+                      return (
+                        <button
+                          key={c.phone}
+                          type="button"
+                          onClick={() => toggleContact(c)}
+                          className={`flex w-full items-center justify-between px-3.5 py-2.5 text-left transition ${
+                            isSelected ? 'bg-emerald-500/10' : 'hover:bg-zinc-900/80'
+                          }`}
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div
+                              className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition ${
+                                isSelected
+                                  ? 'border-emerald-500 bg-emerald-500 text-zinc-950'
+                                  : 'border-zinc-700 bg-zinc-900'
+                              }`}
+                            >
+                              {isSelected && <Check className="h-3.5 w-3.5 stroke-[3]" />}
+                            </div>
+                            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-zinc-800 text-[10px] font-semibold text-zinc-300">
+                              {initials}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="truncate text-xs font-medium text-zinc-100">
+                                {c.name || c.phone}
+                              </p>
+                              <p className="font-mono text-[11px] text-zinc-500">{c.phone}</p>
+                            </div>
+                          </div>
+                          {c.source && (
+                            <span className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[10px] text-zinc-400">
+                              {c.source}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Card 3: Mensagem & Cadência Anti-Ban */}
+          <div className="rounded-2xl border border-zinc-800/80 bg-[#111113] p-5 shadow-sm">
+            <span className="mb-3 block text-xs font-semibold uppercase tracking-wider text-zinc-400">
+              3. Mensagem &amp; Velocidade de Envio
+            </span>
+
+            {/* Visual Message Type Pills */}
+            <div className="mb-4 flex flex-wrap gap-1.5">
+              {MSG_TYPES.map(({ id, label, Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setMsgType(id)}
+                  className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition ${
+                    msgType === id
+                      ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                      : 'border-zinc-800 bg-[#09090b] text-zinc-400 hover:border-zinc-700'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  {label}
+                </button>
+              ))}
+            </div>
+
             {['image', 'video', 'audio', 'ptt', 'document'].includes(msgType) && (
-              <div className="flex gap-2">
+              <div className="mb-3 flex items-center gap-2 rounded-xl border border-dashed border-zinc-700 bg-[#09090b] p-3">
                 <input
                   type="url"
                   value={fileUrl}
                   onChange={(e) => setFileUrl(e.target.value)}
-                  placeholder="URL do arquivo ou clique em Enviar"
-                  className="flex-1 rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100"
+                  placeholder="Cole uma URL ou clique em Anexar arquivo..."
+                  className="flex-1 bg-transparent text-xs text-zinc-100 outline-none"
                 />
-                <label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800">
+                <label className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700">
                   <Upload className="h-3.5 w-3.5" />
-                  {uploading ? 'Subindo...' : 'Anexar'}
+                  {uploading ? 'Enviando...' : fileName ? 'Trocar' : 'Anexar'}
                   <input
                     type="file"
                     className="hidden"
@@ -447,66 +691,272 @@ export default function BroadcastsPage() {
               </div>
             )}
 
+            {/* Variable Quick Pills */}
+            <div className="mb-2 flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] text-zinc-500">Inserir:</span>
+              <button
+                type="button"
+                onClick={() => setText((t) => `${t} {{nome}}`)}
+                className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-300 hover:border-emerald-500/40"
+              >
+                + &#123;&#123;nome&#125;&#125;
+              </button>
+              <button
+                type="button"
+                onClick={() => setText((t) => `${t} {Oi|Olá|Tudo bem?}`)}
+                className="flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-300 hover:border-emerald-500/40"
+              >
+                <Sparkles className="h-3 w-3 text-amber-400" /> + Spintax
+              </button>
+            </div>
+
             <textarea
               rows={4}
               value={text}
               onChange={(e) => setText(e.target.value)}
-              placeholder="{Oi|Olá} {{nome}}, tudo bem? Temos uma novidade..."
-              className="w-full rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100"
+              placeholder="{Oi|Olá} {{nome}}, tudo bem?"
+              className="w-full rounded-xl border border-zinc-800 bg-[#09090b] px-3.5 py-2.5 text-xs leading-relaxed text-zinc-100 outline-none focus:border-emerald-500"
             />
 
             {(msgType === 'menu' || msgType === 'poll') && (
-              <textarea
-                rows={2}
-                value={choices}
-                onChange={(e) => setChoices(e.target.value)}
-                placeholder="Opções dos botões (uma por linha)"
-                className="w-full rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100"
-              />
+              <div className="mt-3 grid gap-3 md:grid-cols-2">
+                <textarea
+                  rows={2}
+                  value={choices}
+                  onChange={(e) => setChoices(e.target.value)}
+                  placeholder="Opções (uma por linha)"
+                  className="w-full rounded-xl border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100"
+                />
+                <select
+                  value={buttonMode}
+                  onChange={(e) => setButtonMode(e.target.value as typeof buttonMode)}
+                  className="h-fit rounded-xl border border-zinc-800 bg-[#09090b] px-3 py-2.5 text-xs text-zinc-100"
+                >
+                  <option value="poll">Enquete (100% iOS/Android)</option>
+                  <option value="text_menu">Menu Numerado 1/2/3</option>
+                  <option value="native_buttons">Botões Nativos</option>
+                </select>
+              </div>
+            )}
+
+            {/* Anti-Ban Speed Presets */}
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-zinc-800/80 pt-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-zinc-400">Cadência:</span>
+                {(
+                  [
+                    { id: 'safe', label: 'Seguro (25–60s)' },
+                    { id: 'balanced', label: 'Moderado (15–35s)' },
+                    { id: 'fast', label: 'Rápido (6–15s)' },
+                  ] as const
+                ).map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => applySpeedPreset(p.id)}
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                      speedPreset === p.id
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                        : 'border-zinc-800 bg-[#09090b] text-zinc-400'
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={(e) => handleCreate(e, false)}
+                  className="rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-2.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+                >
+                  Salvar Rascunho
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-xs font-semibold text-zinc-950 shadow-lg shadow-emerald-500/10 hover:bg-emerald-400 disabled:opacity-50"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  {submitting ? 'Iniciando...' : `Disparar Agora (${selectedList.length})`}
+                </button>
+              </div>
+            </div>
+
+            {infoMsg && (
+              <p className="mt-3 rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-400">
+                {infoMsg}
+              </p>
+            )}
+            {error && (
+              <p className="mt-3 rounded-lg border border-rose-500/20 bg-rose-500/10 px-3 py-2 text-xs text-rose-400">
+                {error}
+              </p>
             )}
           </div>
-        </div>
+        </form>
 
-        {infoMsg && <p className="text-xs text-emerald-400">{infoMsg}</p>}
-        {error && <p className="text-xs text-rose-400">{error}</p>}
+        {/* Right Column: Live WhatsApp Phone Mockup (4 cols) */}
+        <div className="xl:col-span-4">
+          <div className="sticky top-6 rounded-2xl border border-zinc-800/80 bg-[#111113] p-4">
+            <p className="mb-3 text-center text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+              Pré-visualização no WhatsApp
+            </p>
+            <div className="mx-auto max-w-[300px] overflow-hidden rounded-[28px] border-[5px] border-zinc-800 bg-[#0b141a] shadow-2xl">
+              {/* WhatsApp Header */}
+              <div className="flex items-center gap-2.5 bg-[#202c33] px-3.5 py-2.5">
+                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-500/20 text-xs font-bold text-emerald-400">
+                  Z
+                </div>
+                <div>
+                  <p className="text-xs font-semibold text-zinc-100">Maria Silva</p>
+                  <p className="text-[10px] text-emerald-400">online</p>
+                </div>
+              </div>
 
-        <button
-          type="submit"
-          className="flex items-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
-        >
-          <Send className="h-3.5 w-3.5" /> Criar Fila de Disparo
-        </button>
-      </form>
+              {/* Chat Area */}
+              <div className="min-h-[340px] space-y-2.5 p-3.5">
+                <div className="mx-auto w-fit rounded-md bg-[#182229] px-2.5 py-0.5 text-[10px] text-zinc-400">
+                  Hoje
+                </div>
 
-      <div className="grid gap-4 md:grid-cols-2">
-        {broadcasts.map((b) => (
-          <div key={b.id} className="flex items-center justify-between rounded-xl border border-zinc-800/80 bg-[#111113] p-4">
-            <div>
-              <h3 className="text-sm font-semibold text-zinc-100">{b.name}</h3>
-              <p className="text-xs text-zinc-500">
-                {b._count.items} contatos · Delay {b.minDelaySec}–{b.maxDelaySec}s · Status: {b.status}
-              </p>
-            </div>
-            <div className="flex gap-2">
-              {b.status !== 'running' && b.status !== 'completed' && (
-                <button
-                  onClick={() => handleAction(b.id, 'start')}
-                  className="rounded-lg bg-emerald-500/15 p-2 text-emerald-400 hover:bg-emerald-500/25"
-                >
-                  <Play className="h-4 w-4" />
-                </button>
-              )}
-              {b.status === 'running' && (
-                <button
-                  onClick={() => handleAction(b.id, 'pause')}
-                  className="rounded-lg bg-amber-500/15 p-2 text-amber-400 hover:bg-amber-500/25"
-                >
-                  <Pause className="h-4 w-4" />
-                </button>
-              )}
+                {/* Outgoing Bubble */}
+                <div className="ml-auto max-w-[88%] rounded-xl rounded-tr-none bg-[#005c4b] p-2.5 text-[12px] leading-relaxed text-zinc-100 shadow">
+                  {msgType === 'image' && (
+                    <div className="mb-2 flex h-28 items-center justify-center overflow-hidden rounded-lg bg-black/30">
+                      {fileUrl ? (
+                        <img src={fileUrl} alt="Preview" className="h-full w-full object-cover" />
+                      ) : (
+                        <ImageIcon className="h-6 w-6 text-emerald-300/60" />
+                      )}
+                    </div>
+                  )}
+                  {msgType === 'ptt' && (
+                    <div className="mb-1.5 flex items-center gap-2 rounded-lg bg-black/20 px-2.5 py-2">
+                      <Play className="h-4 w-4 text-emerald-300" />
+                      <div className="h-1.5 flex-1 rounded-full bg-emerald-300/30" />
+                      <span className="text-[10px] text-emerald-200">0:18</span>
+                    </div>
+                  )}
+                  {msgType === 'document' && (
+                    <div className="mb-2 flex items-center gap-2 rounded-lg bg-black/25 px-2.5 py-2 text-[11px]">
+                      <FileText className="h-4 w-4 text-rose-300" />
+                      <span className="truncate">{fileName || 'documento.pdf'}</span>
+                    </div>
+                  )}
+                  <p className="whitespace-pre-wrap break-words">{previewText || 'Sua mensagem...'}</p>
+
+                  {(msgType === 'poll' || msgType === 'menu') && choices.trim() && (
+                    <div className="mt-2 space-y-1 border-t border-white/10 pt-2">
+                      {choices
+                        .split('\n')
+                        .map((c) => c.trim())
+                        .filter(Boolean)
+                        .map((c, idx) => (
+                          <div
+                            key={idx}
+                            className="rounded-md bg-black/20 px-2.5 py-1 text-[11px] text-emerald-200"
+                          >
+                            {msgType === 'poll' ? `○ ${c}` : `${idx + 1}. ${c}`}
+                          </div>
+                        ))}
+                    </div>
+                  )}
+
+                  <div className="mt-1 text-right text-[9.5px] text-emerald-200/70">
+                    15:42 ✓✓
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
-        ))}
+        </div>
+      </div>
+
+      {/* Broadcast History with Real Progress Bars */}
+      <div className="space-y-3">
+        <h2 className="text-sm font-semibold text-zinc-200">
+          Histórico de Disparos ({broadcasts.length})
+        </h2>
+        <div className="grid gap-4 md:grid-cols-2">
+          {broadcasts.map((b) => {
+            const total = b._count.items || 0;
+            const sent = b.stats?.sent || 0;
+            const failed = b.stats?.failed || 0;
+            const queued = b.stats?.queued || 0;
+            const pct = total > 0 ? Math.round(((sent + failed) / total) * 100) : 0;
+
+            return (
+              <div
+                key={b.id}
+                className="space-y-3 rounded-2xl border border-zinc-800/80 bg-[#111113] p-4"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-zinc-100">{b.name}</h3>
+                    <p className="text-xs text-zinc-500">
+                      {total} contatos · Delay {b.minDelaySec}–{b.maxDelaySec}s
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase ${
+                        b.status === 'running'
+                          ? 'bg-emerald-500/15 text-emerald-400'
+                          : b.status === 'completed'
+                            ? 'bg-sky-500/15 text-sky-400'
+                            : 'bg-zinc-800 text-zinc-400'
+                      }`}
+                    >
+                      {b.status}
+                    </span>
+                    {b.status !== 'running' && b.status !== 'completed' && (
+                      <button
+                        onClick={() => handleAction(b.id, 'start')}
+                        className="rounded-lg bg-emerald-500/15 p-1.5 text-emerald-400 hover:bg-emerald-500/25"
+                        title="Iniciar"
+                      >
+                        <Play className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                    {b.status === 'running' && (
+                      <button
+                        onClick={() => handleAction(b.id, 'pause')}
+                        className="rounded-lg bg-amber-500/15 p-1.5 text-amber-400 hover:bg-amber-500/25"
+                        title="Pausar"
+                      >
+                        <Pause className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                    <button
+                      onClick={() => handleDeleteBroadcast(b.id)}
+                      className="rounded-lg bg-rose-500/10 p-1.5 text-rose-400 hover:bg-rose-500/20"
+                      title="Excluir"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Progress Bar */}
+                <div className="space-y-1">
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                    <div
+                      className="h-full rounded-full bg-emerald-500 transition-all"
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                  <div className="flex justify-between text-[11px] text-zinc-500">
+                    <span>{sent} enviados · {failed} falhas · {queued} na fila</span>
+                    <span className="font-mono text-zinc-300">{pct}%</span>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
       </div>
     </div>
   );
