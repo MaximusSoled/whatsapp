@@ -521,147 +521,152 @@ export default function FunnelEditorPage() {
         </div>
       </header>
 
-      {/* Workspace — Typebot Architecture */}
+      {/* Workspace — BotConversa / DevZapp Full-Canvas Architecture */}
       <div className="relative flex flex-1 min-h-0">
-        {/* Left Compact Block Palette (Typebot style 2-column grid) */}
-        <aside className="w-[268px] shrink-0 overflow-y-auto border-r border-white/[0.08] bg-[#141417] p-3.5 space-y-5">
-          <div>
-            <p className="mb-2 px-1 text-[10.5px] font-semibold uppercase tracking-wider text-zinc-500">
-              WhatsApp 1x1 (PV)
-            </p>
-            <div className="grid grid-cols-2 gap-1.5">
-              {(
-                [
-                  { kind: 'text' as const, label: 'Texto', Icon: MessageSquare, color: 'text-sky-400' },
-                  { kind: 'image' as const, label: 'Imagem', Icon: ImageIcon, color: 'text-sky-400' },
-                  { kind: 'video' as const, label: 'Vídeo', Icon: Video, color: 'text-sky-400' },
-                  { kind: 'ptt' as const, label: 'Áudio', Icon: Mic, color: 'text-purple-400' },
-                  { kind: 'file' as const, label: 'Arquivo', Icon: FileText, color: 'text-amber-400' },
-                  { kind: 'delay' as const, label: 'Digitando', Icon: Clock, color: 'text-amber-400' },
-                ]
-              ).map(({ kind, label, Icon, color }) => (
-                <button
-                  key={kind}
-                  type="button"
-                  onClick={() => {
-                    if (selectedNode && selectedNode.data.nodeType === 'content') {
-                      addContentStep(kind);
+        {/* Full-Width Dark Canvas */}
+        <div className="dark relative flex-1 bg-[#09090b]">
+          {/* Floating + Add Block Button & Menu (Top-Right, BotConversa style) */}
+          <div className="absolute right-4 top-4 z-30">
+            <button
+              type="button"
+              onClick={() => setShowAddMenu((v) => !v)}
+              className="flex h-11 w-11 items-center justify-center rounded-full bg-emerald-500 text-zinc-950 shadow-[0_8px_24px_rgba(16,185,129,0.35)] transition hover:scale-105 hover:bg-emerald-400"
+              title="Adicionar bloco"
+            >
+              <Plus className={`h-5 w-5 transition-transform ${showAddMenu ? 'rotate-45' : ''}`} />
+            </button>
+
+            {showAddMenu && (
+              <div className="mt-2 w-60 rounded-2xl border border-white/[0.1] bg-[#141417]/95 p-2 shadow-[0_20px_50px_rgba(0,0,0,0.8)] backdrop-blur-xl">
+                <p className="px-2.5 py-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-zinc-500">
+                  Adicionar Bloco
+                </p>
+                <div className="space-y-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      addBlock('content');
+                      setShowAddMenu(false);
                       setInspectorOpen(true);
-                    } else {
-                      const nid = `node_${Date.now().toString(36)}`;
-                      const anchor = nodes.find((n) => n.id === selectedNodeId) || nodes[nodes.length - 1];
-                      const pos = anchor
-                        ? { x: anchor.position.x + 340, y: anchor.position.y }
-                        : { x: 80 + nodes.length * 340, y: 120 };
-                      setNodes((nds) => [
-                        ...nds,
-                        {
-                          id: nid,
-                          type: 'custom',
-                          position: pos,
-                          data: {
-                            nodeType: 'content',
-                            label: `Grupo #${nds.length}`,
-                            items: [
-                              {
-                                id: `step_${Date.now().toString(36)}`,
-                                kind,
-                                ...(kind === 'text' ? { text: 'Olá! Como posso ajudar?' } : {}),
-                                ...(kind === 'delay' ? { seconds: 3 } : {}),
-                              },
-                            ],
-                          },
-                        },
-                      ]);
-                      if (anchor) {
-                        setEdges((eds) =>
-                          addEdge(
-                            {
-                              id: `e_${anchor.id}_${nid}`,
-                              source: anchor.id,
-                              target: nid,
-                              sourceHandle: null,
-                            },
-                            eds,
-                          ),
-                        );
-                      }
-                      setSelectedNodeId(nid);
-                      setRightTab('inspector');
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-zinc-100 transition hover:bg-white/[0.07]"
+                  >
+                    <MessageSquare className="h-4 w-4 text-emerald-400" />
+                    Enviar mensagem
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      addBlock('menu');
+                      setShowAddMenu(false);
                       setInspectorOpen(true);
-                    }
-                  }}
-                  className="flex items-center gap-2 rounded-lg border border-white/[0.08] bg-[#232329] px-3 py-2.5 text-left text-xs font-medium text-zinc-200 transition hover:border-white/[0.2] hover:bg-[#2a2a32]"
-                >
-                  <Icon className={`h-3.5 w-3.5 shrink-0 ${color}`} />
-                  <span className="truncate">{label}</span>
-                </button>
-              ))}
-            </div>
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-zinc-100 transition hover:bg-white/[0.07]"
+                  >
+                    <ListChecks className="h-4 w-4 text-sky-400" />
+                    Botões / Enquete
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      addBlock('group_action');
+                      setShowAddMenu(false);
+                      setInspectorOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-zinc-100 transition hover:bg-white/[0.07]"
+                  >
+                    <Users className="h-4 w-4 text-emerald-400" />
+                    Ação de Grupo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      addBlock('tag');
+                      setShowAddMenu(false);
+                      setInspectorOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-zinc-100 transition hover:bg-white/[0.07]"
+                  >
+                    <Tag className="h-4 w-4 text-teal-400" />
+                    Ação CRM (Tag)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      addBlock('condition');
+                      setShowAddMenu(false);
+                      setInspectorOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-zinc-100 transition hover:bg-white/[0.07]"
+                  >
+                    <GitBranch className="h-4 w-4 text-indigo-400" />
+                    Condição
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      addBlock('randomizer');
+                      setShowAddMenu(false);
+                      setInspectorOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-zinc-100 transition hover:bg-white/[0.07]"
+                  >
+                    <Shuffle className="h-4 w-4 text-fuchsia-400" />
+                    Randomizador (A/B)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      addBlock('delay');
+                      setShowAddMenu(false);
+                      setInspectorOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-zinc-100 transition hover:bg-white/[0.07]"
+                  >
+                    <Clock className="h-4 w-4 text-amber-400" />
+                    Atraso Inteligente
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      addBlock('wait_reply');
+                      setShowAddMenu(false);
+                      setInspectorOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-zinc-100 transition hover:bg-white/[0.07]"
+                  >
+                    <Hourglass className="h-4 w-4 text-orange-400" />
+                    Aguardar Resposta
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      addBlock('webhook');
+                      setShowAddMenu(false);
+                      setInspectorOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-zinc-100 transition hover:bg-white/[0.07]"
+                  >
+                    <Globe className="h-4 w-4 text-pink-400" />
+                    Integração Webhook
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      addBlock('subfunnel');
+                      setShowAddMenu(false);
+                      setInspectorOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-zinc-100 transition hover:bg-white/[0.07]"
+                  >
+                    <Link2 className="h-4 w-4 text-cyan-400" />
+                    Conexão de Fluxo
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
-          <div>
-            <p className="mb-2 px-1 text-[10.5px] font-semibold uppercase tracking-wider text-zinc-500">
-              Inputs &amp; Lógica
-            </p>
-            <div className="grid grid-cols-2 gap-1.5">
-              {(
-                [
-                  { type: 'menu' as const, label: 'Botões', Icon: ListChecks, color: 'text-orange-400' },
-                  { type: 'wait_reply' as const, label: 'Aguardar', Icon: Hourglass, color: 'text-orange-400' },
-                  { type: 'delay' as const, label: 'Espera', Icon: Clock, color: 'text-amber-400' },
-                  { type: 'condition' as const, label: 'Condição', Icon: GitBranch, color: 'text-indigo-400' },
-                  { type: 'randomizer' as const, label: 'Teste A/B', Icon: Shuffle, color: 'text-fuchsia-400' },
-                ]
-              ).map(({ type, label, Icon, color }) => (
-                <button
-                  key={type}
-                  type="button"
-                  onClick={() => {
-                    addBlock(type);
-                    setInspectorOpen(true);
-                  }}
-                  className="flex items-center gap-2 rounded-lg border border-white/[0.08] bg-[#232329] px-3 py-2.5 text-left text-xs font-medium text-zinc-200 transition hover:border-white/[0.2] hover:bg-[#2a2a32]"
-                >
-                  <Icon className={`h-3.5 w-3.5 shrink-0 ${color}`} />
-                  <span className="truncate">{label}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div>
-            <p className="mb-2 px-1 text-[10.5px] font-semibold uppercase tracking-wider text-zinc-500">
-              Integrações &amp; CRM
-            </p>
-            <div className="grid grid-cols-2 gap-1.5">
-              {(
-                [
-                  { type: 'tag' as const, label: 'Tag CRM', Icon: Tag, color: 'text-teal-400' },
-                  { type: 'group_action' as const, label: 'Ação Grupo', Icon: Users, color: 'text-emerald-400' },
-                  { type: 'subfunnel' as const, label: 'Subfluxo', Icon: Link2, color: 'text-cyan-400' },
-                  { type: 'webhook' as const, label: 'Webhook', Icon: Globe, color: 'text-pink-400' },
-                ]
-              ).map(({ type, label, Icon, color }) => (
-                <button
-                  key={type}
-                  type="button"
-                  onClick={() => {
-                    addBlock(type);
-                    setInspectorOpen(true);
-                  }}
-                  className="flex items-center gap-2 rounded-lg border border-white/[0.08] bg-[#232329] px-3 py-2.5 text-left text-xs font-medium text-zinc-200 transition hover:border-white/[0.2] hover:bg-[#2a2a32]"
-                >
-                  <Icon className={`h-3.5 w-3.5 shrink-0 ${color}`} />
-                  <span className="truncate">{label}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        </aside>
-
-        {/* Clean Typebot Dark Canvas */}
-        <div className="dark relative flex-1 bg-[#0e0e11]">
           <ReactFlow
             nodes={nodes}
             edges={edges}
@@ -675,11 +680,15 @@ export default function FunnelEditorPage() {
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
             onConnect={onConnect}
-            onPaneClick={() => setInspectorOpen(false)}
+            onPaneClick={() => {
+              setInspectorOpen(false);
+              setShowAddMenu(false);
+            }}
             onNodeClick={(_e, node) => {
               setSelectedNodeId(node.id);
               setRightTab('inspector');
               setInspectorOpen(true);
+              setShowAddMenu(false);
             }}
             fitView
             fitViewOptions={{ maxZoom: 0.95, padding: 0.22 }}
@@ -704,9 +713,9 @@ export default function FunnelEditorPage() {
           </ReactFlow>
         </div>
 
-        {/* Floating Popover Drawer (Typebot style — only visible when editing or testing) */}
+        {/* Left Floating Inspector Drawer (BotConversa style) */}
         {inspectorOpen && (
-        <aside className="absolute right-4 top-4 bottom-4 z-20 flex w-[340px] flex-col overflow-y-auto rounded-2xl border border-white/[0.08] bg-[#141417]/95 p-4 shadow-[0_24px_60px_rgba(0,0,0,0.75)] backdrop-blur-xl">
+        <aside className="absolute left-4 top-4 bottom-4 z-20 flex w-[360px] flex-col overflow-y-auto rounded-2xl border border-white/[0.08] bg-[#141417]/95 p-4 shadow-[0_24px_60px_rgba(0,0,0,0.75)] backdrop-blur-xl">
           <div className="mb-4 flex items-center gap-2">
             <div className="flex flex-1 gap-1 rounded-lg bg-zinc-900 p-1">
               <button
