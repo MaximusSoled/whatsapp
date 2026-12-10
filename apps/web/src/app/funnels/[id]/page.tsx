@@ -68,6 +68,11 @@ export default function FunnelEditorPage() {
   const [folder, setFolder] = useState('Geral');
   const [triggerType, setTriggerType] = useState('keyword');
   const [triggerKey, setTriggerKey] = useState('');
+  const [campaignId, setCampaignId] = useState<string | null>(null);
+  const [campaigns, setCampaigns] = useState<Array<{ id: string; name: string }>>([]);
+  const [remoteGroups, setRemoteGroups] = useState<
+    Array<{ groupJid: string; name: string; memberCount: number }>
+  >([]);
   const [active, setActive] = useState(true);
 
   const [nodes, setNodes, onNodesChange] = useNodesState<Node<CustomNodeData>>([]);
@@ -99,6 +104,7 @@ export default function FunnelEditorPage() {
         folder: string;
         triggerType: string;
         triggerKey?: string;
+        campaignId?: string | null;
         active: boolean;
         nodes: Array<{
           id: string;
@@ -119,6 +125,7 @@ export default function FunnelEditorPage() {
       setFolder(res.funnel.folder || 'Geral');
       setTriggerType(res.funnel.triggerType);
       setTriggerKey(res.funnel.triggerKey || '');
+      setCampaignId(res.funnel.campaignId || null);
       setActive(res.funnel.active);
       const loadedNodes = res.funnel.nodes.map((n, idx) => ({
         id: n.id,
@@ -129,7 +136,11 @@ export default function FunnelEditorPage() {
           label: n.label || n.type,
           ...n.data,
           ...(n.type === 'start'
-            ? { triggerType: res.funnel.triggerType, triggerKey: res.funnel.triggerKey || '' }
+            ? {
+                triggerType: res.funnel.triggerType,
+                triggerKey: res.funnel.triggerKey || '',
+                campaignId: res.funnel.campaignId || undefined,
+              }
             : {}),
         },
       }));
@@ -146,6 +157,23 @@ export default function FunnelEditorPage() {
       );
       if (loadedNodes[1]) setSelectedNodeId(loadedNodes[1].id);
     });
+
+    apiFetch<{ campaigns: Array<{ id: string; name: string }> }>('/api/campaigns')
+      .then((res) => setCampaigns(res.campaigns || []))
+      .catch(() => {});
+
+    apiFetch<{ instances: Array<{ id: string; name: string; status: string }> }>('/api/instances')
+      .then((res) => {
+        const connected =
+          res.instances.find((inst) => inst.status === 'connected') || res.instances[0];
+        if (!connected) return;
+        return apiFetch<{
+          groups: Array<{ groupJid: string; name: string; memberCount: number }>;
+        }>(`/api/instances/${connected.id}/groups`).then((gRes) => {
+          setRemoteGroups(gRes.groups || []);
+        });
+      })
+      .catch(() => {});
   }, [id, setNodes, setEdges]);
 
   const onConnect = useCallback(
@@ -310,6 +338,7 @@ export default function FunnelEditorPage() {
         folder,
         triggerType,
         triggerKey: triggerKey || undefined,
+        campaignId: campaignId || null,
         active,
         nodes: nodes.map((n) => ({
           id: n.id,
@@ -967,6 +996,74 @@ export default function FunnelEditorPage() {
                       </div>
                     )}
 
+                    {(triggerType === 'group_join' || triggerType === 'group_leave') && (
+                      <div>
+                        <label className="text-xs font-medium text-zinc-400">
+                          Qual Campanha ou Grupo?
+                        </label>
+                        <select
+                          value={
+                            campaignId
+                              ? `campaign:${campaignId}`
+                              : triggerKey
+                                ? `group:${triggerKey}`
+                                : ''
+                          }
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (!val) {
+                              setCampaignId(null);
+                              setTriggerKey('');
+                              updateSelectedData('campaignId', undefined);
+                              updateSelectedData('triggerKey', '');
+                              updateSelectedData('triggerTargetLabel', 'Qualquer grupo do WhatsApp');
+                            } else if (val.startsWith('campaign:')) {
+                              const cId = val.replace('campaign:', '');
+                              const cName = campaigns.find((c) => c.id === cId)?.name || 'Campanha';
+                              setCampaignId(cId);
+                              setTriggerKey('');
+                              updateSelectedData('campaignId', cId);
+                              updateSelectedData('triggerKey', '');
+                              updateSelectedData('triggerTargetLabel', `Campanha: ${cName}`);
+                            } else if (val.startsWith('group:')) {
+                              const gJid = val.replace('group:', '');
+                              const gName =
+                                remoteGroups.find((g) => g.groupJid === gJid)?.name || gJid;
+                              setCampaignId(null);
+                              setTriggerKey(gJid);
+                              updateSelectedData('campaignId', undefined);
+                              updateSelectedData('triggerKey', gJid);
+                              updateSelectedData('triggerTargetLabel', gName);
+                            }
+                          }}
+                          className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500"
+                        >
+                          <option value="">Qualquer grupo do WhatsApp</option>
+                          {campaigns.length > 0 && (
+                            <optgroup label="Campanhas de Grupos">
+                              {campaigns.map((c) => (
+                                <option key={c.id} value={`campaign:${c.id}`}>
+                                  📢 Campanha: {c.name}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                          {remoteGroups.length > 0 && (
+                            <optgroup label="Grupos Conectados do WhatsApp">
+                              {remoteGroups.map((g) => (
+                                <option key={g.groupJid} value={`group:${g.groupJid}`}>
+                                  👥 {g.name} ({g.memberCount} membros)
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                        </select>
+                        <p className="mt-1 text-[10px] text-zinc-500">
+                          Escolha uma campanha inteira, um grupo específico ou qualquer grupo conectado.
+                        </p>
+                      </div>
+                    )}
+
                     {triggerType.startsWith('checkout_') && (
                       <div className="rounded-lg border border-zinc-800 bg-[#09090b] p-2.5 text-[11px] text-zinc-400">
                         <p className="font-medium text-zinc-300">Webhook Hotmart / Kiwify / Eduzz:</p>
@@ -1416,6 +1513,23 @@ export default function FunnelEditorPage() {
 
                 {selectedNode.data.nodeType === 'group_action' && (
                   <div className="space-y-3">
+                    <div>
+                      <label className="text-xs font-medium text-zinc-400">Qual Campanha?</label>
+                      <select
+                        value={selectedNode.data.campaignId || ''}
+                        onChange={(e) =>
+                          updateSelectedData('campaignId', e.target.value || undefined)
+                        }
+                        className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
+                      >
+                        <option value="">Selecione uma campanha...</option>
+                        {campaigns.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            📢 {c.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                     <div>
                       <label className="text-xs font-medium text-zinc-400">Ação nos Grupos</label>
                       <select

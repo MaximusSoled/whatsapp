@@ -53,55 +53,79 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
       });
     }
 
-    // 2. Group participant join/leave (Welcome/Goodbye + Blacklist + LeadEvent)
+    // 2. Group participant join/leave (Welcome/Goodbye + Blacklist + LeadEvent + Group Funnels)
     if (instanceName && event.includes('group-participants') && data.id && Array.isArray(data.participants)) {
-      const dbGroup = await prisma.whatsappGroup.findFirst({
-        where: { groupJid: data.id },
-        include: { campaign: true },
-      });
+      const groupJid = data.id;
+      const [dbGroup, inst] = await Promise.all([
+        prisma.whatsappGroup.findFirst({
+          where: { groupJid },
+          include: { campaign: true },
+        }),
+        prisma.instance.findFirst({ where: { apiToken: instanceName } }),
+      ]);
 
-      if (dbGroup) {
-        const action = (data.action || '').toLowerCase();
-        const isJoin = action === 'add';
-        const isLeave = action === 'remove';
+      const action = (data.action || '').toLowerCase();
+      const isJoin = action === 'add';
+      const isLeave = action === 'remove';
+
+      if (isJoin || isLeave) {
+        const targetTrigger = isJoin ? 'group_join' : 'group_leave';
+        const candidateFunnels = await prisma.funnel.findMany({
+          where: { active: true, triggerType: targetTrigger },
+        });
+        const matchingFunnels = candidateFunnels.filter(
+          (f) =>
+            f.triggerKey === groupJid ||
+            (dbGroup && f.campaignId === dbGroup.campaignId) ||
+            (!f.campaignId && !f.triggerKey),
+        );
 
         for (const rawParticipant of data.participants) {
           const phone = String(rawParticipant).replace(/@.*$/, '').replace(/\D/g, '');
           if (!phone) continue;
 
-          if (isJoin && dbGroup.campaign.blacklistPhones.includes(phone)) {
+          if (isJoin && dbGroup?.campaign.blacklistPhones.includes(phone)) {
             await evolution.removeGroupParticipant(instanceName, dbGroup.groupJid, phone).catch(() => {});
             continue;
           }
 
-          if (isJoin) {
-            await trackLeadEvent({
-              phone,
-              eventType: 'group_join',
-              title: `Entrou no grupo ${dbGroup.name}`,
-              origin: 'whatsapp_group',
-              metadata: { groupJid: dbGroup.groupJid, groupName: dbGroup.name, campaignId: dbGroup.campaignId },
-            }).catch(() => {});
-          } else if (isLeave) {
-            await trackLeadEvent({
-              phone,
-              eventType: 'group_leave',
-              title: `Saiu do grupo ${dbGroup.name}`,
-              origin: 'whatsapp_group',
-              metadata: { groupJid: dbGroup.groupJid, groupName: dbGroup.name, campaignId: dbGroup.campaignId },
-            }).catch(() => {});
+          await trackLeadEvent({
+            phone,
+            eventType: targetTrigger,
+            title: isJoin
+              ? `Entrou no grupo ${dbGroup?.name || groupJid}`
+              : `Saiu do grupo ${dbGroup?.name || groupJid}`,
+            origin: 'whatsapp_group',
+            metadata: {
+              groupJid,
+              groupName: dbGroup?.name || groupJid,
+              campaignId: dbGroup?.campaignId || null,
+            },
+          }).catch(() => {});
+
+          if (dbGroup) {
+            if (isJoin && dbGroup.campaign.welcomeMessage) {
+              const text = renderMessageTemplate(dbGroup.campaign.welcomeMessage, {
+                grupo: dbGroup.name,
+              });
+              await evolution.sendText(instanceName, { to: phone, text, delayMs: 2500 }).catch(() => {});
+            } else if (isLeave && dbGroup.campaign.goodbyeMessage) {
+              const text = renderMessageTemplate(dbGroup.campaign.goodbyeMessage, {
+                grupo: dbGroup.name,
+              });
+              await evolution.sendText(instanceName, { to: phone, text, delayMs: 2500 }).catch(() => {});
+            }
           }
 
-          if (isJoin && dbGroup.campaign.welcomeMessage) {
-            const text = renderMessageTemplate(dbGroup.campaign.welcomeMessage, {
-              grupo: dbGroup.name,
+          if (matchingFunnels.length > 0) {
+            const contact = await prisma.contact.upsert({
+              where: { phone },
+              update: {},
+              create: { phone },
             });
-            await evolution.sendText(instanceName, { to: phone, text, delayMs: 2500 }).catch(() => {});
-          } else if (isLeave && dbGroup.campaign.goodbyeMessage) {
-            const text = renderMessageTemplate(dbGroup.campaign.goodbyeMessage, {
-              grupo: dbGroup.name,
-            });
-            await evolution.sendText(instanceName, { to: phone, text, delayMs: 2500 }).catch(() => {});
+            for (const f of matchingFunnels) {
+              await startFunnelExecution(f.id, contact.id, inst?.id).catch(() => {});
+            }
           }
         }
       }

@@ -64,6 +64,7 @@ export interface CustomNodeData extends Record<string, unknown> {
   mentionAll?: boolean;
   triggerType?: string;
   triggerKey?: string;
+  triggerTargetLabel?: string;
   expectedReply?: string;
   tag?: string;
   choices?: string[];
@@ -197,11 +198,12 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
   if (nodeData.nodeType === 'start') {
     const tType = nodeData.triggerType || 'keyword';
     const tKey = nodeData.triggerKey;
+    const tTarget = nodeData.triggerTargetLabel || (tKey ? 'Grupo específico' : 'Qualquer grupo do WhatsApp');
     const triggerSummary =
       tType === 'group_join'
-        ? '👥 Quando o lead entrar no Grupo'
+        ? `👥 Entrar em: ${tTarget}`
         : tType === 'group_leave'
-          ? '🚪 Quando o lead sair do Grupo'
+          ? `🚪 Sair de: ${tTarget}`
           : tType === 'checkout_pix'
             ? '💸 Quando gerar PIX Pendente'
             : tType === 'checkout_abandoned'
