@@ -3,8 +3,23 @@
 import { useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { ArrowLeft, Lock, Unlock, RefreshCw, Plus, Calendar, Users, Download, Shield, TrendingUp, Send } from 'lucide-react';
-import { apiFetch } from '@/lib/api';
+import {
+  ArrowLeft,
+  Lock,
+  Unlock,
+  RefreshCw,
+  Plus,
+  Calendar,
+  Users,
+  Download,
+  Shield,
+  TrendingUp,
+  Send,
+  Pencil,
+  UserX,
+  Repeat,
+} from 'lucide-react';
+import { apiFetch, getApiBaseUrl } from '@/lib/api';
 
 interface GroupItem {
   id: string;
@@ -21,6 +36,7 @@ interface ScheduleItem {
   id: string;
   actionType: string;
   scheduledFor: string;
+  recurrenceRule?: string | null;
   status: string;
   payload: { text?: string; messageType?: string; mentionAll?: boolean };
 }
@@ -39,9 +55,16 @@ interface CampaignDetail {
   maxClicksPerGroup: number;
   antiSpamEnabled: boolean;
   welcomeMessage?: string | null;
+  whitelistPhones?: string[];
+  blacklistPhones?: string[];
   instance: { id: string; name: string; status: string };
   groups: GroupItem[];
   scheduledActions: ScheduleItem[];
+}
+
+interface DuplicateLead {
+  phone: string;
+  groups: Array<{ groupId: string; groupJid: string; name: string }>;
 }
 
 interface CampaignAnalytics {
@@ -84,9 +107,19 @@ export default function CampaignDetailPage() {
   const [loadingRemote, setLoadingRemote] = useState(false);
   const [importing, setImporting] = useState(false);
 
-  // Guardiã & Welcome
+  // Batch edit modal (rename, description, photo)
+  const [batchEditOpen, setBatchEditOpen] = useState(false);
+  const [batchEditAction, setBatchEditAction] = useState<'rename' | 'description' | 'photo'>('rename');
+  const [batchEditValue, setBatchEditValue] = useState('');
+
+  // Guardiã, Blacklist/Whitelist & Duplicates
   const [antiSpam, setAntiSpam] = useState(false);
   const [welcomeMsg, setWelcomeMsg] = useState('');
+  const [whitelistText, setWhitelistText] = useState('');
+  const [blacklistText, setBlacklistText] = useState('');
+  const [duplicatesOpen, setDuplicatesOpen] = useState(false);
+  const [loadingDuplicates, setLoadingDuplicates] = useState(false);
+  const [duplicates, setDuplicates] = useState<DuplicateLead[]>([]);
 
   // Scheduler state
   const [actionType, setActionType] = useState<'send_message' | 'open_group' | 'close_group'>('send_message');
@@ -96,6 +129,7 @@ export default function CampaignDetailPage() {
   const [schedChoices, setSchedChoices] = useState('');
   const [mentionAll, setMentionAll] = useState(false);
   const [scheduledFor, setScheduledFor] = useState('');
+  const [recurrenceRule, setRecurrenceRule] = useState<'none' | 'daily' | 'weekdays'>('none');
 
   async function loadCampaign() {
     const [res, aRes] = await Promise.all([
@@ -106,6 +140,8 @@ export default function CampaignDetailPage() {
     if (aRes) setAnalytics(aRes);
     setAntiSpam(res.campaign.antiSpamEnabled);
     setWelcomeMsg(res.campaign.welcomeMessage || '');
+    setWhitelistText((res.campaign.whitelistPhones || []).join('\n'));
+    setBlacklistText((res.campaign.blacklistPhones || []).join('\n'));
     if (!prefix) setPrefix(res.campaign.name);
   }
 
@@ -198,14 +234,91 @@ export default function CampaignDetailPage() {
 
   async function handleSaveGuardia(e: React.FormEvent) {
     e.preventDefault();
-    await apiFetch(`/api/campaigns/${id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({
-        antiSpamEnabled: antiSpam,
-        welcomeMessage: welcomeMsg.trim() || null,
+    const parsePhones = (txt: string) =>
+      txt
+        .split(/[\n,;]+/)
+        .map((s) => s.replace(/\D/g, ''))
+        .filter(Boolean);
+
+    await Promise.all([
+      apiFetch(`/api/campaigns/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          antiSpamEnabled: antiSpam,
+          welcomeMessage: welcomeMsg.trim() || null,
+        }),
       }),
+      apiFetch(`/api/campaigns/${id}/lists`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          whitelistPhones: parsePhones(whitelistText),
+          blacklistPhones: parsePhones(blacklistText),
+          antiSpamEnabled: antiSpam,
+        }),
+      }),
+    ]);
+    setMsg('Configurações da Guardiã, Blacklist/Whitelist e Boas-vindas salvas!');
+  }
+
+  async function handleExportCsv() {
+    try {
+      const res = await fetch(`${getApiBaseUrl()}/api/campaigns/${id}/export-contacts`, {
+        credentials: 'include',
+      });
+      if (!res.ok) throw new Error('Falha ao exportar contatos');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `contatos-${campaign?.name || id.slice(0, 8)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : 'Erro ao exportar CSV');
+    }
+  }
+
+  async function handleConfirmBatchEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!batchEditValue.trim()) return;
+    await apiFetch(`/api/campaigns/${id}/groups/batch-action`, {
+      method: 'POST',
+      body: JSON.stringify({ action: batchEditAction, value: batchEditValue.trim() }),
     });
-    setMsg('Configurações da Guardiã e Boas-vindas salvas!');
+    setBatchEditOpen(false);
+    setBatchEditValue('');
+    setMsg('Atualização em lote enviada para a fila! Aguarde alguns segundos.');
+    setTimeout(() => loadCampaign().catch(() => {}), 3000);
+  }
+
+  async function handleScanDuplicates() {
+    setDuplicatesOpen(true);
+    setLoadingDuplicates(true);
+    try {
+      const res = await apiFetch<{ duplicates: DuplicateLead[] }>(`/api/campaigns/${id}/duplicates`);
+      setDuplicates(res.duplicates || []);
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : 'Erro ao verificar duplicados');
+    } finally {
+      setLoadingDuplicates(false);
+    }
+  }
+
+  async function handleRemoveDuplicate(phone: string, groupJid: string) {
+    await apiFetch(`/api/campaigns/${id}/duplicates/remove`, {
+      method: 'POST',
+      body: JSON.stringify({ phone, groupJid }),
+    });
+    setDuplicates((prev) =>
+      prev
+        .map((d) =>
+          d.phone === phone ? { ...d, groups: d.groups.filter((g) => g.groupJid !== groupJid) } : d,
+        )
+        .filter((d) => d.groups.length > 1),
+    );
+    setMsg(`Contato ${phone} removido do grupo extra!`);
   }
 
   async function handleCreateSchedule(e: React.FormEvent) {
@@ -217,6 +330,7 @@ export default function CampaignDetailPage() {
         campaignId: id,
         actionType,
         scheduledFor: new Date(scheduledFor).toISOString(),
+        recurrenceRule,
         payload: {
           messageType,
           text: schedText,
@@ -257,14 +371,29 @@ export default function CampaignDetailPage() {
             onClick={handleOpenImport}
             className="flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/15 px-3 py-2 text-xs font-medium text-emerald-400 hover:bg-emerald-500/25"
           >
-            <Users className="h-3.5 w-3.5" /> Puxar Grupos do WhatsApp
+            <Users className="h-3.5 w-3.5" /> Puxar Grupos
           </button>
-          <a
-            href={`/api/campaigns/${id}/export-contacts`}
+          <button
+            type="button"
+            onClick={() => setBatchEditOpen(true)}
+            className="flex items-center gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs font-medium text-sky-300 hover:bg-sky-500/20"
+          >
+            <Pencil className="h-3.5 w-3.5" /> Editar Todos
+          </button>
+          <button
+            type="button"
+            onClick={handleScanDuplicates}
+            className="flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs font-medium text-rose-300 hover:bg-rose-500/20"
+          >
+            <UserX className="h-3.5 w-3.5" /> Duplicados
+          </button>
+          <button
+            type="button"
+            onClick={handleExportCsv}
             className="flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-900"
           >
             <Download className="h-3.5 w-3.5" /> Exportar CSV
-          </a>
+          </button>
           <button
             onClick={() => handleBatchAction('open')}
             className="flex items-center gap-1.5 rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-400 hover:bg-emerald-500/20"
@@ -338,7 +467,7 @@ export default function CampaignDetailPage() {
         </div>
       </form>
 
-      {/* Guardiã Anti-Golpe + Boas-Vindas */}
+      {/* Guardiã Anti-Golpe + Boas-Vindas + Blacklist/Whitelist */}
       <form onSubmit={handleSaveGuardia} className="space-y-3 rounded-xl border border-zinc-800/80 bg-[#111113] p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
@@ -354,13 +483,13 @@ export default function CampaignDetailPage() {
             Ativar remoção automática de links/invasores
           </label>
         </div>
-        <div className="flex gap-3">
+        <div className="flex flex-wrap gap-3">
           <input
             type="text"
             value={welcomeMsg}
             onChange={(e) => setWelcomeMsg(e.target.value)}
             placeholder="Mensagem automática no privado ao entrar no grupo (ex: {Oi|Olá}! Bem-vindo ao {{grupo}})"
-            className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-700 focus:outline-none"
+            className="flex-1 min-w-[260px] rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-700 focus:outline-none"
           />
           <button
             type="submit"
@@ -368,6 +497,32 @@ export default function CampaignDetailPage() {
           >
             Salvar Regras
           </button>
+        </div>
+        <div className="grid gap-3 pt-1 md:grid-cols-2">
+          <div>
+            <label className="text-[11px] font-medium text-zinc-400">
+              Whitelist (admins/equipe que podem mandar link — 1 por linha)
+            </label>
+            <textarea
+              rows={2}
+              value={whitelistText}
+              onChange={(e) => setWhitelistText(e.target.value)}
+              placeholder="5511999990001"
+              className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-200 placeholder:text-zinc-600 focus:border-zinc-700 focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="text-[11px] font-medium text-rose-400">
+              Blacklist (removidos automaticamente ao entrar/falar — 1 por linha)
+            </label>
+            <textarea
+              rows={2}
+              value={blacklistText}
+              onChange={(e) => setBlacklistText(e.target.value)}
+              placeholder="5511988887777"
+              className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-200 placeholder:text-zinc-600 focus:border-zinc-700 focus:outline-none"
+            />
+          </div>
         </div>
       </form>
 
@@ -418,7 +573,7 @@ export default function CampaignDetailPage() {
             <Calendar className="h-4 w-4 text-sky-400" /> Agendar Lançamento Meteórico
           </h2>
 
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-3 sm:grid-cols-3">
             <select
               value={actionType}
               onChange={(e) => setActionType(e.target.value as typeof actionType)}
@@ -435,6 +590,15 @@ export default function CampaignDetailPage() {
               onChange={(e) => setScheduledFor(e.target.value)}
               className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-zinc-700 focus:outline-none"
             />
+            <select
+              value={recurrenceRule}
+              onChange={(e) => setRecurrenceRule(e.target.value as typeof recurrenceRule)}
+              className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-zinc-700 focus:outline-none"
+            >
+              <option value="none">Envio único</option>
+              <option value="daily">Repetir todo dia</option>
+              <option value="weekdays">Seg a Sex (dias úteis)</option>
+            </select>
           </div>
 
           {actionType === 'send_message' && (
@@ -500,12 +664,19 @@ export default function CampaignDetailPage() {
 
         <div className="space-y-3 rounded-xl border border-zinc-800/80 bg-[#111113] p-5">
           <h2 className="text-sm font-semibold text-zinc-100">Cronograma ({campaign.scheduledActions.length})</h2>
-          <div className="space-y-2">
+          <div className="max-h-80 space-y-2 overflow-y-auto pr-1">
             {campaign.scheduledActions.map((s) => (
               <div key={s.id} className="rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-zinc-100">{s.actionType}</span>
-                  <span className="rounded border border-zinc-800 bg-[#111113] px-2 py-0.5 text-zinc-400">{s.status}</span>
+                  <div className="flex items-center gap-1.5">
+                    {s.recurrenceRule && (
+                      <span className="inline-flex items-center gap-1 rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-300">
+                        <Repeat className="h-2.5 w-2.5" /> {s.recurrenceRule === 'daily' ? 'Diário' : 'Dias úteis'}
+                      </span>
+                    )}
+                    <span className="rounded border border-zinc-800 bg-[#111113] px-2 py-0.5 text-zinc-400">{s.status}</span>
+                  </div>
                 </div>
                 <p className="mt-1 text-zinc-500">
                   {new Date(s.scheduledFor).toLocaleString('pt-BR')}
@@ -694,6 +865,130 @@ export default function CampaignDetailPage() {
               >
                 {importing ? 'Importando...' : `Importar (${selectedJids.length})`}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {batchEditOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <form
+            onSubmit={handleConfirmBatchEdit}
+            className="w-full max-w-md space-y-4 rounded-xl border border-zinc-800 bg-[#111113] p-5 shadow-2xl"
+          >
+            <h3 className="text-sm font-semibold text-zinc-100">
+              Editar Todos os Grupos ({campaign.groups.length})
+            </h3>
+            <div>
+              <label className="text-xs font-medium text-zinc-400">O que alterar em lote?</label>
+              <select
+                value={batchEditAction}
+                onChange={(e) => setBatchEditAction(e.target.value as typeof batchEditAction)}
+                className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
+              >
+                <option value="rename">Renomear todos (Prefixo #01, #02...)</option>
+                <option value="description">Alterar Descrição de todos</option>
+                <option value="photo">Alterar Foto de todos (URL)</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-xs font-medium text-zinc-400">
+                {batchEditAction === 'rename'
+                  ? 'Novo Prefixo'
+                  : batchEditAction === 'description'
+                    ? 'Nova Descrição'
+                    : 'URL Pública da Nova Foto'}
+              </label>
+              {batchEditAction === 'description' ? (
+                <textarea
+                  rows={3}
+                  required
+                  value={batchEditValue}
+                  onChange={(e) => setBatchEditValue(e.target.value)}
+                  placeholder="Regras e link oficial do lançamento..."
+                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
+                />
+              ) : (
+                <input
+                  type="text"
+                  required
+                  value={batchEditValue}
+                  onChange={(e) => setBatchEditValue(e.target.value)}
+                  placeholder={batchEditAction === 'rename' ? 'Ex: Lançamento VIP' : 'https://...'}
+                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
+                />
+              )}
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setBatchEditOpen(false)}
+                className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-300"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-sky-400"
+              >
+                Aplicar em Todos
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {duplicatesOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-lg rounded-xl border border-zinc-800 bg-[#111113] p-5 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-zinc-800 pb-3">
+              <div>
+                <h3 className="text-sm font-semibold text-zinc-100">Contatos Duplicados nos Grupos</h3>
+                <p className="text-[11px] text-zinc-500">
+                  Números presentes em mais de 1 grupo desta campanha.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDuplicatesOpen(false)}
+                className="text-xs text-zinc-400 hover:text-zinc-200"
+              >
+                Fechar
+              </button>
+            </div>
+            <div className="my-4 max-h-80 space-y-2 overflow-y-auto pr-1">
+              {loadingDuplicates ? (
+                <p className="py-6 text-center text-xs text-zinc-400">Escaneando participantes...</p>
+              ) : duplicates.length === 0 ? (
+                <p className="py-6 text-center text-xs text-emerald-400">
+                  Nenhum contato duplicado encontrado nos grupos!
+                </p>
+              ) : (
+                duplicates.map((d) => (
+                  <div key={d.phone} className="rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs">
+                    <div className="font-mono font-semibold text-zinc-100">{d.phone}</div>
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {d.groups.map((g, idx) => (
+                        <div
+                          key={g.groupJid}
+                          className="flex items-center gap-1.5 rounded border border-zinc-800 bg-[#111113] px-2 py-1 text-[11px]"
+                        >
+                          <span className="text-zinc-300">{g.name}</span>
+                          {idx > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveDuplicate(d.phone, g.groupJid)}
+                              className="text-rose-400 hover:underline"
+                            >
+                              Remover
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
           </div>
         </div>

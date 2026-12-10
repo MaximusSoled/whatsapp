@@ -104,7 +104,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         </div>
 
         <div className="flex-1 space-y-6 overflow-y-auto px-3 py-4">
-          {/* Core */}
+          {/* Visão Geral */}
           <div className="space-y-0.5">
             <Link
               href="/dashboard"
@@ -122,33 +122,13 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 </span>
               )}
             </Link>
-            <Link
-              href="/funnels"
-              onClick={() => setSidebarOpen(false)}
-              className={navLinkClass(pathname.startsWith('/funnels'))}
-            >
-              <span className="flex items-center gap-2.5">
-                <GitBranch className="h-4 w-4 text-zinc-400" />
-                Fluxos &amp; Funis
-              </span>
-            </Link>
-            <Link
-              href="/leads"
-              onClick={() => setSidebarOpen(false)}
-              className={navLinkClass(pathname.startsWith('/leads'))}
-            >
-              <span className="flex items-center gap-2.5">
-                <UserCheck className="h-4 w-4 text-zinc-400" />
-                Leads &amp; CRM
-              </span>
-            </Link>
           </div>
 
-          {/* Campanhas */}
+          {/* DevGrupos */}
           <div className="space-y-1">
-            <div className="flex items-center justify-between px-2.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
-              <span>Campanhas</span>
-              <Link href="/campaigns" className="hover:text-zinc-300">
+            <div className="flex items-center justify-between px-2.5 text-[10px] font-semibold uppercase tracking-wider text-emerald-400/80">
+              <span>DevGrupos · Grupos</span>
+              <Link href="/campaigns" className="text-zinc-400 hover:text-zinc-200">
                 +
               </Link>
             </div>
@@ -160,7 +140,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
               >
                 <span className="flex items-center gap-2.5">
                   <Users className="h-4 w-4 text-zinc-400" />
-                  Todos os Grupos
+                  Campanhas &amp; Grupos
                 </span>
               </Link>
               {campaigns.map((c, idx) => (
@@ -179,10 +159,39 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             </div>
           </div>
 
-          {/* Operação */}
+          {/* DevFunil */}
           <div className="space-y-1">
-            <div className="px-2.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
-              Operação
+            <div className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-violet-400/80">
+              DevFunil · 1x1 &amp; CRM
+            </div>
+            <div className="space-y-0.5">
+              <Link
+                href="/funnels"
+                onClick={() => setSidebarOpen(false)}
+                className={navLinkClass(pathname.startsWith('/funnels'))}
+              >
+                <span className="flex items-center gap-2.5">
+                  <GitBranch className="h-4 w-4 text-zinc-400" />
+                  Funis 1x1
+                </span>
+              </Link>
+              <Link
+                href="/leads"
+                onClick={() => setSidebarOpen(false)}
+                className={navLinkClass(pathname.startsWith('/leads'))}
+              >
+                <span className="flex items-center gap-2.5">
+                  <UserCheck className="h-4 w-4 text-zinc-400" />
+                  Leads &amp; Kanban
+                </span>
+              </Link>
+            </div>
+          </div>
+
+          {/* Disparador & Infra */}
+          <div className="space-y-1">
+            <div className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+              Disparador &amp; Infra
             </div>
             <div className="space-y-0.5">
               <Link

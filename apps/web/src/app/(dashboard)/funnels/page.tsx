@@ -28,18 +28,21 @@ interface FunnelSummary {
 }
 
 const TRIGGER_LABELS: Record<string, { label: string; color: string }> = {
-  keyword: { label: 'Palavra-chave', color: 'bg-sky-50 text-sky-700 border-sky-200' },
-  group_join: { label: 'Entrou no Grupo', color: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
-  checkout_pix: { label: 'PIX Pendente', color: 'bg-amber-50 text-amber-700 border-amber-200' },
-  checkout_abandoned: { label: 'Carrinho Abandonado', color: 'bg-rose-50 text-rose-700 border-rose-200' },
-  checkout_boleto: { label: 'Boleto Gerado', color: 'bg-orange-50 text-orange-700 border-orange-200' },
-  manual: { label: 'Manual / Disparo', color: 'bg-slate-100 text-slate-700 border-slate-200' },
+  keyword: { label: 'Palavra-chave', color: 'bg-sky-500/15 text-sky-300 border-sky-500/30' },
+  group_join: { label: 'Entrou no Grupo', color: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' },
+  group_leave: { label: 'Saiu do Grupo', color: 'bg-orange-500/15 text-orange-300 border-orange-500/30' },
+  checkout_pix: { label: 'PIX Pendente', color: 'bg-amber-500/15 text-amber-300 border-amber-500/30' },
+  checkout_abandoned: { label: 'Carrinho Abandonado', color: 'bg-rose-500/15 text-rose-300 border-rose-500/30' },
+  checkout_boleto: { label: 'Boleto Gerado', color: 'bg-orange-500/15 text-orange-300 border-orange-500/30' },
+  checkout_approved: { label: 'Compra Aprovada', color: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' },
+  manual: { label: 'Manual / Disparo', color: 'bg-zinc-800 text-zinc-300 border-zinc-700' },
 };
 
 export default function FunnelsDirectoryPage() {
   const router = useRouter();
   const [funnels, setFunnels] = useState<FunnelSummary[]>([]);
   const [selectedFolder, setSelectedFolder] = useState<string>('ALL');
+  const [categoryTab, setCategoryTab] = useState<'all' | '1x1' | 'groups'>('all');
   const [customFolders, setCustomFolders] = useState<string[]>(['Geral', 'Lançamento Abril', 'Recuperação Checkout']);
   const [newFolderName, setNewFolderName] = useState('');
   const [search, setSearch] = useState('');
@@ -166,7 +169,12 @@ export default function FunnelsDirectoryPage() {
   const filtered = funnels.filter((f) => {
     const matchFolder = selectedFolder === 'ALL' || f.folder === selectedFolder;
     const matchSearch = !search || f.name.toLowerCase().includes(search.toLowerCase());
-    return matchFolder && matchSearch;
+    const isGroupTrigger = f.triggerType === 'group_join' || f.triggerType === 'group_leave';
+    const matchCategory =
+      categoryTab === 'all' ||
+      (categoryTab === 'groups' && isGroupTrigger) ||
+      (categoryTab === '1x1' && !isGroupTrigger);
+    return matchFolder && matchSearch && matchCategory;
   });
 
   return (
@@ -259,15 +267,39 @@ export default function FunnelsDirectoryPage() {
 
         {/* Right Flows Table */}
         <div className="lg:col-span-9 space-y-4">
-          <div className="flex items-center gap-2 rounded-xl border border-zinc-800/80 bg-[#111113] px-3.5 py-2">
-            <Search className="h-4 w-4 text-zinc-500" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar fluxo por nome..."
-              className="w-full bg-transparent text-xs text-zinc-200 outline-none placeholder:text-zinc-600"
-            />
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex rounded-lg border border-zinc-800 bg-[#111113] p-1 text-xs">
+              {(
+                [
+                  { id: 'all', label: 'Todos' },
+                  { id: '1x1', label: 'Funis 1x1 (Vendas / PV)' },
+                  { id: 'groups', label: 'Disparador de Grupos' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setCategoryTab(tab.id)}
+                  className={`rounded-md px-3 py-1.5 font-medium transition ${
+                    categoryTab === tab.id
+                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex flex-1 min-w-[220px] items-center gap-2 rounded-xl border border-zinc-800/80 bg-[#111113] px-3.5 py-2">
+              <Search className="h-4 w-4 text-zinc-500" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Buscar fluxo por nome..."
+                className="w-full bg-transparent text-xs text-zinc-200 outline-none placeholder:text-zinc-600"
+              />
+            </div>
           </div>
 
           {filtered.length === 0 ? (
@@ -334,7 +366,7 @@ export default function FunnelsDirectoryPage() {
                           </span>
                         </td>
                         <td className="px-4 py-3">
-                          <span className="rounded border border-zinc-700 bg-zinc-800/80 px-2 py-0.5 text-[11px] text-zinc-300">
+                          <span className={`rounded border px-2 py-0.5 text-[11px] font-medium ${trig.color}`}>
                             {trig.label}
                           </span>
                         </td>

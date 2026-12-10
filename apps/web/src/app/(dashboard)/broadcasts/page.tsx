@@ -293,7 +293,7 @@ export default function BroadcastsPage() {
         body: JSON.stringify({
           filename: file.name,
           mimeType: file.type || 'application/octet-stream',
-          base64,
+          dataBase64: base64,
         }),
       });
       setFileUrl(res.url.startsWith('http') ? res.url : `${window.location.origin}${res.url}`);
@@ -653,6 +653,11 @@ export default function BroadcastsPage() {
                         </button>
                       );
                     })
+                  )}
+                  {filteredContacts.length > 200 && (
+                    <div className="px-3.5 py-2 text-center text-[11px] text-zinc-500">
+                      Exibindo os primeiros 200 de {filteredContacts.length} contatos (use &quot;Selecionar Todos&quot; ou a busca para filtrar).
+                    </div>
                   )}
                 </div>
               </div>

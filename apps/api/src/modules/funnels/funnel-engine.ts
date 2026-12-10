@@ -69,6 +69,28 @@ export function resolveNextNodeId(
     if (match) return match.targetNodeId;
   }
 
+  if ((currentNode.type === 'menu' || currentNode.type === 'content') && replyText !== undefined) {
+    const choices = Array.isArray(currentNode.data.choices)
+      ? currentNode.data.choices.map((c) => String(c).trim()).filter(Boolean)
+      : [];
+    if (choices.length > 0) {
+      const normalized = replyText.trim().toLowerCase();
+      const numeric = Number(normalized);
+      let matchedIndex = -1;
+      if (Number.isInteger(numeric) && numeric >= 1 && numeric <= choices.length) {
+        matchedIndex = numeric - 1;
+      } else {
+        matchedIndex = choices.findIndex(
+          (c) => c.toLowerCase() === normalized || normalized.includes(c.toLowerCase()),
+        );
+      }
+      if (matchedIndex >= 0) {
+        const choiceEdge = outgoing.find((e) => e.sourceHandle === `choice_${matchedIndex}`);
+        if (choiceEdge) return choiceEdge.targetNodeId;
+      }
+    }
+  }
+
   if (currentNode.type === 'condition' && replyText !== undefined) {
     const expected = String(currentNode.data.expectedReply || '').trim().toLowerCase();
     const matched = expected && replyText.trim().toLowerCase().includes(expected);
@@ -92,6 +114,19 @@ export function formatMenuFallbackText(text: string, choices: string[]): string 
   return `${text}\n\n${numbered}`;
 }
 
+export async function cancelFunnelExecutionJobs(executionId: string) {
+  try {
+    const jobs = await funnelQueue.getJobs(['delayed', 'waiting']);
+    for (const job of jobs) {
+      if ((job.data as { executionId?: string })?.executionId === executionId) {
+        await job.remove().catch(() => {});
+      }
+    }
+  } catch {
+    // ignore queue cleanup errors
+  }
+}
+
 export async function startFunnelExecution(funnelId: string, contactId: string, instanceId?: string) {
   const funnel = await prisma.funnel.findUnique({
     where: { id: funnelId },
@@ -100,6 +135,7 @@ export async function startFunnelExecution(funnelId: string, contactId: string, 
   if (!funnel || !funnel.active || funnel.nodes.length === 0) return null;
 
   const startNode = funnel.nodes.find((n) => n.type === 'start') || funnel.nodes[0];
+  const resolvedInstanceId = instanceId || funnel.instanceId || undefined;
 
   const execution = await prisma.funnelExecution.create({
     data: {
@@ -107,7 +143,7 @@ export async function startFunnelExecution(funnelId: string, contactId: string, 
       contactId,
       currentNodeId: startNode.id,
       status: 'running',
-      context: instanceId ? { instanceId } : {},
+      context: resolvedInstanceId ? { instanceId: resolvedInstanceId } : {},
     },
   });
 
@@ -128,7 +164,12 @@ export async function stepFunnelExecution(
     },
   });
 
-  if (!execution || execution.status === 'completed' || execution.status === 'failed') {
+  if (
+    !execution ||
+    execution.status === 'completed' ||
+    execution.status === 'failed' ||
+    execution.status === 'paused'
+  ) {
     return;
   }
 
@@ -162,19 +203,34 @@ export async function stepFunnelExecution(
     return;
   }
 
-  // Reply callback for wait_reply
-  if (incomingReply !== undefined && execution.status === 'waiting_reply' && currentNode.type === 'wait_reply') {
-    const repliedNext = resolveNextNodeId(currentNode, edges, incomingReply, 'replied');
-    if (!repliedNext) {
-      await prisma.funnelExecution.update({ where: { id: execution.id }, data: { status: 'completed' } });
+  // Reply callback for wait_reply, menu, or content with choices
+  if (incomingReply !== undefined && execution.status === 'waiting_reply') {
+    if (currentNode.type === 'wait_reply') {
+      const repliedNext = resolveNextNodeId(currentNode, edges, incomingReply, 'replied');
+      if (!repliedNext) {
+        await prisma.funnelExecution.update({ where: { id: execution.id }, data: { status: 'completed' } });
+        return;
+      }
+      await prisma.funnelExecution.update({
+        where: { id: execution.id },
+        data: { status: 'running', currentNodeId: repliedNext },
+      });
+      await funnelQueue.add('step-funnel', { executionId: execution.id }, { delay: 500 });
       return;
     }
-    await prisma.funnelExecution.update({
-      where: { id: execution.id },
-      data: { status: 'running', currentNodeId: repliedNext },
-    });
-    await funnelQueue.add('step-funnel', { executionId: execution.id }, { delay: 500 });
-    return;
+    if (currentNode.type === 'menu' || currentNode.type === 'content') {
+      const choiceNext = resolveNextNodeId(currentNode, edges, incomingReply);
+      if (!choiceNext) {
+        await prisma.funnelExecution.update({ where: { id: execution.id }, data: { status: 'completed' } });
+        return;
+      }
+      await prisma.funnelExecution.update({
+        where: { id: execution.id },
+        data: { status: 'running', currentNodeId: choiceNext },
+      });
+      await funnelQueue.add('step-funnel', { executionId: execution.id }, { delay: 500 });
+      return;
+    }
   }
 
   const ctx = (execution.context as Record<string, unknown>) || {};
@@ -187,8 +243,11 @@ export async function stepFunnelExecution(
     checkout_url: meta.checkout_url ? String(meta.checkout_url) : undefined,
   };
 
-  const instance = ctx.instanceId
-    ? await prisma.instance.findUnique({ where: { id: String(ctx.instanceId) } })
+  const resolvedInstId = ctx.instanceId
+    ? String(ctx.instanceId)
+    : execution.funnel.instanceId || undefined;
+  const instance = resolvedInstId
+    ? await prisma.instance.findUnique({ where: { id: resolvedInstId } })
     : await prisma.instance.findFirst({ where: { status: 'connected' } });
 
   if (currentNode.type === 'content' && instance) {
@@ -202,10 +261,22 @@ export async function stepFunnelExecution(
       if (kind === 'text') {
         const text = renderMessageTemplate(String(item.text || ''), templateVars);
         await provider.sendText(instance.apiToken, { to: execution.contact.phone, text });
-      } else if (kind === 'audio' || kind === 'ptt' || kind === 'image' || kind === 'video') {
+      } else if (
+        kind === 'audio' ||
+        kind === 'ptt' ||
+        kind === 'image' ||
+        kind === 'video' ||
+        kind === 'document' ||
+        kind === 'file'
+      ) {
         await provider.sendMedia(instance.apiToken, {
           to: execution.contact.phone,
-          type: kind === 'audio' ? 'ptt' : (kind as 'ptt' | 'image' | 'video'),
+          type:
+            kind === 'audio'
+              ? 'ptt'
+              : kind === 'file'
+                ? 'document'
+                : (kind as 'ptt' | 'image' | 'video' | 'document'),
           fileUrl: String(item.fileUrl || ''),
           caption: item.text ? renderMessageTemplate(String(item.text), templateVars) : undefined,
         });
@@ -219,25 +290,25 @@ export async function stepFunnelExecution(
       : [];
     if (choices.length > 0) {
       const mode = String(currentNode.data.buttonMode || 'poll');
+      const promptText = String(currentNode.data.choicePrompt || 'Escolha uma opção:');
       if (mode === 'text_menu') {
         await provider.sendText(instance.apiToken, {
           to: execution.contact.phone,
-          text: formatMenuFallbackText('Escolha uma opção:', choices),
+          text: formatMenuFallbackText(promptText, choices),
         });
       } else {
         await provider.sendMenu(instance.apiToken, {
           to: execution.contact.phone,
           type: mode === 'native_buttons' ? 'button' : 'poll',
-          text: 'Escolha uma opção:',
+          text: promptText,
           choices,
         });
       }
     }
-    if (currentNode.data.waitForReply) {
-      const nextNodeId = resolveNextNodeId(currentNode, edges);
+    if (currentNode.data.waitForReply || choices.length > 0) {
       await prisma.funnelExecution.update({
         where: { id: execution.id },
-        data: { status: 'waiting_reply', currentNodeId: nextNodeId },
+        data: { status: 'waiting_reply', currentNodeId: currentNode.id },
       });
       return;
     }
@@ -275,11 +346,10 @@ export async function stepFunnelExecution(
       });
     }
 
-    if (currentNode.data.waitForReply) {
-      const nextNodeId = resolveNextNodeId(currentNode, edges);
+    if (currentNode.data.waitForReply || choices.length > 0) {
       await prisma.funnelExecution.update({
         where: { id: execution.id },
-        data: { status: 'waiting_reply', currentNodeId: nextNodeId },
+        data: { status: 'waiting_reply', currentNodeId: currentNode.id },
       });
       return;
     }
@@ -388,7 +458,7 @@ export async function stepFunnelExecution(
             .sendText(campaign.instance.apiToken, {
               to: group.groupJid,
               text,
-              mentions: mentionAll ? '@todos' : undefined,
+              mentions: mentionAll ? 'all' : undefined,
             })
             .catch(() => {});
         }

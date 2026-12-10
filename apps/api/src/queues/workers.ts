@@ -151,7 +151,7 @@ export const schedulerWorker = new Worker(
           await prisma.whatsappGroup.update({ where: { id: group.id }, data: { isClosed: close } });
         } else if (action.actionType === 'send_message') {
           const msgType = String(payload.messageType || 'text');
-          const mentions = payload.mentionAll ? '@todos' : undefined;
+          const mentions = payload.mentionAll ? 'all' : undefined;
           const text = String(payload.text || '');
 
           if (msgType === 'text') {
@@ -180,6 +180,29 @@ export const schedulerWorker = new Worker(
         where: { id: action.id },
         data: { status: 'done', executedAt: new Date() },
       });
+
+      if (action.recurrenceRule === 'daily' || action.recurrenceRule === 'weekdays') {
+        const nextDate = new Date(action.scheduledFor);
+        nextDate.setDate(nextDate.getDate() + 1);
+        if (action.recurrenceRule === 'weekdays') {
+          while (nextDate.getDay() === 0 || nextDate.getDay() === 6) {
+            nextDate.setDate(nextDate.getDate() + 1);
+          }
+        }
+        const nextAction = await prisma.scheduledAction.create({
+          data: {
+            campaignId: action.campaignId,
+            actionType: action.actionType,
+            payload: action.payload as object,
+            scheduledFor: nextDate,
+            recurrenceRule: action.recurrenceRule,
+            status: 'pending',
+          },
+        });
+        const { schedulerQueue } = await import('./queues.js');
+        const delay = Math.max(1000, nextDate.getTime() - Date.now());
+        await schedulerQueue.add('execute-scheduled', { scheduledActionId: nextAction.id }, { delay });
+      }
     } catch (err) {
       await prisma.scheduledAction.update({
         where: { id: action.id },

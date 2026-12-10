@@ -8,6 +8,7 @@ const createScheduleSchema = z.object({
   campaignId: z.string().uuid(),
   actionType: z.enum(['send_message', 'open_group', 'close_group', 'update_meta']),
   scheduledFor: z.string().datetime(),
+  recurrenceRule: z.enum(['none', 'daily', 'weekdays']).optional(),
   payload: z.object({
     messageType: z.enum(['text', 'image', 'video', 'audio', 'ptt', 'document', 'poll', 'menu']).optional(),
     text: z.string().optional(),
@@ -37,12 +38,17 @@ export async function schedulerRoutes(app: FastifyInstance) {
 
     const scheduledDate = new Date(parsed.data.scheduledFor);
     const delayMs = Math.max(0, scheduledDate.getTime() - Date.now());
+    const rec =
+      parsed.data.recurrenceRule && parsed.data.recurrenceRule !== 'none'
+        ? parsed.data.recurrenceRule
+        : null;
 
     const schedule = await prisma.scheduledAction.create({
       data: {
         campaignId: parsed.data.campaignId,
         actionType: parsed.data.actionType,
         scheduledFor: scheduledDate,
+        recurrenceRule: rec,
         payload: parsed.data.payload,
         status: 'pending',
       },

@@ -1,13 +1,17 @@
+import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma } from '../../lib/prisma.js';
 import { authenticate } from '../auth/auth.guard.js';
-import { startFunnelExecution } from './funnel-engine.js';
+import { funnelQueue } from '../../queues/queues.js';
+import { cancelFunnelExecutionJobs, startFunnelExecution } from './funnel-engine.js';
 
 const saveFunnelSchema = z.object({
   name: z.string().min(2).max(100),
   folder: z.string().min(1).max(60).default('Geral'),
   campaignId: z.string().uuid().nullable().optional(),
+  instanceId: z.string().uuid().nullable().optional(),
+  productFilter: z.string().nullable().optional(),
   triggerType: z.string().default('manual'),
   triggerKey: z.string().optional(),
   active: z.boolean().default(true),
@@ -57,19 +61,76 @@ export async function funnelsRoutes(app: FastifyInstance) {
 
   app.get('/api/funnels/:id', async (request, reply) => {
     const { id } = request.params as { id: string };
-    const funnel = await prisma.funnel.findUnique({
+    let funnel = await prisma.funnel.findUnique({
       where: { id },
       include: { nodes: true, edges: true },
     });
     if (!funnel) return reply.code(404).send({ error: 'Funil não encontrado' });
+    if (!funnel.webhookToken) {
+      funnel = await prisma.funnel.update({
+        where: { id },
+        data: { webhookToken: crypto.randomBytes(12).toString('hex') },
+        include: { nodes: true, edges: true },
+      });
+    }
     return { funnel };
+  });
+
+  app.get('/api/funnels/:id/executions', async (request) => {
+    const { id } = request.params as { id: string };
+    const executions = await prisma.funnelExecution.findMany({
+      where: { funnelId: id },
+      orderBy: { updatedAt: 'desc' },
+      take: 100,
+      include: { contact: { select: { id: true, name: true, phone: true } } },
+    });
+    return { executions };
+  });
+
+  app.post('/api/funnels/:id/executions/:execId/:action', async (request, reply) => {
+    const { id, execId, action } = request.params as {
+      id: string;
+      execId: string;
+      action: 'pause' | 'resume' | 'cancel';
+    };
+    const exec = await prisma.funnelExecution.findFirst({
+      where: { id: execId, funnelId: id },
+    });
+    if (!exec) return reply.code(404).send({ error: 'Execução não encontrada' });
+
+    if (action === 'pause') {
+      await cancelFunnelExecutionJobs(exec.id);
+      const updated = await prisma.funnelExecution.update({
+        where: { id: exec.id },
+        data: { status: 'paused' },
+      });
+      return { execution: updated };
+    }
+    if (action === 'cancel') {
+      await cancelFunnelExecutionJobs(exec.id);
+      const updated = await prisma.funnelExecution.update({
+        where: { id: exec.id },
+        data: { status: 'completed' },
+      });
+      return { execution: updated };
+    }
+    if (action === 'resume') {
+      const updated = await prisma.funnelExecution.update({
+        where: { id: exec.id },
+        data: { status: 'running' },
+      });
+      await funnelQueue.add('step-funnel', { executionId: exec.id });
+      return { execution: updated };
+    }
+    return reply.code(400).send({ error: 'Ação inválida' });
   });
 
   app.post('/api/funnels', async (request, reply) => {
     const parsed = saveFunnelSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
 
-    const { name, folder, campaignId, triggerType, triggerKey, active, nodes, edges } = parsed.data;
+    const { name, folder, campaignId, instanceId, productFilter, triggerType, triggerKey, active, nodes, edges } =
+      parsed.data;
     const nodeIdMap = new Map(nodes.map((n) => [n.id, crypto.randomUUID()]));
 
     const funnel = await prisma.funnel.create({
@@ -77,6 +138,9 @@ export async function funnelsRoutes(app: FastifyInstance) {
         name,
         folder,
         campaignId: campaignId ?? null,
+        instanceId: instanceId ?? null,
+        productFilter: productFilter ?? null,
+        webhookToken: crypto.randomBytes(12).toString('hex'),
         triggerType,
         triggerKey,
         active,
@@ -112,7 +176,8 @@ export async function funnelsRoutes(app: FastifyInstance) {
     const existing = await prisma.funnel.findUnique({ where: { id } });
     if (!existing) return reply.code(404).send({ error: 'Funil não encontrado' });
 
-    const { name, folder, campaignId, triggerType, triggerKey, active, nodes, edges } = parsed.data;
+    const { name, folder, campaignId, instanceId, productFilter, triggerType, triggerKey, active, nodes, edges } =
+      parsed.data;
 
     await prisma.$transaction([
       prisma.funnelEdge.deleteMany({ where: { funnelId: id } }),
@@ -123,6 +188,9 @@ export async function funnelsRoutes(app: FastifyInstance) {
           name,
           folder,
           campaignId: campaignId ?? null,
+          instanceId: instanceId ?? null,
+          productFilter: productFilter ?? null,
+          webhookToken: existing.webhookToken || crypto.randomBytes(12).toString('hex'),
           triggerType,
           triggerKey,
           active,

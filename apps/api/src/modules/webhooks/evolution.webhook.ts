@@ -135,11 +135,17 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
     if (event.includes('messages.upsert') && data.key && !data.key.fromMe) {
       const remoteJid = data.key.remoteJid || '';
       const isGroup = remoteJid.endsWith('@g.us');
+      const msgAny = data.message as Record<string, unknown> | undefined;
+      const pollUpdate = msgAny?.pollUpdateMessage as
+        | { vote?: { selectedOptions?: Array<{ name?: string }> } }
+        | undefined;
+      const pollChoice = pollUpdate?.vote?.selectedOptions?.[0]?.name || '';
       const text = (
         data.message?.conversation ||
         data.message?.extendedTextMessage?.text ||
         data.message?.imageMessage?.caption ||
         data.message?.videoMessage?.caption ||
+        pollChoice ||
         ''
       ).trim();
 
@@ -204,7 +210,7 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
               where: { active: true, triggerType: 'keyword' },
             });
             const matched = keywordFunnels.find(
-              (f) => f.triggerKey && text.toLowerCase().includes(f.triggerKey.toLowerCase()),
+              (f) => !f.triggerKey || text.toLowerCase().includes(f.triggerKey.toLowerCase()),
             );
             if (matched) {
               const inst = instanceName

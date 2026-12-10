@@ -13,8 +13,12 @@ export function renderMessageTemplate(
   template: string,
   variables: Record<string, string | undefined> = {},
 ): string {
+  const enriched: Record<string, string | undefined> = { ...variables };
+  if (!enriched.primeiro_nome && enriched.nome) {
+    enriched.primeiro_nome = enriched.nome.trim().split(/\s+/)[0] || enriched.nome;
+  }
   let output = template;
-  for (const [key, value] of Object.entries(variables)) {
+  for (const [key, value] of Object.entries(enriched)) {
     const regex = new RegExp(`\\{\\{\\s*${key}\\s*\\}\\}`, 'gi');
     output = output.replace(regex, value ?? '');
   }

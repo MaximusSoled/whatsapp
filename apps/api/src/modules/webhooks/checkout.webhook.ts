@@ -159,15 +159,23 @@ export async function checkoutWebhookRoutes(app: FastifyInstance) {
       },
     });
 
-    // Regra de Ouro DevFunil: Compra aprovada para automaticamente funis de recuperação em andamento
+    // Regra de Ouro DevFunil: Compra aprovada para automaticamente funis de recuperação em andamento e limpa fila
     if (normalized.eventType === 'purchase_approved') {
-      await prisma.funnelExecution.updateMany({
+      const activeExecs = await prisma.funnelExecution.findMany({
         where: {
           contactId: contact.id,
-          status: { in: ['running', 'waiting_delay', 'waiting_reply'] },
+          status: { in: ['running', 'waiting_delay', 'waiting_reply', 'paused'] },
         },
-        data: { status: 'completed' },
+        select: { id: true },
       });
+      if (activeExecs.length > 0) {
+        await prisma.funnelExecution.updateMany({
+          where: { id: { in: activeExecs.map((e) => e.id) } },
+          data: { status: 'completed' },
+        });
+        const { cancelFunnelExecutionJobs } = await import('../funnels/funnel-engine.js');
+        await Promise.all(activeExecs.map((e) => cancelFunnelExecutionJobs(e.id)));
+      }
     }
 
     const triggerMap: Record<CheckoutEventType, string> = {
@@ -184,6 +192,12 @@ export async function checkoutWebhookRoutes(app: FastifyInstance) {
         where: { active: true, triggerType },
       });
       for (const funnel of funnels) {
+        if (
+          funnel.productFilter &&
+          !(normalized.productName || '').toLowerCase().includes(funnel.productFilter.toLowerCase())
+        ) {
+          continue;
+        }
         await startFunnelExecution(funnel.id, contact.id);
       }
     }
@@ -193,5 +207,53 @@ export async function checkoutWebhookRoutes(app: FastifyInstance) {
       provider,
       eventType: normalized.eventType,
     });
+  });
+
+  // Webhook único isolado por Funil (padrão DevFunil: /api/webhooks/funnel/:token)
+  app.post('/api/webhooks/funnel/:token', async (request, reply) => {
+    const { token } = request.params as { token: string };
+    const funnel = await prisma.funnel.findUnique({ where: { webhookToken: token } });
+    if (!funnel || !funnel.active) {
+      return reply.code(404).send({ error: 'Funil não encontrado ou inativo' });
+    }
+
+    const body = (request.body || {}) as Record<string, unknown>;
+    const normalized = normalizeCheckoutPayload('generic', body);
+    const rawPhone =
+      normalized.phone ||
+      String(body.phone || body.telefone || body.whatsapp || '').replace(/\D/g, '');
+    if (!rawPhone) {
+      return reply.code(400).send({ error: 'Telefone/WhatsApp não encontrado no payload' });
+    }
+
+    const contact = await prisma.contact.upsert({
+      where: { phone: rawPhone },
+      update: {
+        ...(normalized.name ? { name: normalized.name } : {}),
+        ...(normalized.email ? { email: normalized.email } : {}),
+        lastEventAt: new Date(),
+        metadata: {
+          produto: normalized.productName || body.produto || undefined,
+          pix_copia_cola: normalized.pixCode || body.pix_copia_cola || undefined,
+          link_boleto: normalized.boletoUrl || body.link_boleto || undefined,
+          checkout_url: normalized.checkoutUrl || body.checkout_url || undefined,
+        },
+      },
+      create: {
+        phone: rawPhone,
+        name: normalized.name || (body.nome ? String(body.nome) : undefined),
+        email: normalized.email,
+        origin: 'funnel_webhook',
+        metadata: {
+          produto: normalized.productName || body.produto || undefined,
+          pix_copia_cola: normalized.pixCode || body.pix_copia_cola || undefined,
+          link_boleto: normalized.boletoUrl || body.link_boleto || undefined,
+          checkout_url: normalized.checkoutUrl || body.checkoutUrl || undefined,
+        },
+      },
+    });
+
+    const exec = await startFunnelExecution(funnel.id, contact.id);
+    return reply.code(200).send({ received: true, funnelId: funnel.id, executionId: exec?.id || null });
   });
 }

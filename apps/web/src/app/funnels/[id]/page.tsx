@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import {
@@ -44,6 +44,10 @@ import {
   Mic,
   X,
   Users,
+  Activity,
+  Pause,
+  Square,
+  Copy,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import {
@@ -57,6 +61,7 @@ const nodeTypes = { custom: FunnelNodeCard };
 function resolvePreviewSpintax(text: string): string {
   return text
     .replace(/\{\{nome\}\}/gi, 'Mariana')
+    .replace(/\{\{primeiro_nome\}\}/gi, 'Mariana')
     .replace(/\{\{produto\}\}/gi, 'Curso VIP')
     .replace(/\{\{pix_copia_cola\}\}/gi, '00020126580014BR.GOV.BCB.PIX...')
     .replace(/\{([^{}]+\|[^{}]+)\}/g, (_m, group: string) => group.split('|')[0] ?? '');
@@ -69,7 +74,11 @@ export default function FunnelEditorPage() {
   const [triggerType, setTriggerType] = useState('keyword');
   const [triggerKey, setTriggerKey] = useState('');
   const [campaignId, setCampaignId] = useState<string | null>(null);
+  const [instanceId, setInstanceId] = useState<string | null>(null);
+  const [webhookToken, setWebhookToken] = useState<string>('');
+  const [productFilter, setProductFilter] = useState<string>('');
   const [campaigns, setCampaigns] = useState<Array<{ id: string; name: string }>>([]);
+  const [instances, setInstances] = useState<Array<{ id: string; name: string; status: string }>>([]);
   const [remoteGroups, setRemoteGroups] = useState<
     Array<{ groupJid: string; name: string; memberCount: number }>
   >([]);
@@ -91,6 +100,18 @@ export default function FunnelEditorPage() {
     nodeId?: string;
   } | null>(null);
   const [uploadingStepId, setUploadingStepId] = useState<string | null>(null);
+  const [recordingStepId, setRecordingStepId] = useState<string | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const [execModalOpen, setExecModalOpen] = useState(false);
+  const [loadingExecs, setLoadingExecs] = useState(false);
+  const [executions, setExecutions] = useState<
+    Array<{
+      id: string;
+      status: string;
+      updatedAt: string;
+      contact: { id: string; name?: string | null; phone: string };
+    }>
+  >([]);
   const [simMessages, setSimMessages] = useState<Array<{ from: 'bot' | 'user'; text: string }>>([]);
   const [simNodeId, setSimNodeId] = useState<string | null>(null);
   const [simInput, setSimInput] = useState('');
@@ -105,6 +126,9 @@ export default function FunnelEditorPage() {
         triggerType: string;
         triggerKey?: string;
         campaignId?: string | null;
+        instanceId?: string | null;
+        webhookToken?: string | null;
+        productFilter?: string | null;
         active: boolean;
         nodes: Array<{
           id: string;
@@ -126,6 +150,9 @@ export default function FunnelEditorPage() {
       setTriggerType(res.funnel.triggerType);
       setTriggerKey(res.funnel.triggerKey || '');
       setCampaignId(res.funnel.campaignId || null);
+      setInstanceId(res.funnel.instanceId || null);
+      setWebhookToken(res.funnel.webhookToken || '');
+      setProductFilter(res.funnel.productFilter || '');
       setActive(res.funnel.active);
       const loadedNodes = res.funnel.nodes.map((n, idx) => ({
         id: n.id,
@@ -164,6 +191,7 @@ export default function FunnelEditorPage() {
 
     apiFetch<{ instances: Array<{ id: string; name: string; status: string }> }>('/api/instances')
       .then((res) => {
+        setInstances(res.instances || []);
         const connected =
           res.instances.find((inst) => inst.status === 'connected') || res.instances[0];
         if (!connected) return;
@@ -339,10 +367,12 @@ export default function FunnelEditorPage() {
         triggerType,
         triggerKey: triggerKey || undefined,
         campaignId: campaignId || null,
+        instanceId: instanceId || null,
+        productFilter: productFilter.trim() || null,
         active,
         nodes: nodes.map((n) => ({
           id: n.id,
-          type: n.data.nodeType === 'content' ? 'message' : n.data.nodeType,
+          type: n.data.nodeType,
           label: n.data.label,
           position: n.position,
           data: n.data,
@@ -356,6 +386,74 @@ export default function FunnelEditorPage() {
     });
     setFeedback('Salvo!');
     setTimeout(() => setFeedback(''), 2000);
+  }
+
+  async function loadExecutions() {
+    setExecModalOpen(true);
+    setLoadingExecs(true);
+    try {
+      const res = await apiFetch<{ executions: typeof executions }>(`/api/funnels/${id}/executions`);
+      setExecutions(res.executions || []);
+    } finally {
+      setLoadingExecs(false);
+    }
+  }
+
+  async function handleExecutionAction(execId: string, action: 'pause' | 'resume' | 'cancel') {
+    await apiFetch(`/api/funnels/${id}/executions/${execId}/${action}`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    await loadExecutions();
+  }
+
+  async function toggleRecordAudio(stepId: string) {
+    if (recordingStepId === stepId && mediaRecorderRef.current) {
+      mediaRecorderRef.current.stop();
+      setRecordingStepId(null);
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const chunks: Blob[] = [];
+      const recorder = new MediaRecorder(stream);
+      recorder.ondataavailable = (e) => {
+        if (e.data.size > 0) chunks.push(e.data);
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(chunks, { type: 'audio/ogg; codecs=opus' });
+        setUploadingStepId(stepId);
+        try {
+          const dataBase64 = await new Promise<string>((resolve, reject) => {
+            const r = new FileReader();
+            r.onload = () => resolve(String(r.result));
+            r.onerror = reject;
+            r.readAsDataURL(blob);
+          });
+          const res = await apiFetch<{ url: string }>('/api/uploads', {
+            method: 'POST',
+            body: JSON.stringify({
+              filename: `gravacao-${Date.now()}.ogg`,
+              mimeType: 'audio/ogg',
+              dataBase64,
+            }),
+          });
+          const fullUrl = res.url.startsWith('http')
+            ? res.url
+            : `${window.location.origin}${res.url}`;
+          updateContentStep(stepId, { fileUrl: fullUrl, fileName: 'Áudio gravado na hora.ogg' });
+        } finally {
+          setUploadingStepId(null);
+        }
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setRecordingStepId(stepId);
+    } catch {
+      setFeedback('Permita o microfone no navegador para gravar PTT.');
+      setTimeout(() => setFeedback(''), 3000);
+    }
   }
 
   function autoOrganizeNodes() {
@@ -546,6 +644,12 @@ export default function FunnelEditorPage() {
             }`}
           >
             {active ? '● Ativo' : '○ Pausado'}
+          </button>
+          <button
+            onClick={loadExecutions}
+            className="flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+          >
+            <Activity className="h-3.5 w-3.5 text-emerald-400" /> Ao Vivo
           </button>
           <button
             onClick={startSimulator}
@@ -1064,12 +1168,71 @@ export default function FunnelEditorPage() {
                       </div>
                     )}
 
+                    <div>
+                      <label className="text-xs font-medium text-zinc-400">
+                        Chip (WhatsApp) que envia este funil
+                      </label>
+                      <select
+                        value={instanceId || ''}
+                        onChange={(e) => setInstanceId(e.target.value || null)}
+                        className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500"
+                      >
+                        <option value="">Automático (primeiro chip conectado)</option>
+                        {instances.map((inst) => (
+                          <option key={inst.id} value={inst.id}>
+                            📱 {inst.name} ({inst.status})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
                     {triggerType.startsWith('checkout_') && (
-                      <div className="rounded-lg border border-zinc-800 bg-[#09090b] p-2.5 text-[11px] text-zinc-400">
-                        <p className="font-medium text-zinc-300">Webhook Hotmart / Kiwify / Eduzz:</p>
-                        <p className="mt-1 break-all font-mono text-emerald-400">
-                          https://api.fluxohub.tech/api/webhooks/checkout
-                        </p>
+                      <div className="space-y-2.5 rounded-lg border border-zinc-800 bg-[#09090b] p-3 text-[11px] text-zinc-400">
+                        <div>
+                          <p className="font-medium text-zinc-300">
+                            URL Única deste Funil (Hotmart / Kiwify / Eduzz / Make):
+                          </p>
+                          <div className="mt-1.5 flex items-center gap-1.5">
+                            <code className="flex-1 break-all rounded bg-zinc-950 px-2 py-1.5 font-mono text-[10px] text-emerald-400">
+                              {`${typeof window !== 'undefined' ? window.location.origin : 'https://zap.fluxohub.tech'}${
+                                webhookToken
+                                  ? `/api/webhooks/funnel/${webhookToken}`
+                                  : '/api/webhooks/checkout/hotmart'
+                              }`}
+                            </code>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const base =
+                                  typeof window !== 'undefined'
+                                    ? window.location.origin
+                                    : 'https://zap.fluxohub.tech';
+                                const url = webhookToken
+                                  ? `${base}/api/webhooks/funnel/${webhookToken}`
+                                  : `${base}/api/webhooks/checkout/hotmart`;
+                                navigator.clipboard.writeText(url);
+                                setFeedback('Webhook copiado!');
+                                setTimeout(() => setFeedback(''), 2000);
+                              }}
+                              className="rounded border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-300 hover:bg-zinc-800"
+                              title="Copiar Webhook"
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                        <div>
+                          <label className="text-[11px] font-medium text-zinc-400">
+                            Filtrar por Produto (opcional)
+                          </label>
+                          <input
+                            type="text"
+                            value={productFilter}
+                            onChange={(e) => setProductFilter(e.target.value)}
+                            placeholder="Ex: Mentoria VIP (vazio = qualquer produto)"
+                            className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 outline-none focus:border-emerald-500"
+                          />
+                        </div>
                       </div>
                     )}
                   </div>
@@ -1240,6 +1403,25 @@ export default function FunnelEditorPage() {
                         >
                           <Plus className="h-3.5 w-3.5" /> Adicionar botão
                         </button>
+
+                        {choices.length > 0 && (
+                          <div className="rounded-xl border border-zinc-800 bg-[#09090b] p-2.5 space-y-1.5">
+                            <label className="text-[11px] font-medium text-zinc-400">
+                              Formato de envio no WhatsApp
+                            </label>
+                            <select
+                              value={String(selectedNode.data.buttonMode || 'poll')}
+                              onChange={(e) => updateSelectedData('buttonMode', e.target.value)}
+                              className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100 outline-none focus:border-emerald-500"
+                            >
+                              <option value="poll">📊 Enquete Interativa (100% no QR Code)</option>
+                              <option value="text_menu">🔢 Menu Numérico (1, 2, 3)</option>
+                            </select>
+                            <p className="text-[10px] text-zinc-500">
+                              Enquetes funcionam perfeitamente no celular via QR Code (Baileys).
+                            </p>
+                          </div>
+                        )}
                       </div>
 
                       {/* Entrada do usuário Toggle */}
@@ -1339,6 +1521,22 @@ export default function FunnelEditorPage() {
                                   alt={item.fileName || 'Preview'}
                                   className="h-24 w-full rounded-lg border border-zinc-800 object-cover"
                                 />
+                              )}
+                              {item.kind === 'ptt' && (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleRecordAudio(item.id)}
+                                  className={`flex w-full items-center justify-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition ${
+                                    recordingStepId === item.id
+                                      ? 'border-rose-500 bg-rose-500/20 text-rose-300 animate-pulse'
+                                      : 'border-purple-500/30 bg-purple-500/10 text-purple-300 hover:bg-purple-500/20'
+                                  }`}
+                                >
+                                  <Mic className="h-3.5 w-3.5" />
+                                  {recordingStepId === item.id
+                                    ? 'Parar e Salvar Áudio PTT'
+                                    : 'Gravar Áudio PTT pelo Microfone'}
+                                </button>
                               )}
                               <label className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-zinc-700 bg-[#09090b] px-3 py-2 text-xs text-zinc-300 hover:border-emerald-500/50 hover:text-emerald-400">
                                 <Upload className="h-3.5 w-3.5" />
@@ -1615,6 +1813,81 @@ export default function FunnelEditorPage() {
         </aside>
         )}
       </div>
+
+      {execModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-xl rounded-2xl border border-zinc-800 bg-[#111113] p-5 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-zinc-800 pb-3">
+              <div>
+                <h3 className="text-sm font-semibold text-zinc-100">Monitoramento Ao Vivo</h3>
+                <p className="text-[11px] text-zinc-500">
+                  Pause, retome ou encerre leads que estão rodando neste funil.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setExecModalOpen(false)}
+                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="my-4 max-h-80 space-y-2 overflow-y-auto pr-1">
+              {loadingExecs ? (
+                <p className="py-6 text-center text-xs text-zinc-400">Carregando execuções...</p>
+              ) : executions.length === 0 ? (
+                <p className="py-6 text-center text-xs text-zinc-500">
+                  Nenhuma execução registrada neste funil ainda.
+                </p>
+              ) : (
+                executions.map((ex) => (
+                  <div
+                    key={ex.id}
+                    className="flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-medium text-zinc-100">
+                        {ex.contact.name || ex.contact.phone}
+                      </p>
+                      <p className="font-mono text-[10px] text-zinc-500">
+                        {ex.contact.phone} · {ex.status}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {ex.status === 'paused' ? (
+                        <button
+                          type="button"
+                          onClick={() => handleExecutionAction(ex.id, 'resume')}
+                          className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[11px] text-emerald-300 hover:bg-emerald-500/20"
+                        >
+                          <Play className="h-3 w-3" /> Retomar
+                        </button>
+                      ) : ex.status !== 'completed' && ex.status !== 'failed' ? (
+                        <button
+                          type="button"
+                          onClick={() => handleExecutionAction(ex.id, 'pause')}
+                          className="inline-flex items-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-300 hover:bg-amber-500/20"
+                        >
+                          <Pause className="h-3 w-3" /> Pausar
+                        </button>
+                      ) : null}
+                      {ex.status !== 'completed' && ex.status !== 'failed' && (
+                        <button
+                          type="button"
+                          onClick={() => handleExecutionAction(ex.id, 'cancel')}
+                          className="inline-flex items-center gap-1 rounded-md border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-[11px] text-rose-300 hover:bg-rose-500/20"
+                        >
+                          <Square className="h-3 w-3" /> Encerrar
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

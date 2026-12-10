@@ -56,6 +56,7 @@ enum FunnelExecutionStatus {
   running
   waiting_reply
   waiting_delay
+  paused
   completed
   failed
 }
@@ -82,6 +83,8 @@ model Instance {
 model Campaign {
   id                 String         @id @default(uuid())
   name               String
+  description        String?
+  photoUrl           String?        @map("photo_url")
   instanceId         String         @map("instance_id")
   status             CampaignStatus @default(draft)
   maxMembersPerGroup Int            @default(1000) @map("max_members_per_group")
@@ -138,12 +141,13 @@ model RedirectLink {
 }
 
 model ScheduledAction {
-  id           String              @id @default(uuid())
-  campaignId   String              @map("campaign_id")
-  actionType   ScheduledActionType @map("action_type")
-  payload      Json
-  scheduledFor DateTime            @map("scheduled_for")
-  status       JobStatus           @default(pending)
+  id             String              @id @default(uuid())
+  campaignId     String              @map("campaign_id")
+  actionType     ScheduledActionType @map("action_type")
+  payload        Json
+  scheduledFor   DateTime            @map("scheduled_for")
+  recurrenceRule String?             @map("recurrence_rule")
+  status         JobStatus           @default(pending)
   errorMessage String?             @map("error_message")
   executedAt   DateTime?           @map("executed_at")
   createdAt    DateTime            @default(now()) @map("created_at")
@@ -222,15 +226,18 @@ model BroadcastItem {
 }
 
 model Funnel {
-  id          String   @id @default(uuid())
-  name        String
-  folder      String   @default("Geral")
-  campaignId  String?  @map("campaign_id")
-  triggerType String   @default("manual") @map("trigger_type")
-  triggerKey  String?  @map("trigger_key")
-  active      Boolean  @default(true)
-  createdAt   DateTime @default(now()) @map("created_at")
-  updatedAt   DateTime @updatedAt @map("updated_at")
+  id            String   @id @default(uuid())
+  name          String
+  folder        String   @default("Geral")
+  campaignId    String?  @map("campaign_id")
+  instanceId    String?  @map("instance_id")
+  webhookToken  String?  @unique @map("webhook_token")
+  productFilter String?  @map("product_filter")
+  triggerType   String   @default("manual") @map("trigger_type")
+  triggerKey    String?  @map("trigger_key")
+  active        Boolean  @default(true)
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
 
   nodes      FunnelNode[]
   edges      FunnelEdge[]

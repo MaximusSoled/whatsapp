@@ -1,6 +1,6 @@
 const ENV_API_URL = process.env.NEXT_PUBLIC_API_URL || '';
 
-function getApiBaseUrl(): string {
+export function getApiBaseUrl(): string {
   if (typeof window !== 'undefined' && window.location.protocol === 'https:') {
     return '';
   }

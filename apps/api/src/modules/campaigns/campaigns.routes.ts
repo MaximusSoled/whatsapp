@@ -381,6 +381,69 @@ export async function campaignsRoutes(app: FastifyInstance) {
       .send(rows.join('\n'));
   });
 
+  app.get('/api/campaigns/:id/duplicates', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const campaign = await prisma.campaign.findUnique({
+      where: { id },
+      include: { instance: true, groups: { orderBy: { sortOrder: 'asc' } } },
+    });
+    if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
+
+    const provider = getProvider(campaign.instance.provider);
+    const phoneGroups = new Map<string, Array<{ groupId: string; groupJid: string; name: string }>>();
+
+    for (const group of campaign.groups) {
+      const phones = await provider
+        .getGroupParticipants(campaign.instance.apiToken, group.groupJid)
+        .catch(() => [] as string[]);
+      for (const phone of phones) {
+        const list = phoneGroups.get(phone) || [];
+        list.push({ groupId: group.id, groupJid: group.groupJid, name: group.name });
+        phoneGroups.set(phone, list);
+      }
+    }
+
+    const duplicates = Array.from(phoneGroups.entries())
+      .filter(([, groups]) => groups.length > 1)
+      .map(([phone, groups]) => ({ phone, groups }));
+
+    return { duplicates, totalDuplicates: duplicates.length };
+  });
+
+  app.post('/api/campaigns/:id/duplicates/remove', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const { phone, groupJid } = (request.body || {}) as { phone?: string; groupJid?: string };
+    if (!phone || !groupJid) return reply.code(400).send({ error: 'phone e groupJid obrigatórios' });
+
+    const campaign = await prisma.campaign.findUnique({
+      where: { id },
+      include: { instance: true },
+    });
+    if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
+
+    const provider = getProvider(campaign.instance.provider);
+    await provider.removeGroupParticipant(campaign.instance.apiToken, groupJid, phone);
+    return { ok: true };
+  });
+
+  app.patch('/api/campaigns/:id/lists', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const { whitelistPhones, blacklistPhones, antiSpamEnabled } = (request.body || {}) as {
+      whitelistPhones?: string[];
+      blacklistPhones?: string[];
+      antiSpamEnabled?: boolean;
+    };
+    const updated = await prisma.campaign.update({
+      where: { id },
+      data: {
+        ...(whitelistPhones !== undefined ? { whitelistPhones } : {}),
+        ...(blacklistPhones !== undefined ? { blacklistPhones } : {}),
+        ...(antiSpamEnabled !== undefined ? { antiSpamEnabled } : {}),
+      },
+    });
+    return { campaign: updated };
+  });
+
   app.delete('/api/campaigns/:id', async (request, reply) => {
     const { id } = request.params as { id: string };
     const existing = await prisma.campaign.findUnique({
