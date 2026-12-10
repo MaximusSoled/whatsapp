@@ -13,3 +13,8 @@ zap.fluxohub.tech {
 api.fluxohub.tech {
     reverse_proxy api:3333
 }
+
+capture.fluxohub.tech {
+    reverse_proxy host.docker.internal:7860
+}
+

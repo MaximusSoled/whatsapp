@@ -23,4 +23,33 @@ jobs:
             docker compose --profile prod up -d --build
             docker compose --profile prod restart caddy
             docker exec whatsapp_api npx prisma db push --schema=prisma/schema.prisma --accept-data-loss
+
+            # Deploy Visual Board Capture Server (capture.fluxohub.tech)
+            if [ ! -d /opt/visual-board/.git ]; then
+              git clone https://github.com/MaximusSoled/visual-board.git /opt/visual-board
+            else
+              git -C /opt/visual-board pull origin main
+            fi
+            touch /opt/visual-board/.env
+            cat << 'EOF' > /opt/visual-board/docker-compose.capture.yml
+            services:
+              capture:
+                build:
+                  context: .
+                  dockerfile: server/Dockerfile
+                container_name: visual_board_capture
+                restart: unless-stopped
+                env_file:
+                  - .env
+                ports:
+                  - "127.0.0.1:7860:7860"
+                volumes:
+                  - capture_downloads:/app/downloads
+                environment:
+                  - PORT=7860
+                  - CAPTURE_PORT=7860
+            volumes:
+              capture_downloads:
+            EOF
+            docker compose -f /opt/visual-board/docker-compose.capture.yml up -d --build
             docker image prune -f
