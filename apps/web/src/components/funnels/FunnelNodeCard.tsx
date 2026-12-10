@@ -69,10 +69,15 @@ export interface CustomNodeData extends Record<string, unknown> {
 }
 
 function WhatsAppTextBubble({ text }: { text: string }) {
+  const formatted = (text || '')
+    .replace(/\{([^|}]+)\|[^}]+\}/g, '$1')
+    .replace(/\{\{nome\}\}/gi, 'Maria')
+    .replace(/\{\{primeiro_nome\}\}/gi, 'Maria');
+
   return (
     <div className="ml-3 rounded-lg rounded-tr-none bg-[#005c4b] px-3 py-2 text-[#e9edef] shadow-sm">
       <p className="whitespace-pre-wrap text-[11.5px] leading-relaxed line-clamp-4">
-        {text || 'Digite sua mensagem...'}
+        {formatted || 'Digite sua mensagem...'}
       </p>
       <div className="mt-1 flex items-center justify-end gap-1 text-[9.5px] text-[#8696a0]">
         <span>agora</span>
@@ -186,22 +191,30 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
   const items = Array.isArray(nodeData.items) ? nodeData.items : [];
   const menuChoices = Array.isArray(nodeData.choices) ? nodeData.choices : [];
 
-  // Compact Start Pill
+  // Starting Step Card (ManyChat / Typebot style)
   if (nodeData.nodeType === 'start') {
     return (
       <div
-        className={`group relative flex items-center gap-2.5 rounded-xl border bg-[#18181b] px-4 py-3 text-zinc-100 transition-all ${
+        className={`group relative w-[240px] rounded-xl border bg-[#18181b] text-zinc-100 transition-all ${
           selected
             ? 'border-emerald-500 shadow-[0_0_0_1px_rgba(16,185,129,0.5),0_12px_30px_rgba(0,0,0,0.6)]'
-            : 'border-white/[0.1] shadow-[0_8px_24px_rgba(0,0,0,0.45)] hover:border-white/[0.2]'
+            : 'border-emerald-500/30 shadow-[0_8px_24px_rgba(0,0,0,0.45)] hover:border-emerald-500/60'
         }`}
       >
-        <div className="flex h-6 w-6 items-center justify-center rounded-md bg-emerald-500/15 text-emerald-400">
-          <Zap className="h-3.5 w-3.5" />
+        <div className="flex items-center gap-2 rounded-t-xl border-b border-emerald-500/20 bg-emerald-500/10 px-3.5 py-2">
+          <Zap className="h-3.5 w-3.5 text-emerald-400" />
+          <span className="text-[10.5px] font-bold uppercase tracking-wider text-emerald-400">
+            Gatilho Inicial
+          </span>
         </div>
-        <span className="text-[13px] font-medium text-zinc-100">
-          {nodeData.label || 'Início'}
-        </span>
+        <div className="px-3.5 py-2.5">
+          <p className="text-[13px] font-semibold text-zinc-100">
+            {nodeData.label || 'Início do Fluxo'}
+          </p>
+          <p className="mt-0.5 text-[11px] text-zinc-500">
+            Arraste a bolinha verde para conectar →
+          </p>
+        </div>
         <Handle
           type="source"
           position={Position.Right}

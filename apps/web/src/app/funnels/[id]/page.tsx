@@ -170,15 +170,33 @@ export default function FunnelEditorPage() {
       },
     };
 
+    const anchorNode = nodes.find((n) => n.id === selectedNodeId) || nodes[nodes.length - 1];
+    const pos = anchorNode
+      ? { x: anchorNode.position.x + 340, y: anchorNode.position.y }
+      : { x: 80 + nodes.length * 320, y: 140 };
+
     setNodes((nds) => [
       ...nds,
       {
         id: nid,
         type: 'custom',
-        position: { x: 80 + nds.length * 320, y: 140 },
+        position: pos,
         data: { nodeType, label: defaults[nodeType].label || nodeType, ...defaults[nodeType] },
       },
     ]);
+    if (anchorNode) {
+      setEdges((eds) =>
+        addEdge(
+          {
+            id: `e_${anchorNode.id}_${nid}`,
+            source: anchorNode.id,
+            target: nid,
+            sourceHandle: null,
+          },
+          eds,
+        ),
+      );
+    }
     setSelectedNodeId(nid);
     setRightTab('inspector');
   }
@@ -437,6 +455,17 @@ export default function FunnelEditorPage() {
             onChange={(e) => setName(e.target.value)}
             className="rounded-lg border border-transparent bg-transparent px-2 py-1 text-sm font-semibold text-zinc-100 hover:border-zinc-800 focus:border-emerald-500 focus:bg-zinc-900 focus:outline-none"
           />
+          <select
+            value={triggerType}
+            onChange={(e) => setTriggerType(e.target.value)}
+            className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-300 outline-none"
+          >
+            <option value="keyword">⚡ Gatilho: Palavra-chave</option>
+            <option value="group_join">⚡ Gatilho: Entrou no Grupo</option>
+            <option value="checkout_pix">⚡ Gatilho: PIX Pendente</option>
+            <option value="checkout_abandoned">⚡ Gatilho: Carrinho Abandonado</option>
+            <option value="manual">⚡ Gatilho: Manual / Disparo</option>
+          </select>
         </div>
 
         <div className="flex items-center gap-2">
@@ -476,7 +505,7 @@ export default function FunnelEditorPage() {
       {/* Workspace — Typebot Architecture */}
       <div className="relative flex flex-1 min-h-0">
         {/* Left Compact Block Palette (Typebot style 2-column grid) */}
-        <aside className="w-[248px] shrink-0 overflow-y-auto border-r border-white/[0.08] bg-[#141417] p-3.5 space-y-5">
+        <aside className="w-[268px] shrink-0 overflow-y-auto border-r border-white/[0.08] bg-[#141417] p-3.5 space-y-5">
           <div>
             <p className="mb-2 px-1 text-[10.5px] font-semibold uppercase tracking-wider text-zinc-500">
               Bolhas (Mensagens)
@@ -501,12 +530,16 @@ export default function FunnelEditorPage() {
                       setInspectorOpen(true);
                     } else {
                       const nid = `node_${Date.now().toString(36)}`;
+                      const anchor = nodes.find((n) => n.id === selectedNodeId) || nodes[nodes.length - 1];
+                      const pos = anchor
+                        ? { x: anchor.position.x + 340, y: anchor.position.y }
+                        : { x: 80 + nodes.length * 340, y: 120 };
                       setNodes((nds) => [
                         ...nds,
                         {
                           id: nid,
                           type: 'custom',
-                          position: { x: 80 + nds.length * 340, y: 120 },
+                          position: pos,
                           data: {
                             nodeType: 'content',
                             label: `Grupo #${nds.length}`,
@@ -521,6 +554,19 @@ export default function FunnelEditorPage() {
                           },
                         },
                       ]);
+                      if (anchor) {
+                        setEdges((eds) =>
+                          addEdge(
+                            {
+                              id: `e_${anchor.id}_${nid}`,
+                              source: anchor.id,
+                              target: nid,
+                              sourceHandle: null,
+                            },
+                            eds,
+                          ),
+                        );
+                      }
                       setSelectedNodeId(nid);
                       setRightTab('inspector');
                       setInspectorOpen(true);
@@ -596,7 +642,7 @@ export default function FunnelEditorPage() {
         </aside>
 
         {/* Clean Typebot Dark Canvas */}
-        <div className="dark relative flex-1 bg-[#111113]">
+        <div className="dark relative flex-1 bg-[#0e0e11]">
           <ReactFlow
             nodes={nodes}
             edges={edges}
@@ -604,7 +650,8 @@ export default function FunnelEditorPage() {
             proOptions={{ hideAttribution: true }}
             defaultEdgeOptions={{
               type: 'default',
-              style: { stroke: '#71717a', strokeWidth: 2 },
+              style: { stroke: '#52525b', strokeWidth: 2.2 },
+              markerEnd: { type: MarkerType.ArrowClosed, color: '#71717a', width: 18, height: 18 },
             }}
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
@@ -618,7 +665,7 @@ export default function FunnelEditorPage() {
             fitView
             fitViewOptions={{ maxZoom: 0.95, padding: 0.22 }}
           >
-            <Background variant={BackgroundVariant.Dots} gap={24} size={1.2} color="#27272a" />
+            <Background variant={BackgroundVariant.Dots} gap={20} size={1.5} color="#2e2e38" />
             <MiniMap
               nodeColor="#27272a"
               maskColor="rgba(17, 17, 19, 0.78)"
