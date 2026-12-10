@@ -218,7 +218,7 @@ export async function stepFunnelExecution(
       ? currentNode.data.choices.map(String).filter(Boolean)
       : [];
     if (choices.length > 0) {
-      const mode = String(currentNode.data.buttonMode || 'native_buttons');
+      const mode = String(currentNode.data.buttonMode || 'poll');
       if (mode === 'text_menu') {
         await provider.sendText(instance.apiToken, {
           to: execution.contact.phone,
@@ -227,7 +227,7 @@ export async function stepFunnelExecution(
       } else {
         await provider.sendMenu(instance.apiToken, {
           to: execution.contact.phone,
-          type: mode === 'poll' ? 'poll' : 'button',
+          type: mode === 'native_buttons' ? 'button' : 'poll',
           text: 'Escolha uma opção:',
           choices,
         });

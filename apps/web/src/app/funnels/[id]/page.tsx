@@ -16,6 +16,7 @@ import {
   type Connection,
   type Edge,
   type Node,
+  type ReactFlowInstance,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import {
@@ -76,6 +77,14 @@ export default function FunnelEditorPage() {
   const [rightTab, setRightTab] = useState<'inspector' | 'simulator'>('inspector');
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [showAddMenu, setShowAddMenu] = useState(false);
+  const [rfInstance, setRfInstance] = useState<ReactFlowInstance<Node<CustomNodeData>, Edge> | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    flowX: number;
+    flowY: number;
+    nodeId?: string;
+  } | null>(null);
   const [uploadingStepId, setUploadingStepId] = useState<string | null>(null);
   const [simMessages, setSimMessages] = useState<Array<{ from: 'bot' | 'user'; text: string }>>([]);
   const [simNodeId, setSimNodeId] = useState<string | null>(null);
@@ -147,17 +156,16 @@ export default function FunnelEditorPage() {
     [setEdges],
   );
 
-  function addBlock(nodeType: CustomNodeData['nodeType']) {
+  function addBlock(
+    nodeType: CustomNodeData['nodeType'],
+    atPos?: { x: number; y: number },
+  ) {
     const nid = `n_${Date.now().toString(36)}`;
     const defaults: Record<CustomNodeData['nodeType'], Partial<CustomNodeData>> = {
       start: { label: 'Início' },
       content: {
-        label: 'Sequência 1x1',
-        items: [
-          { id: `i_${Date.now()}`, kind: 'text', text: '{Oi|Olá} {{nome}}! Tudo bem?' },
-          { id: `i_${Date.now() + 1}`, kind: 'delay', seconds: 3 },
-          { id: `i_${Date.now() + 2}`, kind: 'ptt', fileUrl: '' },
-        ],
+        label: 'Enviar mensagem',
+        items: [{ id: `i_${Date.now()}`, kind: 'text', text: '{Oi|Olá} {{nome}}! Tudo bem?' }],
       },
       message: { label: 'Mensagem', text: '{Oi|Olá} {{nome}}!' },
       audio: { label: 'Áudio PTT', fileUrl: '' },
@@ -177,10 +185,14 @@ export default function FunnelEditorPage() {
       },
     };
 
-    const anchorNode = nodes.find((n) => n.id === selectedNodeId) || nodes[nodes.length - 1];
-    const pos = anchorNode
-      ? { x: anchorNode.position.x + 340, y: anchorNode.position.y }
-      : { x: 80 + nodes.length * 320, y: 140 };
+    const anchorNode = !atPos
+      ? nodes.find((n) => n.id === selectedNodeId) || nodes[nodes.length - 1]
+      : undefined;
+    const pos =
+      atPos ||
+      (anchorNode
+        ? { x: anchorNode.position.x + 340, y: anchorNode.position.y }
+        : { x: 80 + nodes.length * 320, y: 140 });
 
     setNodes((nds) => [
       ...nds,
@@ -677,18 +689,45 @@ export default function FunnelEditorPage() {
               style: { stroke: '#52525b', strokeWidth: 2.2 },
               markerEnd: { type: MarkerType.ArrowClosed, color: '#71717a', width: 18, height: 18 },
             }}
+            onInit={setRfInstance}
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
             onConnect={onConnect}
             onPaneClick={() => {
               setInspectorOpen(false);
               setShowAddMenu(false);
+              setContextMenu(null);
             }}
             onNodeClick={(_e, node) => {
               setSelectedNodeId(node.id);
               setRightTab('inspector');
               setInspectorOpen(true);
               setShowAddMenu(false);
+              setContextMenu(null);
+            }}
+            onNodeContextMenu={(e, node) => {
+              e.preventDefault();
+              setShowAddMenu(false);
+              setContextMenu({
+                x: e.clientX,
+                y: e.clientY,
+                flowX: node.position.x,
+                flowY: node.position.y,
+                nodeId: node.id,
+              });
+            }}
+            onPaneContextMenu={(e) => {
+              e.preventDefault();
+              setShowAddMenu(false);
+              const flowPos = rfInstance
+                ? rfInstance.screenToFlowPosition({ x: e.clientX, y: e.clientY })
+                : { x: 250, y: 150 };
+              setContextMenu({
+                x: e.clientX,
+                y: e.clientY,
+                flowX: flowPos.x,
+                flowY: flowPos.y,
+              });
             }}
             fitView
             fitViewOptions={{ maxZoom: 0.95, padding: 0.22 }}
@@ -711,6 +750,112 @@ export default function FunnelEditorPage() {
               }}
             />
           </ReactFlow>
+
+          {/* Right-Click Context Menu (Card or Canvas) */}
+          {contextMenu && (
+            <div
+              style={{ left: contextMenu.x, top: contextMenu.y }}
+              className="fixed z-50 w-56 rounded-2xl border border-white/[0.12] bg-[#141417]/95 p-1.5 shadow-[0_20px_50px_rgba(0,0,0,0.85)] backdrop-blur-xl"
+            >
+              {contextMenu.nodeId ? (
+                <div className="space-y-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedNodeId(contextMenu.nodeId!);
+                      setRightTab('inspector');
+                      setInspectorOpen(true);
+                      setContextMenu(null);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-zinc-100 hover:bg-white/[0.08]"
+                  >
+                    <MessageSquare className="h-3.5 w-3.5 text-emerald-400" /> Editar Bloco
+                  </button>
+                  {nodes.find((n) => n.id === contextMenu.nodeId)?.data.nodeType !== 'start' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = nodes.find((n) => n.id === contextMenu.nodeId);
+                          if (target) {
+                            const copyId = `n_${Date.now().toString(36)}`;
+                            setNodes((nds) => [
+                              ...nds,
+                              {
+                                ...target,
+                                id: copyId,
+                                position: {
+                                  x: target.position.x + 40,
+                                  y: target.position.y + 40,
+                                },
+                                data: { ...target.data, label: `${target.data.label} (cópia)` },
+                              },
+                            ]);
+                          }
+                          setContextMenu(null);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-zinc-200 hover:bg-white/[0.08]"
+                      >
+                        <Plus className="h-3.5 w-3.5 text-sky-400" /> Duplicar Bloco
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const idToDel = contextMenu.nodeId!;
+                          setNodes((nds) => nds.filter((n) => n.id !== idToDel));
+                          setEdges((eds) =>
+                            eds.filter((e) => e.source !== idToDel && e.target !== idToDel),
+                          );
+                          if (selectedNodeId === idToDel) {
+                            setSelectedNodeId(null);
+                            setInspectorOpen(false);
+                          }
+                          setContextMenu(null);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-rose-400 hover:bg-rose-500/15"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" /> Excluir Bloco
+                      </button>
+                    </>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-0.5">
+                  <p className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                    Adicionar Aqui
+                  </p>
+                  {(
+                    [
+                      { type: 'content' as const, label: 'Enviar mensagem', Icon: MessageSquare, color: 'text-emerald-400' },
+                      { type: 'menu' as const, label: 'Botões / Enquete', Icon: ListChecks, color: 'text-sky-400' },
+                      { type: 'group_action' as const, label: 'Ação de Grupo', Icon: Users, color: 'text-emerald-400' },
+                      { type: 'tag' as const, label: 'Ação CRM (Tag)', Icon: Tag, color: 'text-teal-400' },
+                      { type: 'condition' as const, label: 'Condição', Icon: GitBranch, color: 'text-indigo-400' },
+                      { type: 'randomizer' as const, label: 'Randomizador (A/B)', Icon: Shuffle, color: 'text-fuchsia-400' },
+                      { type: 'delay' as const, label: 'Atraso Inteligente', Icon: Clock, color: 'text-amber-400' },
+                      { type: 'wait_reply' as const, label: 'Aguardar Resposta', Icon: Hourglass, color: 'text-orange-400' },
+                      { type: 'webhook' as const, label: 'Integração Webhook', Icon: Globe, color: 'text-pink-400' },
+                      { type: 'subfunnel' as const, label: 'Conexão de Fluxo', Icon: Link2, color: 'text-cyan-400' },
+                    ] as const
+                  ).map(({ type, label, Icon, color }) => (
+                    <button
+                      key={type}
+                      type="button"
+                      onClick={() => {
+                        addBlock(type, { x: contextMenu.flowX, y: contextMenu.flowY });
+                        setInspectorOpen(true);
+                        setContextMenu(null);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-zinc-100 hover:bg-white/[0.08]"
+                    >
+                      <Icon className={`h-3.5 w-3.5 ${color}`} />
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Left Floating Inspector Drawer (BotConversa style) */}
