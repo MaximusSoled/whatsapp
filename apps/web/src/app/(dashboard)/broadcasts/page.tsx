@@ -50,10 +50,11 @@ interface Broadcast {
 }
 
 type AudienceTab = 'whatsapp' | 'group' | 'crm' | 'manual';
-type MsgType = 'text' | 'image' | 'video' | 'ptt' | 'audio' | 'document' | 'poll' | 'menu';
+type MsgType = 'text' | 'image' | 'video' | 'ptt' | 'audio' | 'document' | 'poll' | 'menu' | 'funnel';
 
 const MSG_TYPES: Array<{ id: MsgType; label: string; Icon: typeof MessageSquare }> = [
   { id: 'text', label: 'Texto', Icon: MessageSquare },
+  { id: 'funnel', label: 'Iniciar Funil 1x1', Icon: ListChecks },
   { id: 'image', label: 'Imagem', Icon: ImageIcon },
   { id: 'video', label: 'Vídeo', Icon: Video },
   { id: 'ptt', label: 'Áudio PTT', Icon: Mic },
@@ -65,6 +66,9 @@ const MSG_TYPES: Array<{ id: MsgType; label: string; Icon: typeof MessageSquare 
 export default function BroadcastsPage() {
   const [broadcasts, setBroadcasts] = useState<Broadcast[]>([]);
   const [instances, setInstances] = useState<Instance[]>([]);
+  const [funnels, setFunnels] = useState<Array<{ id: string; name: string; active: boolean }>>([]);
+  const [selectedFunnelId, setSelectedFunnelId] = useState('');
+  const [scheduledFor, setScheduledFor] = useState('');
   const [selectedInstances, setSelectedInstances] = useState<string[]>([]);
 
   // Audience state
@@ -94,12 +98,17 @@ export default function BroadcastsPage() {
   const [infoMsg, setInfoMsg] = useState('');
 
   async function loadData() {
-    const [bRes, iRes] = await Promise.all([
+    const [bRes, iRes, fRes] = await Promise.all([
       apiFetch<{ broadcasts: Broadcast[] }>('/api/broadcasts'),
       apiFetch<{ instances: Instance[] }>('/api/instances'),
+      apiFetch<{ funnels: Array<{ id: string; name: string; active: boolean }> }>('/api/funnels').catch(() => ({ funnels: [] })),
     ]);
     setBroadcasts(bRes.broadcasts);
     setInstances(iRes.instances);
+    setFunnels(fRes.funnels || []);
+    if (!selectedFunnelId && fRes.funnels?.[0]) {
+      setSelectedFunnelId(fRes.funnels[0].id);
+    }
     if (selectedInstances.length === 0) {
       const connected = iRes.instances.find((i) => i.status === 'connected') || iRes.instances[0];
       if (connected) setSelectedInstances([connected.id]);
@@ -334,6 +343,11 @@ export default function BroadcastsPage() {
       return;
     }
 
+    if (msgType === 'funnel' && !selectedFunnelId) {
+      setError('Selecione um funil para disparar.');
+      return;
+    }
+
     setSubmitting(true);
     try {
       const res = await apiFetch<{ broadcast: Broadcast }>('/api/broadcasts', {
@@ -342,10 +356,12 @@ export default function BroadcastsPage() {
           name: name.trim() || `Disparo 1x1 (${new Date().toLocaleDateString('pt-BR')})`,
           minDelaySec: Number(minDelay),
           maxDelaySec: Number(maxDelay),
+          scheduledFor: scheduledFor ? new Date(scheduledFor).toISOString() : undefined,
           instanceIds: selectedInstances,
           contacts: contacts.map((c) => ({ phone: c.phone, name: c.name })),
           messagePayload: {
             type: msgType,
+            funnelId: msgType === 'funnel' ? selectedFunnelId : undefined,
             text,
             fileUrl: fileUrl || undefined,
             choices: choices ? choices.split('\n').map((s) => s.trim()).filter(Boolean) : undefined,
@@ -689,6 +705,30 @@ export default function BroadcastsPage() {
               ))}
             </div>
 
+            {msgType === 'funnel' && (
+              <div className="mb-3 rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3">
+                <label className="text-xs font-medium text-emerald-300">
+                  Qual Funil 1x1 iniciar para cada contato?
+                </label>
+                <select
+                  value={selectedFunnelId}
+                  onChange={(e) => setSelectedFunnelId(e.target.value)}
+                  className="mt-1.5 w-full rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500"
+                >
+                  <option value="">Selecione um funil...</option>
+                  {funnels.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.active ? '● ' : '○ '}
+                      {f.name}
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-1 text-[10px] text-zinc-500">
+                  O funil será iniciado individualmente para cada lead selecionado respeitando a cadência anti-ban.
+                </p>
+              </div>
+            )}
+
             {['image', 'video', 'audio', 'ptt', 'document'].includes(msgType) && (
               <div className="mb-3 flex items-center gap-2 rounded-xl border border-dashed border-zinc-700 bg-[#09090b] p-3">
                 <input
@@ -713,32 +753,43 @@ export default function BroadcastsPage() {
               </div>
             )}
 
-            {/* Variable Quick Pills */}
-            <div className="mb-2 flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] text-zinc-500">Inserir:</span>
-              <button
-                type="button"
-                onClick={() => setText((t) => `${t} {{nome}}`)}
-                className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-300 hover:border-emerald-500/40"
-              >
-                + &#123;&#123;nome&#125;&#125;
-              </button>
-              <button
-                type="button"
-                onClick={() => setText((t) => `${t} {Oi|Olá|Tudo bem?}`)}
-                className="flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-300 hover:border-emerald-500/40"
-              >
-                <Sparkles className="h-3 w-3 text-amber-400" /> + Spintax
-              </button>
-            </div>
+            {msgType !== 'funnel' && (
+              <>
+                {/* Variable Quick Pills */}
+                <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-zinc-500">Inserir:</span>
+                  <button
+                    type="button"
+                    onClick={() => setText((t) => `${t} {{nome}}`)}
+                    className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-300 hover:border-emerald-500/40"
+                  >
+                    + &#123;&#123;nome&#125;&#125;
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setText((t) => `${t} {{primeiro_nome}}`)}
+                    className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-300 hover:border-emerald-500/40"
+                  >
+                    + &#123;&#123;primeiro_nome&#125;&#125;
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setText((t) => `${t} {Oi|Olá|Tudo bem?}`)}
+                    className="flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-300 hover:border-emerald-500/40"
+                  >
+                    <Sparkles className="h-3 w-3 text-amber-400" /> + Spintax
+                  </button>
+                </div>
 
-            <textarea
-              rows={4}
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              placeholder="{Oi|Olá} {{nome}}, tudo bem?"
-              className="w-full rounded-xl border border-zinc-800 bg-[#09090b] px-3.5 py-2.5 text-xs leading-relaxed text-zinc-100 outline-none focus:border-emerald-500"
-            />
+                <textarea
+                  rows={4}
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  placeholder="{Oi|Olá} {{nome}}, tudo bem?"
+                  className="w-full rounded-xl border border-zinc-800 bg-[#09090b] px-3.5 py-2.5 text-xs leading-relaxed text-zinc-100 outline-none focus:border-emerald-500"
+                />
+              </>
+            )}
 
             {(msgType === 'menu' || msgType === 'poll') && (
               <div className="mt-3 grid gap-3 md:grid-cols-2">
@@ -785,6 +836,13 @@ export default function BroadcastsPage() {
                     {p.label}
                   </button>
                 ))}
+                <input
+                  type="datetime-local"
+                  value={scheduledFor}
+                  onChange={(e) => setScheduledFor(e.target.value)}
+                  title="Agendar disparo para depois (opcional)"
+                  className="rounded-lg border border-zinc-800 bg-[#09090b] px-2.5 py-1 text-[11px] text-zinc-200 outline-none focus:border-emerald-500"
+                />
               </div>
 
               <div className="flex gap-2">
@@ -802,7 +860,11 @@ export default function BroadcastsPage() {
                   className="flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-xs font-semibold text-zinc-950 shadow-lg shadow-emerald-500/10 hover:bg-emerald-400 disabled:opacity-50"
                 >
                   <Send className="h-3.5 w-3.5" />
-                  {submitting ? 'Iniciando...' : `Disparar Agora (${selectedList.length})`}
+                  {submitting
+                    ? 'Iniciando...'
+                    : scheduledFor
+                      ? `Agendar (${selectedList.length})`
+                      : `Disparar Agora (${selectedList.length})`}
                 </button>
               </div>
             </div>

@@ -73,6 +73,7 @@ export default function FunnelEditorPage() {
   const [folder, setFolder] = useState('Geral');
   const [triggerType, setTriggerType] = useState('keyword');
   const [triggerKey, setTriggerKey] = useState('');
+  const [priority, setPriority] = useState(100);
   const [campaignId, setCampaignId] = useState<string | null>(null);
   const [instanceId, setInstanceId] = useState<string | null>(null);
   const [webhookToken, setWebhookToken] = useState<string>('');
@@ -125,6 +126,7 @@ export default function FunnelEditorPage() {
         folder: string;
         triggerType: string;
         triggerKey?: string;
+        priority?: number;
         campaignId?: string | null;
         instanceId?: string | null;
         webhookToken?: string | null;
@@ -149,6 +151,7 @@ export default function FunnelEditorPage() {
       setFolder(res.funnel.folder || 'Geral');
       setTriggerType(res.funnel.triggerType);
       setTriggerKey(res.funnel.triggerKey || '');
+      setPriority(res.funnel.priority ?? 100);
       setCampaignId(res.funnel.campaignId || null);
       setInstanceId(res.funnel.instanceId || null);
       setWebhookToken(res.funnel.webhookToken || '');
@@ -366,6 +369,7 @@ export default function FunnelEditorPage() {
         folder,
         triggerType,
         triggerKey: triggerKey || undefined,
+        priority: Number(priority) || 100,
         campaignId: campaignId || null,
         instanceId: instanceId || null,
         productFilter: productFilter.trim() || null,
@@ -617,6 +621,9 @@ export default function FunnelEditorPage() {
             className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-300 outline-none"
           >
             <option value="keyword">🔑 Gatilho: Palavra-chave no PV</option>
+            <option value="welcome">👋 Gatilho: Boas-vindas (1º contato)</option>
+            <option value="media_fallback">🖼️ Gatilho: Padrão para Mídia</option>
+            <option value="default_fallback">🛡️ Gatilho: Resposta Padrão (Fallback)</option>
             <option value="group_join">👥 Gatilho: Entrou no Grupo</option>
             <option value="group_leave">🚪 Gatilho: Saiu do Grupo</option>
             <option value="checkout_pix">💸 Gatilho: PIX Pendente</option>
@@ -1073,6 +1080,9 @@ export default function FunnelEditorPage() {
                         className="mt-1.5 w-full rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500"
                       >
                         <option value="keyword">Palavra-chave no WhatsApp (PV)</option>
+                        <option value="welcome">Boas-vindas (1ª mensagem de contato novo)</option>
+                        <option value="media_fallback">Padrão para Mídia (áudio, foto, PDF)</option>
+                        <option value="default_fallback">Resposta Padrão (Fallback)</option>
                         <option value="group_join">Entrou no Grupo do WhatsApp</option>
                         <option value="group_leave">Saiu do Grupo (Recuperação)</option>
                         <option value="checkout_pix">PIX Pendente (Checkout)</option>
@@ -1083,20 +1093,35 @@ export default function FunnelEditorPage() {
                     </div>
 
                     {triggerType === 'keyword' && (
-                      <div>
-                        <label className="text-xs font-medium text-zinc-400">
-                          Palavra-chave que ativa o robô
-                        </label>
-                        <input
-                          type="text"
-                          value={triggerKey}
-                          onChange={(e) => {
-                            setTriggerKey(e.target.value);
-                            updateSelectedData('triggerKey', e.target.value);
-                          }}
-                          placeholder="ex: quero, aula, link (vazio = qualquer msg)"
-                          className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500"
-                        />
+                      <div className="space-y-2">
+                        <div>
+                          <label className="text-xs font-medium text-zinc-400">
+                            Palavra-chave que ativa o robô
+                          </label>
+                          <input
+                            type="text"
+                            value={triggerKey}
+                            onChange={(e) => {
+                              setTriggerKey(e.target.value);
+                              updateSelectedData('triggerKey', e.target.value);
+                            }}
+                            placeholder="ex: quero, aula, link"
+                            className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[11px] font-medium text-zinc-400">
+                            Prioridade (menor número = maior prioridade)
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={9999}
+                            value={priority}
+                            onChange={(e) => setPriority(Number(e.target.value) || 100)}
+                            className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-1.5 text-xs text-zinc-100 outline-none focus:border-emerald-500"
+                          />
+                        </div>
                       </div>
                     )}
 
@@ -1451,28 +1476,117 @@ export default function FunnelEditorPage() {
                         </div>
 
                         {Boolean(selectedNode.data.waitForReply) && (
-                          <div className="border-t border-zinc-800/80 pt-2.5 space-y-1.5">
-                            <label className="text-[11px] font-medium text-amber-400">
-                              ⏱️ Se não responder em quanto tempo?
-                            </label>
-                            <select
-                              value={Number(selectedNode.data.timeoutSeconds || 7200)}
-                              onChange={(e) =>
-                                updateSelectedData('timeoutSeconds', Number(e.target.value))
-                              }
-                              className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100 outline-none focus:border-amber-500"
-                            >
-                              <option value={300}>5 minutos</option>
-                              <option value={900}>15 minutos</option>
-                              <option value={1800}>30 minutos</option>
-                              <option value={3600}>1 hora</option>
-                              <option value={7200}>2 horas (padrão)</option>
-                              <option value={21600}>6 horas</option>
-                              <option value={86400}>24 horas</option>
-                            </select>
-                            <p className="text-[10px] text-zinc-500">
-                              O bloco ganhou a saída âmbar <strong className="text-amber-400">Não respondeu</strong> para você ligar o próximo passo (ex: follow-up).
-                            </p>
+                          <div className="border-t border-zinc-800/80 pt-2.5 space-y-2.5">
+                            <div>
+                              <label className="text-[11px] font-medium text-emerald-400">
+                                💾 Salvar resposta em qual campo?
+                              </label>
+                              <select
+                                value={
+                                  String(selectedNode.data.saveToField || '').startsWith('customFields.')
+                                    ? 'custom'
+                                    : String(selectedNode.data.saveToField || '')
+                                }
+                                onChange={(e) => {
+                                  const v = e.target.value;
+                                  if (v === 'custom') {
+                                    updateSelectedData('saveToField', 'customFields.resposta');
+                                  } else {
+                                    updateSelectedData('saveToField', v || undefined);
+                                  }
+                                }}
+                                className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100 outline-none focus:border-emerald-500"
+                              >
+                                <option value="">Não salvar (apenas aguardar)</option>
+                                <option value="name">Nome do Lead ({'{{nome}}'})</option>
+                                <option value="email">E-mail do Lead ({'{{email}}'})</option>
+                                <option value="custom">Campo Personalizado...</option>
+                              </select>
+                              {String(selectedNode.data.saveToField || '').startsWith('customFields.') && (
+                                <input
+                                  type="text"
+                                  value={String(selectedNode.data.saveToField || '').replace('customFields.', '')}
+                                  onChange={(e) =>
+                                    updateSelectedData(
+                                      'saveToField',
+                                      `customFields.${e.target.value.replace(/[^a-zA-Z0-9_]/g, '')}`,
+                                    )
+                                  }
+                                  placeholder="ex: cidade, plano, cpf"
+                                  className="mt-1.5 w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100 outline-none focus:border-emerald-500"
+                                />
+                              )}
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2">
+                              <div>
+                                <label className="text-[11px] font-medium text-zinc-400">
+                                  Tipo / Validação
+                                </label>
+                                <select
+                                  value={String(selectedNode.data.validationType || 'text')}
+                                  onChange={(e) => updateSelectedData('validationType', e.target.value)}
+                                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1.5 text-xs text-zinc-100 outline-none focus:border-emerald-500"
+                                >
+                                  <option value="text">Texto livre</option>
+                                  <option value="number">Apenas números</option>
+                                  <option value="email">E-mail válido</option>
+                                  <option value="cpf">CPF (11 dígitos)</option>
+                                  <option value="date">Data (DD/MM)</option>
+                                </select>
+                              </div>
+                              <div>
+                                <label className="text-[11px] font-medium text-zinc-400">
+                                  Tentativas
+                                </label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={10}
+                                  value={Number(selectedNode.data.maxRetries || 3)}
+                                  onChange={(e) =>
+                                    updateSelectedData('maxRetries', Number(e.target.value) || 3)
+                                  }
+                                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100 outline-none focus:border-emerald-500"
+                                />
+                              </div>
+                            </div>
+
+                            {String(selectedNode.data.validationType || 'text') !== 'text' && (
+                              <div>
+                                <label className="text-[11px] font-medium text-rose-400">
+                                  Mensagem se resposta inválida
+                                </label>
+                                <input
+                                  type="text"
+                                  value={String(selectedNode.data.errorMessage || '')}
+                                  onChange={(e) => updateSelectedData('errorMessage', e.target.value)}
+                                  placeholder="Formato inválido! Tente novamente:"
+                                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100 outline-none focus:border-rose-500"
+                                />
+                              </div>
+                            )}
+
+                            <div>
+                              <label className="text-[11px] font-medium text-amber-400">
+                                ⏱️ Se não responder em quanto tempo?
+                              </label>
+                              <select
+                                value={Number(selectedNode.data.timeoutSeconds || 7200)}
+                                onChange={(e) =>
+                                  updateSelectedData('timeoutSeconds', Number(e.target.value))
+                                }
+                                className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100 outline-none focus:border-amber-500"
+                              >
+                                <option value={300}>5 minutos</option>
+                                <option value={900}>15 minutos</option>
+                                <option value={1800}>30 minutos</option>
+                                <option value={3600}>1 hora</option>
+                                <option value={7200}>2 horas (padrão)</option>
+                                <option value={21600}>6 horas</option>
+                                <option value={86400}>24 horas</option>
+                              </select>
+                            </div>
                           </div>
                         )}
                       </div>
@@ -1687,29 +1801,259 @@ export default function FunnelEditorPage() {
                   </div>
                 )}
 
-                {selectedNode.data.nodeType === 'condition' && (
-                  <div>
-                    <label className="text-xs font-medium text-zinc-400">Texto esperado (Ramo Sim)</label>
-                    <input
-                      type="text"
-                      value={selectedNode.data.expectedReply || ''}
-                      onChange={(e) => updateSelectedData('expectedReply', e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
-                    />
-                  </div>
-                )}
+                {selectedNode.data.nodeType === 'condition' && (() => {
+                  const rules = Array.isArray(selectedNode.data.rules)
+                    ? (selectedNode.data.rules as Array<{
+                        field: string;
+                        operator: string;
+                        value?: string;
+                      }>)
+                    : [
+                        {
+                          field: 'last_reply',
+                          operator: 'contains',
+                          value: String(selectedNode.data.expectedReply || ''),
+                        },
+                      ];
+                  const combinator = String(selectedNode.data.combinator || 'AND');
+                  const updateRules = (next: typeof rules) => updateSelectedData('rules', next);
 
-                {selectedNode.data.nodeType === 'tag' && (
-                  <div>
-                    <label className="text-xs font-medium text-zinc-400">Nome da Tag</label>
-                    <input
-                      type="text"
-                      value={selectedNode.data.tag || ''}
-                      onChange={(e) => updateSelectedData('tag', e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
-                    />
-                  </div>
-                )}
+                  return (
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-medium text-zinc-400">
+                          Lógica das Regras
+                        </label>
+                        <select
+                          value={combinator}
+                          onChange={(e) => updateSelectedData('combinator', e.target.value)}
+                          className="rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1 text-[11px] font-semibold text-indigo-300"
+                        >
+                          <option value="AND">TODAS (E)</option>
+                          <option value="OR">QUALQUER (OU)</option>
+                        </select>
+                      </div>
+
+                      {rules.map((r, idx) => (
+                        <div
+                          key={idx}
+                          className="space-y-2 rounded-xl border border-zinc-800 bg-[#09090b] p-2.5"
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="text-[10px] font-semibold uppercase text-zinc-500">
+                              Regra {idx + 1}
+                            </span>
+                            {rules.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => updateRules(rules.filter((_, i) => i !== idx))}
+                                className="text-[10px] text-rose-400 hover:underline"
+                              >
+                                Remover
+                              </button>
+                            )}
+                          </div>
+                          <select
+                            value={r.field.startsWith('customFields.') ? 'custom' : r.field}
+                            onChange={(e) => {
+                              const next = [...rules];
+                              const f = e.target.value;
+                              next[idx] = {
+                                ...r,
+                                field: f === 'custom' ? 'customFields.cidade' : f,
+                                operator:
+                                  f === 'tag'
+                                    ? 'has'
+                                    : f === 'business_hours'
+                                      ? 'in_hours'
+                                      : 'contains',
+                              };
+                              updateRules(next);
+                            }}
+                            className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1.5 text-xs text-zinc-100"
+                          >
+                            <option value="last_reply">Última Resposta do Lead</option>
+                            <option value="tag">Etiqueta (Tag)</option>
+                            <option value="business_hours">Horário de Atendimento</option>
+                            <option value="name">Nome do Lead</option>
+                            <option value="email">E-mail do Lead</option>
+                            <option value="custom">Campo Personalizado...</option>
+                          </select>
+
+                          {r.field.startsWith('customFields.') && (
+                            <input
+                              type="text"
+                              value={r.field.replace('customFields.', '')}
+                              onChange={(e) => {
+                                const next = [...rules];
+                                next[idx] = {
+                                  ...r,
+                                  field: `customFields.${e.target.value.replace(/[^a-zA-Z0-9_]/g, '')}`,
+                                };
+                                updateRules(next);
+                              }}
+                              placeholder="Chave (ex: cidade, plano)"
+                              className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1 text-xs text-zinc-100"
+                            />
+                          )}
+
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <select
+                              value={r.operator}
+                              onChange={(e) => {
+                                const next = [...rules];
+                                next[idx] = { ...r, operator: e.target.value };
+                                updateRules(next);
+                              }}
+                              className="rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1.5 text-[11px] text-zinc-100"
+                            >
+                              {r.field === 'tag' ? (
+                                <>
+                                  <option value="has">Tem a tag</option>
+                                  <option value="not_has">Não tem a tag</option>
+                                </>
+                              ) : r.field === 'business_hours' ? (
+                                <>
+                                  <option value="in_hours">Dentro do horário</option>
+                                  <option value="out_hours">Fora do horário</option>
+                                </>
+                              ) : (
+                                <>
+                                  <option value="contains">Contém</option>
+                                  <option value="equals">É igual a</option>
+                                  <option value="not_equals">Diferente de</option>
+                                  <option value="starts_with">Começa com</option>
+                                  <option value="filled">Está preenchido</option>
+                                </>
+                              )}
+                            </select>
+
+                            {r.operator !== 'filled' && (
+                              <input
+                                type="text"
+                                value={r.value || ''}
+                                onChange={(e) => {
+                                  const next = [...rules];
+                                  next[idx] = { ...r, value: e.target.value };
+                                  updateRules(next);
+                                }}
+                                placeholder={
+                                  r.field === 'business_hours' ? '08:00-18:00' : 'Valor...'
+                                }
+                                className="rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1.5 text-xs text-zinc-100"
+                              />
+                            )}
+                          </div>
+                        </div>
+                      ))}
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateRules([...rules, { field: 'tag', operator: 'has', value: '' }])
+                        }
+                        className="flex w-full items-center justify-center gap-1 rounded-lg border border-dashed border-zinc-700 py-1.5 text-[11px] font-medium text-indigo-300 hover:border-indigo-500/50"
+                      >
+                        <Plus className="h-3 w-3" /> Adicionar Regra
+                      </button>
+                    </div>
+                  );
+                })()}
+
+                {selectedNode.data.nodeType === 'tag' && (() => {
+                  const actions = Array.isArray(selectedNode.data.actions)
+                    ? (selectedNode.data.actions as Array<{
+                        type: string;
+                        key?: string;
+                        value?: string;
+                      }>)
+                    : [{ type: 'add_tag', value: String(selectedNode.data.tag || '') }];
+                  const updateActions = (next: typeof actions) =>
+                    updateSelectedData('actions', next);
+
+                  return (
+                    <div className="space-y-3">
+                      <p className="text-[11px] text-zinc-400">
+                        Ações silenciosas executadas nos bastidores sem enviar mensagem ao lead:
+                      </p>
+                      {actions.map((op, idx) => (
+                        <div
+                          key={idx}
+                          className="space-y-2 rounded-xl border border-zinc-800 bg-[#09090b] p-2.5"
+                        >
+                          <div className="flex items-center justify-between">
+                            <select
+                              value={op.type}
+                              onChange={(e) => {
+                                const next = [...actions];
+                                next[idx] = { ...op, type: e.target.value };
+                                updateActions(next);
+                              }}
+                              className="rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1 text-xs font-medium text-teal-300"
+                            >
+                              <option value="add_tag">+ Aplicar Etiqueta</option>
+                              <option value="remove_tag">- Remover Etiqueta</option>
+                              <option value="set_field">💾 Preencher Campo</option>
+                              <option value="pause_bot">⏸️ Pausar Bot (Humano)</option>
+                              <option value="notify_team">🔔 Notificar Equipe (WhatsApp)</option>
+                            </select>
+                            {actions.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => updateActions(actions.filter((_, i) => i !== idx))}
+                                className="text-[10px] text-rose-400 hover:underline"
+                              >
+                                Remover
+                              </button>
+                            )}
+                          </div>
+
+                          {op.type === 'set_field' && (
+                            <input
+                              type="text"
+                              value={op.key || ''}
+                              onChange={(e) => {
+                                const next = [...actions];
+                                next[idx] = { ...op, key: e.target.value };
+                                updateActions(next);
+                              }}
+                              placeholder="Nome do campo (ex: plano)"
+                              className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
+                            />
+                          )}
+
+                          {op.type !== 'pause_bot' && (
+                            <input
+                              type="text"
+                              value={op.value || ''}
+                              onChange={(e) => {
+                                const next = [...actions];
+                                next[idx] = { ...op, value: e.target.value };
+                                updateActions(next);
+                              }}
+                              placeholder={
+                                op.type === 'notify_team'
+                                  ? 'WhatsApp do atendente (5511...)'
+                                  : op.type === 'set_field'
+                                    ? 'Valor a gravar'
+                                    : 'Nome da etiqueta'
+                              }
+                              className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
+                            />
+                          )}
+                        </div>
+                      ))}
+
+                      <button
+                        type="button"
+                        onClick={() => updateActions([...actions, { type: 'add_tag', value: '' }])}
+                        className="flex w-full items-center justify-center gap-1 rounded-lg border border-dashed border-zinc-700 py-1.5 text-[11px] font-medium text-teal-300 hover:border-teal-500/50"
+                      >
+                        <Plus className="h-3 w-3" /> Adicionar Ação
+                      </button>
+                    </div>
+                  );
+                })()}
 
                 {selectedNode.data.nodeType === 'subfunnel' && (
                   <div>

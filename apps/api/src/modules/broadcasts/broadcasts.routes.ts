@@ -8,6 +8,7 @@ const createBroadcastSchema = z.object({
   name: z.string().min(2).max(100),
   minDelaySec: z.number().int().min(3).max(300).default(15),
   maxDelaySec: z.number().int().min(5).max(600).default(45),
+  scheduledFor: z.string().datetime().optional(),
   instanceIds: z.array(z.string().uuid()).min(1),
   contacts: z.array(
     z.object({
@@ -16,7 +17,8 @@ const createBroadcastSchema = z.object({
     }),
   ).min(1),
   messagePayload: z.object({
-    type: z.enum(['text', 'image', 'video', 'audio', 'ptt', 'document', 'menu', 'poll']),
+    type: z.enum(['text', 'image', 'video', 'audio', 'ptt', 'document', 'menu', 'poll', 'funnel']),
+    funnelId: z.string().uuid().optional(),
     text: z.string().optional(),
     fileUrl: z.string().optional(),
     choices: z.array(z.string()).optional(),
@@ -76,7 +78,8 @@ export async function broadcastsRoutes(app: FastifyInstance) {
     const parsed = createBroadcastSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
 
-    const { name, minDelaySec, maxDelaySec, instanceIds, contacts, messagePayload } = parsed.data;
+    const { name, minDelaySec, maxDelaySec, scheduledFor, instanceIds, contacts, messagePayload } =
+      parsed.data;
 
     const broadcast = await prisma.broadcast.create({
       data: {
@@ -84,6 +87,7 @@ export async function broadcastsRoutes(app: FastifyInstance) {
         status: 'draft',
         minDelaySec,
         maxDelaySec: Math.max(minDelaySec, maxDelaySec),
+        scheduledFor: scheduledFor ? new Date(scheduledFor) : null,
         messagePayload,
       },
     });
@@ -119,9 +123,12 @@ export async function broadcastsRoutes(app: FastifyInstance) {
     const broadcast = await prisma.broadcast.findUnique({ where: { id } });
     if (!broadcast) return reply.code(404).send({ error: 'Disparo não encontrado' });
 
+    const delayMs = broadcast.scheduledFor
+      ? Math.max(0, broadcast.scheduledFor.getTime() - Date.now())
+      : 0;
     await prisma.broadcast.update({ where: { id }, data: { status: 'running' } });
-    await blastQueue.add('process-broadcast', { broadcastId: id });
-    return { status: 'running' };
+    await blastQueue.add('process-broadcast', { broadcastId: id }, delayMs > 0 ? { delay: delayMs } : {});
+    return { status: 'running', scheduledDelayMs: delayMs };
   });
 
   app.post('/api/broadcasts/:id/pause', async (request, reply) => {

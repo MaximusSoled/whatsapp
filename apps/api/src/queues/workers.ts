@@ -245,7 +245,10 @@ export const blastWorker = new Worker(
       });
       const msgType = String(payload.type || 'text');
 
-      if (msgType === 'text') {
+      if (msgType === 'funnel' && payload.funnelId) {
+        const { startFunnelExecution } = await import('../modules/funnels/funnel-engine.js');
+        await startFunnelExecution(String(payload.funnelId), nextItem.contactId, nextItem.instance.id);
+      } else if (msgType === 'text') {
         await provider.sendText(nextItem.instance.apiToken, {
           to: nextItem.contact.phone,
           text: rawText,

@@ -210,9 +210,15 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
               ? '🛒 Quando abandonar o Carrinho'
               : tType === 'checkout_approved'
                 ? '✅ Quando a Compra for Aprovada'
-                : tType === 'manual'
-                  ? '🚀 Disparo Manual ou via API'
-                  : `🔑 Palavra-chave: "${tKey || 'qualquer mensagem'}"`;
+                : tType === 'welcome'
+                  ? '👋 Boas-vindas (1ª mensagem)'
+                  : tType === 'media_fallback'
+                    ? '🖼️ Padrão para Mídia (áudio/foto/PDF)'
+                    : tType === 'default_fallback'
+                      ? '🛡️ Resposta Padrão (Fallback)'
+                      : tType === 'manual'
+                        ? '🚀 Disparo Manual ou via API'
+                        : `🔑 Palavra-chave: "${tKey || 'qualquer mensagem'}"`;
 
     return (
       <div
@@ -426,7 +432,22 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
           {nodeData.nodeType === 'condition' && (
             <div className="space-y-1.5">
               <div className="rounded-lg border border-white/[0.08] bg-[#232329] p-2.5 text-[11.5px] text-zinc-300">
-                Se contiver <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 font-mono text-indigo-300">{nodeData.expectedReply || 'sim'}</span>
+                {Array.isArray(nodeData.rules) && nodeData.rules.length > 0 ? (
+                  <span>
+                    Se{' '}
+                    <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 font-semibold text-indigo-300">
+                      {nodeData.combinator === 'OR' ? 'QUALQUER' : 'TODAS'}
+                    </span>{' '}
+                    ({nodeData.rules.length} regra{nodeData.rules.length > 1 ? 's' : ''})
+                  </span>
+                ) : (
+                  <>
+                    Se contiver{' '}
+                    <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 font-mono text-indigo-300">
+                      {nodeData.expectedReply || 'sim'}
+                    </span>
+                  </>
+                )}
               </div>
               <div className="relative flex items-center justify-between rounded-lg border border-white/[0.08] bg-[#232329] px-2.5 py-1.5 text-[11px] text-emerald-400">
                 <span className="flex items-center gap-1.5"><CheckCircle2 className="h-3 w-3" /> Sim</span>
@@ -453,8 +474,12 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
           )}
 
           {nodeData.nodeType === 'tag' && (
-            <div className="rounded-lg border border-white/[0.08] bg-[#232329] p-2.5 font-mono text-[11px] text-teal-300">
-              +{nodeData.tag || 'lead-quente'}
+            <div className="space-y-1 rounded-lg border border-white/[0.08] bg-[#232329] p-2.5 font-mono text-[11px] text-teal-300">
+              {Array.isArray(nodeData.actions) && nodeData.actions.length > 0 ? (
+                <span>⚡ {nodeData.actions.length} ação(ões) silenciosa(s)</span>
+              ) : (
+                <span>+{nodeData.tag || 'lead-quente'}</span>
+              )}
             </div>
           )}
 

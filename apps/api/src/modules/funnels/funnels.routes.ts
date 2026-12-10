@@ -14,6 +14,7 @@ const saveFunnelSchema = z.object({
   productFilter: z.string().nullable().optional(),
   triggerType: z.string().default('manual'),
   triggerKey: z.string().optional(),
+  priority: z.number().int().min(1).max(9999).default(100),
   active: z.boolean().default(true),
   nodes: z.array(
     z.object({
@@ -129,7 +130,7 @@ export async function funnelsRoutes(app: FastifyInstance) {
     const parsed = saveFunnelSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
 
-    const { name, folder, campaignId, instanceId, productFilter, triggerType, triggerKey, active, nodes, edges } =
+    const { name, folder, campaignId, instanceId, productFilter, triggerType, triggerKey, priority, active, nodes, edges } =
       parsed.data;
     const nodeIdMap = new Map(nodes.map((n) => [n.id, crypto.randomUUID()]));
 
@@ -143,6 +144,7 @@ export async function funnelsRoutes(app: FastifyInstance) {
         webhookToken: crypto.randomBytes(12).toString('hex'),
         triggerType,
         triggerKey,
+        priority,
         active,
         nodes: {
           create: nodes.map((n) => ({
@@ -176,7 +178,7 @@ export async function funnelsRoutes(app: FastifyInstance) {
     const existing = await prisma.funnel.findUnique({ where: { id } });
     if (!existing) return reply.code(404).send({ error: 'Funil não encontrado' });
 
-    const { name, folder, campaignId, instanceId, productFilter, triggerType, triggerKey, active, nodes, edges } =
+    const { name, folder, campaignId, instanceId, productFilter, triggerType, triggerKey, priority, active, nodes, edges } =
       parsed.data;
 
     await prisma.$transaction([
@@ -193,6 +195,7 @@ export async function funnelsRoutes(app: FastifyInstance) {
           webhookToken: existing.webhookToken || crypto.randomBytes(12).toString('hex'),
           triggerType,
           triggerKey,
+          priority,
           active,
           nodes: {
             create: nodes.map((n) => ({

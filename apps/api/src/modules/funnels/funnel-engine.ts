@@ -55,11 +55,95 @@ export function pickRandomizerHandle(splitPercent = 50, rand = Math.random()): '
   return rand * 100 < splitPercent ? 'path_a' : 'path_b';
 }
 
+export function validateUserReply(reply: string, validationType?: string): boolean {
+  const clean = reply.trim();
+  if (!validationType || validationType === 'text') return clean.length > 0;
+  if (validationType === 'number') return /^-?\d+([.,]\d+)?$/.test(clean);
+  if (validationType === 'email') return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean);
+  if (validationType === 'cpf') return clean.replace(/\D/g, '').length === 11;
+  if (validationType === 'date') return /^\d{2}\/\d{2}(\/\d{2,4})?$/.test(clean) || /^\d{4}-\d{2}-\d{2}$/.test(clean);
+  return true;
+}
+
+export interface ConditionRule {
+  field: string;
+  operator:
+    | 'has'
+    | 'not_has'
+    | 'equals'
+    | 'not_equals'
+    | 'contains'
+    | 'starts_with'
+    | 'filled'
+    | 'in_hours'
+    | 'out_hours';
+  value?: string;
+}
+
+export function evaluateConditionNode(
+  node: FunnelNodeRecord,
+  contact: {
+    name?: string | null;
+    email?: string | null;
+    tags: string[];
+    customFields?: unknown;
+  },
+  ctx: Record<string, unknown>,
+  replyText?: string,
+): boolean {
+  const rules = Array.isArray(node.data.rules) ? (node.data.rules as ConditionRule[]) : [];
+  if (rules.length === 0) {
+    const expected = String(node.data.expectedReply || '').trim().toLowerCase();
+    const candidate = String(replyText ?? ctx.lastReply ?? '').trim().toLowerCase();
+    return Boolean(expected && candidate.includes(expected));
+  }
+
+  const custom = (contact.customFields as Record<string, unknown>) || {};
+  const evalRule = (r: ConditionRule): boolean => {
+    const val = (r.value || '').trim().toLowerCase();
+    if (r.field === 'tag') {
+      const has = contact.tags.some((t) => t.toLowerCase() === val);
+      return r.operator === 'not_has' ? !has : has;
+    }
+    if (r.field === 'business_hours') {
+      const [startStr, endStr] = (r.value || '08:00-18:00').split('-');
+      const toMin = (hhmm: string) => {
+        const [h, m] = hhmm.split(':').map(Number);
+        return (h || 0) * 60 + (m || 0);
+      };
+      const brtNow = new Date(Date.now() - 3 * 3600 * 1000);
+      const curMin = brtNow.getUTCHours() * 60 + brtNow.getUTCMinutes();
+      const inside = curMin >= toMin(startStr || '08:00') && curMin < toMin(endStr || '18:00');
+      return r.operator === 'out_hours' ? !inside : inside;
+    }
+
+    let rawField = '';
+    if (r.field === 'last_reply') rawField = String(replyText ?? ctx.lastReply ?? '');
+    else if (r.field === 'name') rawField = String(contact.name || '');
+    else if (r.field === 'email') rawField = String(contact.email || '');
+    else {
+      const key = r.field.replace(/^customFields\./, '');
+      rawField = String(custom[key] ?? '');
+    }
+
+    const low = rawField.trim().toLowerCase();
+    if (r.operator === 'filled') return low.length > 0;
+    if (r.operator === 'equals') return low === val;
+    if (r.operator === 'not_equals') return low !== val;
+    if (r.operator === 'starts_with') return low.startsWith(val);
+    return low.includes(val);
+  };
+
+  const combinator = String(node.data.combinator || 'AND').toUpperCase();
+  return combinator === 'OR' ? rules.some(evalRule) : rules.every(evalRule);
+}
+
 export function resolveNextNodeId(
   currentNode: FunnelNodeRecord,
   edges: FunnelEdgeRecord[],
   replyText?: string,
   forcedHandle?: string,
+  conditionMatch?: boolean,
 ): string | null {
   const outgoing = edges.filter((e) => e.sourceNodeId === currentNode.id);
   if (outgoing.length === 0) return null;
@@ -91,9 +175,14 @@ export function resolveNextNodeId(
     }
   }
 
-  if (currentNode.type === 'condition' && replyText !== undefined) {
-    const expected = String(currentNode.data.expectedReply || '').trim().toLowerCase();
-    const matched = expected && replyText.trim().toLowerCase().includes(expected);
+  if (currentNode.type === 'condition') {
+    const matched =
+      conditionMatch !== undefined
+        ? conditionMatch
+        : Boolean(
+            String(currentNode.data.expectedReply || '').trim() &&
+              (replyText || '').trim().toLowerCase().includes(String(currentNode.data.expectedReply || '').trim().toLowerCase()),
+          );
     const branchHandle = matched ? 'true' : 'false';
     const branchEdge = outgoing.find((e) => e.sourceHandle === branchHandle);
     if (branchEdge) return branchEdge.targetNodeId;
@@ -203,8 +292,79 @@ export async function stepFunnelExecution(
     return;
   }
 
+  const ctx = (execution.context as Record<string, unknown>) || {};
+  const resolvedInstId = ctx.instanceId
+    ? String(ctx.instanceId)
+    : execution.funnel.instanceId || undefined;
+  const instance = resolvedInstId
+    ? await prisma.instance.findUnique({ where: { id: resolvedInstId } })
+    : await prisma.instance.findFirst({ where: { status: 'connected' } });
+
   // Reply callback for wait_reply, message, menu, or content
   if (incomingReply !== undefined && execution.status === 'waiting_reply') {
+    const validationType = currentNode.data.validationType
+      ? String(currentNode.data.validationType)
+      : undefined;
+    const isValid = validateUserReply(incomingReply, validationType);
+    if (!isValid) {
+      const retries = Number(ctx.replyRetries || 0) + 1;
+      const maxRetries = Number(currentNode.data.maxRetries || 3);
+      if (retries < maxRetries) {
+        if (instance) {
+          const provider = getProvider(instance.provider);
+          const errMsg = String(
+            currentNode.data.errorMessage || 'Resposta inválida. Por favor, tente novamente:',
+          );
+          await provider
+            .sendText(instance.apiToken, { to: execution.contact.phone, text: errMsg })
+            .catch(() => {});
+        }
+        await prisma.funnelExecution.update({
+          where: { id: execution.id },
+          data: { context: { ...ctx, replyRetries: retries } as object },
+        });
+        return;
+      }
+      const fallbackNext = resolveNextNodeId(currentNode, edges, incomingReply, 'timeout');
+      if (!fallbackNext) {
+        await prisma.funnelExecution.update({ where: { id: execution.id }, data: { status: 'completed' } });
+        return;
+      }
+      await prisma.funnelExecution.update({
+        where: { id: execution.id },
+        data: {
+          status: 'running',
+          currentNodeId: fallbackNext,
+          context: { ...ctx, replyRetries: 0 } as object,
+        },
+      });
+      await funnelQueue.add('step-funnel', { executionId: execution.id }, { delay: 500 });
+      return;
+    }
+
+    const saveToField = String(currentNode.data.saveToField || '').trim();
+    if (saveToField) {
+      const cleanVal = incomingReply.trim();
+      if (saveToField === 'name') {
+        await prisma.contact.update({
+          where: { id: execution.contact.id },
+          data: { name: cleanVal },
+        });
+      } else if (saveToField === 'email') {
+        await prisma.contact.update({
+          where: { id: execution.contact.id },
+          data: { email: cleanVal },
+        });
+      } else {
+        const key = saveToField.replace(/^customFields\./, '');
+        const curCustom = (execution.contact.customFields as Record<string, unknown>) || {};
+        await prisma.contact.update({
+          where: { id: execution.contact.id },
+          data: { customFields: { ...curCustom, [key]: cleanVal } as object },
+        });
+      }
+    }
+
     const hasChoices =
       Array.isArray(currentNode.data.choices) && currentNode.data.choices.length > 0;
     const forced =
@@ -218,28 +378,32 @@ export async function stepFunnelExecution(
     }
     await prisma.funnelExecution.update({
       where: { id: execution.id },
-      data: { status: 'running', currentNodeId: nextId },
+      data: {
+        status: 'running',
+        currentNodeId: nextId,
+        context: { ...ctx, lastReply: incomingReply, replyRetries: 0 } as object,
+      },
     });
     await funnelQueue.add('step-funnel', { executionId: execution.id }, { delay: 500 });
     return;
   }
 
-  const ctx = (execution.context as Record<string, unknown>) || {};
   const meta = (execution.contact.metadata as Record<string, unknown>) || {};
+  const custom = (execution.contact.customFields as Record<string, unknown>) || {};
+  const customVars: Record<string, string | undefined> = {};
+  for (const [k, v] of Object.entries(custom)) {
+    if (v !== undefined && v !== null) customVars[k] = String(v);
+  }
   const templateVars: Record<string, string | undefined> = {
+    ...customVars,
     nome: execution.contact.name || 'amigo(a)',
+    email: execution.contact.email || undefined,
+    ultima_resposta: ctx.lastReply ? String(ctx.lastReply) : undefined,
     produto: meta.produto ? String(meta.produto) : undefined,
     pix_copia_cola: meta.pix_copia_cola ? String(meta.pix_copia_cola) : undefined,
     link_boleto: meta.link_boleto ? String(meta.link_boleto) : undefined,
     checkout_url: meta.checkout_url ? String(meta.checkout_url) : undefined,
   };
-
-  const resolvedInstId = ctx.instanceId
-    ? String(ctx.instanceId)
-    : execution.funnel.instanceId || undefined;
-  const instance = resolvedInstId
-    ? await prisma.instance.findUnique({ where: { id: resolvedInstId } })
-    : await prisma.instance.findFirst({ where: { status: 'connected' } });
 
   if (currentNode.type === 'content' && instance) {
     const provider = getProvider(instance.provider);
@@ -409,12 +573,60 @@ export async function stepFunnelExecution(
     await funnelQueue.add('step-funnel', { executionId: execution.id }, { delay: delayMs });
     return;
   } else if (currentNode.type === 'tag') {
-    const tag = String(currentNode.data.tag || '').trim();
-    if (tag && !execution.contact.tags.includes(tag)) {
+    const actionsList = Array.isArray(currentNode.data.actions)
+      ? (currentNode.data.actions as Array<{ type: string; key?: string; value?: string }>)
+      : [];
+    const legacyTag = String(currentNode.data.tag || '').trim();
+    const ops =
+      actionsList.length > 0
+        ? actionsList
+        : legacyTag
+          ? [{ type: 'add_tag', value: legacyTag }]
+          : [];
+
+    let tags = [...execution.contact.tags];
+    let customFields = { ...((execution.contact.customFields as Record<string, unknown>) || {}) };
+    let contactChanged = false;
+    let shouldPauseBot = false;
+
+    for (const op of ops) {
+      const val = String(op.value || '').trim();
+      if (op.type === 'add_tag' && val && !tags.includes(val)) {
+        tags.push(val);
+        contactChanged = true;
+      } else if (op.type === 'remove_tag' && val) {
+        tags = tags.filter((t) => t !== val);
+        contactChanged = true;
+      } else if (op.type === 'set_field' && op.key) {
+        const key = String(op.key).replace(/^customFields\./, '').trim();
+        if (key) {
+          customFields[key] = val;
+          contactChanged = true;
+        }
+      } else if (op.type === 'pause_bot') {
+        shouldPauseBot = true;
+      } else if (op.type === 'notify_team' && val && instance) {
+        const provider = getProvider(instance.provider);
+        const alertText = `🔔 *Alerta ZapLaunch*\nLead: ${execution.contact.name || execution.contact.phone} (${execution.contact.phone})\nFunil: ${execution.funnel.name}\nNota: ${op.key || 'Solicitou atenção humana'}`;
+        await provider
+          .sendText(instance.apiToken, { to: val.replace(/\D/g, ''), text: alertText })
+          .catch(() => {});
+      }
+    }
+
+    if (contactChanged) {
       await prisma.contact.update({
         where: { id: execution.contact.id },
-        data: { tags: [...execution.contact.tags, tag] },
+        data: { tags, customFields: customFields as object },
       });
+    }
+    if (shouldPauseBot) {
+      await prisma.funnelExecution.update({
+        where: { id: execution.id },
+        data: { status: 'paused' },
+      });
+      await cancelFunnelExecutionJobs(execution.id);
+      return;
     }
   } else if (currentNode.type === 'webhook') {
     const url = String(currentNode.data.webhookUrl || '').trim();
@@ -483,7 +695,11 @@ export async function stepFunnelExecution(
     }
   }
 
-  const nextNodeId = resolveNextNodeId(currentNode, edges, incomingReply);
+  const condMatch =
+    currentNode.type === 'condition'
+      ? evaluateConditionNode(currentNode, execution.contact, ctx, incomingReply)
+      : undefined;
+  const nextNodeId = resolveNextNodeId(currentNode, edges, incomingReply, undefined, condMatch);
   if (!nextNodeId) {
     await prisma.funnelExecution.update({
       where: { id: execution.id },

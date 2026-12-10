@@ -140,6 +140,13 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
         | { vote?: { selectedOptions?: Array<{ name?: string }> } }
         | undefined;
       const pollChoice = pollUpdate?.vote?.selectedOptions?.[0]?.name || '';
+      const hasMedia = Boolean(
+        msgAny?.imageMessage ||
+          msgAny?.audioMessage ||
+          msgAny?.videoMessage ||
+          msgAny?.documentMessage ||
+          msgAny?.stickerMessage,
+      );
       const text = (
         data.message?.conversation ||
         data.message?.extendedTextMessage?.text ||
@@ -165,10 +172,15 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
             }
           }
         }
-      } else if (!isGroup && text) {
+      } else if (!isGroup && (text || hasMedia)) {
         const phone = remoteJid.replace(/@.*$/, '').replace(/\D/g, '');
         if (phone) {
-          const msgTracking = extractTrackingFromMessage(text);
+          const existingContact = await prisma.contact.findUnique({
+            where: { phone },
+            select: { id: true },
+          });
+          const isNewContact = !existingContact;
+          const msgTracking = text ? extractTrackingFromMessage(text) : {};
           const contact = await prisma.contact.upsert({
             where: { phone },
             update: {
@@ -189,13 +201,14 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
             },
           });
 
+          const eventPreview = text || '[mídia recebida]';
           await trackLeadEvent({
             contactId: contact.id,
             eventType: 'message_received',
-            title: `Mensagem recebida: "${text.slice(0, 80)}${text.length > 80 ? '...' : ''}"`,
+            title: `Mensagem recebida: "${eventPreview.slice(0, 80)}${eventPreview.length > 80 ? '...' : ''}"`,
             origin: msgTracking.utmSource ? 'whatsapp_utm_msg' : 'whatsapp_direct',
             tracking: msgTracking,
-            metadata: { text },
+            metadata: { text, hasMedia },
           }).catch(() => {});
 
           const waitingExecution = await prisma.funnelExecution.findFirst({
@@ -204,14 +217,40 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
           });
 
           if (waitingExecution) {
-            await stepFunnelExecution(waitingExecution.id, text);
+            await stepFunnelExecution(waitingExecution.id, eventPreview);
           } else {
-            const keywordFunnels = await prisma.funnel.findMany({
-              where: { active: true, triggerType: 'keyword' },
+            const candidateFunnels = await prisma.funnel.findMany({
+              where: {
+                active: true,
+                triggerType: { in: ['keyword', 'welcome', 'media_fallback', 'default_fallback'] },
+              },
+              orderBy: [{ priority: 'asc' }, { updatedAt: 'desc' }],
             });
-            const matched = keywordFunnels.find(
-              (f) => !f.triggerKey || text.toLowerCase().includes(f.triggerKey.toLowerCase()),
-            );
+
+            // Hierarquia estrita BotConversa: 1) Palavra-chave -> 2) Boas-vindas -> 3) Mídia -> 4) Resposta padrão
+            let matched = text
+              ? candidateFunnels.find(
+                  (f) =>
+                    f.triggerType === 'keyword' &&
+                    Boolean(f.triggerKey?.trim()) &&
+                    text.toLowerCase().includes(f.triggerKey!.trim().toLowerCase()),
+                )
+              : undefined;
+
+            if (!matched && isNewContact) {
+              matched = candidateFunnels.find((f) => f.triggerType === 'welcome');
+            }
+            if (!matched && hasMedia && !text) {
+              matched = candidateFunnels.find((f) => f.triggerType === 'media_fallback');
+            }
+            if (!matched) {
+              matched = candidateFunnels.find(
+                (f) =>
+                  f.triggerType === 'default_fallback' ||
+                  (f.triggerType === 'keyword' && !f.triggerKey?.trim()),
+              );
+            }
+
             if (matched) {
               const inst = instanceName
                 ? await prisma.instance.findFirst({ where: { apiToken: instanceName } })
@@ -220,8 +259,8 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
               await trackLeadEvent({
                 contactId: contact.id,
                 eventType: 'funnel_started',
-                title: `Funil iniciado por palavra-chave: ${matched.name}`,
-                metadata: { funnelId: matched.id, keyword: matched.triggerKey },
+                title: `Funil iniciado (${matched.triggerType}): ${matched.name}`,
+                metadata: { funnelId: matched.id, triggerType: matched.triggerType, keyword: matched.triggerKey },
               }).catch(() => {});
             }
           }
