@@ -214,6 +214,33 @@ export async function stepFunnelExecution(
         await new Promise((r) => setTimeout(r, ms));
       }
     }
+    const choices = Array.isArray(currentNode.data.choices)
+      ? currentNode.data.choices.map(String).filter(Boolean)
+      : [];
+    if (choices.length > 0) {
+      const mode = String(currentNode.data.buttonMode || 'native_buttons');
+      if (mode === 'text_menu') {
+        await provider.sendText(instance.apiToken, {
+          to: execution.contact.phone,
+          text: formatMenuFallbackText('Escolha uma opção:', choices),
+        });
+      } else {
+        await provider.sendMenu(instance.apiToken, {
+          to: execution.contact.phone,
+          type: mode === 'poll' ? 'poll' : 'button',
+          text: 'Escolha uma opção:',
+          choices,
+        });
+      }
+    }
+    if (currentNode.data.waitForReply) {
+      const nextNodeId = resolveNextNodeId(currentNode, edges);
+      await prisma.funnelExecution.update({
+        where: { id: execution.id },
+        data: { status: 'waiting_reply', currentNodeId: nextNodeId },
+      });
+      return;
+    }
   } else if (currentNode.type === 'message' && instance) {
     const provider = getProvider(instance.provider);
     const { renderMessageTemplate } = await import('../../lib/text-utils.js');

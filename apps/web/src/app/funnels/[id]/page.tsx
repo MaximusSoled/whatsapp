@@ -833,260 +833,325 @@ export default function FunnelEditorPage() {
                   </div>
                 )}
 
-                {/* Multi-step Content Block Editor (BotConversa style with real file attachments) */}
-                {selectedNode.data.nodeType === 'content' && (
-                  <div className="space-y-2.5 pt-1">
-                    <div className="grid grid-cols-3 gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => addContentStep('text')}
-                        className="flex items-center justify-center gap-1 rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1.5 text-[11px] text-zinc-300 hover:border-emerald-500/40 hover:text-white"
-                      >
-                        <MessageSquare className="h-3 w-3 text-emerald-400" /> Texto
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => addContentStep('image')}
-                        className="flex items-center justify-center gap-1 rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1.5 text-[11px] text-zinc-300 hover:border-sky-500/40 hover:text-white"
-                      >
-                        <ImageIcon className="h-3 w-3 text-sky-400" /> Imagem
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => addContentStep('ptt')}
-                        className="flex items-center justify-center gap-1 rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1.5 text-[11px] text-zinc-300 hover:border-purple-500/40 hover:text-white"
-                      >
-                        <Mic className="h-3 w-3 text-purple-400" /> Áudio
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => addContentStep('video')}
-                        className="flex items-center justify-center gap-1 rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1.5 text-[11px] text-zinc-300 hover:border-sky-500/40 hover:text-white"
-                      >
-                        <Video className="h-3 w-3 text-sky-400" /> Vídeo
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => addContentStep('file')}
-                        className="flex items-center justify-center gap-1 rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1.5 text-[11px] text-zinc-300 hover:border-amber-500/40 hover:text-white"
-                      >
-                        <FileText className="h-3 w-3 text-amber-400" /> Arquivo
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => addContentStep('delay')}
-                        className="flex items-center justify-center gap-1 rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1.5 text-[11px] text-zinc-300 hover:border-amber-500/40 hover:text-white"
-                      >
-                        <Clock className="h-3 w-3 text-amber-400" /> Delay
-                      </button>
-                    </div>
+                {/* Unified BotConversa-style Enviar mensagem WhatsApp Inspector */}
+                {(selectedNode.data.nodeType === 'content' ||
+                  selectedNode.data.nodeType === 'message' ||
+                  selectedNode.data.nodeType === 'menu') && (() => {
+                  const isContent = selectedNode.data.nodeType === 'content';
+                  const items = isContent ? selectedNode.data.items || [] : [];
+                  const firstTextItem = items.find((i) => i.kind === 'text');
+                  const mainText = isContent
+                    ? firstTextItem?.text ?? ''
+                    : selectedNode.data.text || '';
+                  const choices = Array.isArray(selectedNode.data.choices)
+                    ? selectedNode.data.choices
+                    : [];
+                  const extraSteps = isContent
+                    ? items.filter((i) => i.id !== firstTextItem?.id)
+                    : [];
 
-                    {(selectedNode.data.items || []).map((item) => (
-                      <div
-                        key={item.id}
-                        className="space-y-2 rounded-xl border border-zinc-800 bg-[#111113] p-3"
-                      >
-                        <div className="flex items-center justify-between text-[11px] text-zinc-400">
-                          <span className="font-semibold uppercase">{item.kind}</span>
-                          <button
-                            onClick={() => removeContentStep(item.id)}
-                            className="text-rose-400 hover:text-rose-300"
-                          >
-                            Remover
-                          </button>
-                        </div>
+                  const updateMainText = (val: string) => {
+                    if (!isContent) {
+                      updateSelectedData('text', val);
+                      return;
+                    }
+                    if (firstTextItem) {
+                      updateContentStep(firstTextItem.id, { text: val });
+                    } else {
+                      updateSelectedData('items', [
+                        { id: `step_${Date.now().toString(36)}`, kind: 'text', text: val },
+                        ...items,
+                      ]);
+                    }
+                  };
 
-                        {item.kind === 'text' && (
-                          <div className="space-y-1.5">
-                            <textarea
-                              rows={3}
-                              value={item.text || ''}
-                              onChange={(e) => updateContentStep(item.id, { text: e.target.value })}
-                              className="w-full rounded-lg border border-zinc-800 bg-[#09090b] p-2 text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
-                            />
-                            <div className="flex flex-wrap items-center gap-1">
-                              {['{{nome}}', '{{produto}}', '{{pix_copia_cola}}'].map((v) => (
-                                <button
-                                  key={v}
-                                  type="button"
-                                  onClick={() =>
-                                    updateContentStep(item.id, { text: `${item.text || ''} ${v}`.trim() })
-                                  }
-                                  className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 font-mono text-[10px] text-emerald-400 hover:border-emerald-500/40"
-                                >
-                                  {v}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        )}
+                  const appendMediaToBlock = (kind: 'image' | 'video' | 'ptt' | 'file' | 'delay') => {
+                    const newStep: ContentStepItem = {
+                      id: `step_${Date.now().toString(36)}`,
+                      kind,
+                      ...(kind === 'delay' ? { seconds: 3 } : {}),
+                    };
+                    if (!isContent) {
+                      const initialItems: ContentStepItem[] = mainText
+                        ? [{ id: `step_txt_${Date.now().toString(36)}`, kind: 'text', text: mainText }]
+                        : [];
+                      setNodes((nds) =>
+                        nds.map((n) =>
+                          n.id === selectedNodeId
+                            ? {
+                                ...n,
+                                data: {
+                                  ...n.data,
+                                  nodeType: 'content',
+                                  items: [...initialItems, newStep],
+                                },
+                              }
+                            : n,
+                        ),
+                      );
+                    } else {
+                      updateSelectedData('items', [...items, newStep]);
+                    }
+                  };
 
-                        {(item.kind === 'image' ||
-                          item.kind === 'ptt' ||
-                          item.kind === 'video' ||
-                          item.kind === 'file') && (
-                          <div className="space-y-2">
-                            {item.kind === 'image' && item.fileUrl && (
-                              <img
-                                src={item.fileUrl}
-                                alt={item.fileName || 'Preview'}
-                                className="h-28 w-full rounded-lg border border-zinc-800 object-cover"
-                              />
-                            )}
-                            <label className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-zinc-700 bg-[#09090b] px-3 py-2.5 text-xs text-zinc-300 hover:border-emerald-500/50 hover:text-emerald-400">
-                              <Upload className="h-3.5 w-3.5" />
-                              <span>
-                                {uploadingStepId === item.id
-                                  ? 'Enviando anexo...'
-                                  : item.fileName
-                                    ? `Trocar: ${item.fileName}`
-                                    : `Anexar ${
-                                        item.kind === 'image'
-                                          ? 'imagem'
-                                          : item.kind === 'video'
-                                            ? 'vídeo'
-                                            : item.kind === 'ptt'
-                                              ? 'áudio'
-                                              : 'arquivo/PDF'
-                                      } do computador`}
-                              </span>
-                              <input
-                                type="file"
-                                className="hidden"
-                                accept={
-                                  item.kind === 'image'
-                                    ? 'image/*'
-                                    : item.kind === 'video'
-                                      ? 'video/*'
-                                      : item.kind === 'ptt'
-                                        ? 'audio/*'
-                                        : '*/*'
-                                }
-                                onChange={(e) => {
-                                  const f = e.target.files?.[0];
-                                  if (f) handleStepFileUpload(item.id, f);
-                                }}
-                              />
-                            </label>
-                            <input
-                              type="url"
-                              value={item.fileUrl || ''}
-                              onChange={(e) => updateContentStep(item.id, { fileUrl: e.target.value })}
-                              placeholder="Ou cole uma URL externa (opcional)"
-                              className="w-full rounded-lg border border-zinc-800 bg-[#09090b] px-2.5 py-1.5 text-[11px] text-zinc-400"
-                            />
-                            {item.kind === 'image' && (
-                              <input
-                                type="text"
-                                value={item.text || ''}
-                                onChange={(e) => updateContentStep(item.id, { text: e.target.value })}
-                                placeholder="Legenda da imagem (opcional)"
-                                className="w-full rounded-lg border border-zinc-800 bg-[#09090b] px-2.5 py-1.5 text-xs text-zinc-100"
-                              />
-                            )}
-                          </div>
-                        )}
-
-                        {item.kind === 'delay' && (
-                          <input
-                            type="number"
-                            min={1}
-                            value={item.seconds || 3}
-                            onChange={(e) =>
-                              updateContentStep(item.id, { seconds: Number(e.target.value) })
-                            }
-                            className="w-full rounded-lg border border-zinc-800 bg-[#09090b] px-2.5 py-1.5 text-xs text-zinc-100"
-                          />
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {(selectedNode.data.nodeType === 'message' || selectedNode.data.nodeType === 'menu') && (
-                  <div className="space-y-3">
-                    <div>
-                      <label className="text-xs font-medium text-zinc-400">Mensagem (Spintax + Variáveis)</label>
-                      <textarea
-                        rows={4}
-                        value={selectedNode.data.text || ''}
-                        onChange={(e) => updateSelectedData('text', e.target.value)}
-                        className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
-                      />
-                    </div>
-
-                    {selectedNode.data.nodeType === 'menu' && (
-                      <div className="space-y-2 rounded-xl border border-zinc-800 bg-[#111113] p-3">
-                        <div className="flex items-center justify-between">
-                          <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                            Botões / Saídas ({(selectedNode.data.choices || []).length})
-                          </span>
+                  return (
+                    <div className="space-y-3 pt-1">
+                      {/* Rich Text Box with Formatting Toolbar */}
+                      <div className="overflow-hidden rounded-xl border border-zinc-800 bg-[#09090b] focus-within:border-emerald-500/60">
+                        <div className="flex items-center gap-1 border-b border-zinc-800/80 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-400">
                           <button
                             type="button"
-                            onClick={() => {
-                              const current = Array.isArray(selectedNode.data.choices)
-                                ? selectedNode.data.choices
-                                : [];
-                              updateSelectedData('choices', [...current, `Opção ${current.length + 1}`]);
-                            }}
-                            className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[10.5px] font-medium text-emerald-400 hover:bg-emerald-500/20"
+                            onClick={() => updateMainText(`${mainText} *negrito*`.trim())}
+                            className="rounded px-1.5 py-0.5 font-bold hover:bg-zinc-800 hover:text-zinc-100"
+                            title="Negrito (*texto*)"
                           >
-                            <Plus className="h-3 w-3" /> Adicionar saída
+                            B
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => updateMainText(`${mainText} _itálico_`.trim())}
+                            className="rounded px-1.5 py-0.5 italic hover:bg-zinc-800 hover:text-zinc-100"
+                            title="Itálico (_texto_)"
+                          >
+                            I
+                          </button>
+                          <span className="mx-1 h-3.5 w-px bg-zinc-800" />
+                          <button
+                            type="button"
+                            onClick={() => updateMainText(`${mainText} {{nome}}`.trim())}
+                            className="rounded px-1.5 py-0.5 font-mono text-[11px] text-emerald-400 hover:bg-zinc-800"
+                            title="Inserir variável {{nome}}"
+                          >
+                            &#123;&#125; nome
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => updateMainText(`{Oi|Olá} ${mainText}`.trim())}
+                            className="rounded px-1.5 py-0.5 text-[11px] text-amber-400 hover:bg-zinc-800"
+                            title="Inserir Spintax"
+                          >
+                            ✨ Spintax
                           </button>
                         </div>
-
-                        <div className="space-y-1.5">
-                          {(selectedNode.data.choices || []).map((choice, idx) => (
-                            <div key={idx} className="flex items-center gap-1.5">
-                              <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
-                              <input
-                                type="text"
-                                value={choice}
-                                onChange={(e) => {
-                                  const next = [...(selectedNode.data.choices || [])];
-                                  next[idx] = e.target.value;
-                                  updateSelectedData('choices', next);
-                                }}
-                                placeholder={`Opção ${idx + 1}`}
-                                className="flex-1 rounded-lg border border-zinc-800 bg-[#09090b] px-2.5 py-1.5 text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const next = (selectedNode.data.choices || []).filter((_, i) => i !== idx);
-                                  updateSelectedData('choices', next);
-                                }}
-                                className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-rose-400"
-                                title="Remover opção"
-                              >
-                                <X className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          ))}
-                        </div>
+                        <textarea
+                          rows={4}
+                          value={mainText}
+                          onChange={(e) => updateMainText(e.target.value)}
+                          placeholder="Olá {{nome}}! Digite a mensagem do WhatsApp..."
+                          className="w-full resize-none bg-transparent p-3 text-xs leading-relaxed text-zinc-100 outline-none"
+                        />
                       </div>
-                    )}
 
-                    {selectedNode.data.nodeType === 'message' && (
+                      {/* Interactive Buttons (BotConversa / WhatsApp API) */}
+                      <div className="space-y-2">
+                        {choices.map((choice, idx) => (
+                          <div key={idx} className="flex items-center gap-1.5">
+                            <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
+                            <input
+                              type="text"
+                              value={choice}
+                              onChange={(e) => {
+                                const next = [...choices];
+                                next[idx] = e.target.value;
+                                updateSelectedData('choices', next);
+                              }}
+                              placeholder={`Botão ${idx + 1}`}
+                              className="flex-1 rounded-lg border border-zinc-800 bg-[#09090b] px-2.5 py-1.5 text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = choices.filter((_, i) => i !== idx);
+                                updateSelectedData('choices', next);
+                              }}
+                              className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-rose-400"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ))}
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = [...choices, `Botão ${choices.length + 1}`];
+                            if (selectedNode.data.nodeType === 'message') {
+                              setNodes((nds) =>
+                                nds.map((n) =>
+                                  n.id === selectedNodeId
+                                    ? {
+                                        ...n,
+                                        data: {
+                                          ...n.data,
+                                          nodeType: 'menu',
+                                          choices: next,
+                                        },
+                                      }
+                                    : n,
+                                ),
+                              );
+                            } else {
+                              updateSelectedData('choices', next);
+                            }
+                          }}
+                          className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-zinc-700 bg-[#09090b]/60 py-2 text-xs font-medium text-zinc-300 transition hover:border-emerald-500/50 hover:text-emerald-300"
+                        >
+                          <Plus className="h-3.5 w-3.5" /> Adicionar botão
+                        </button>
+                      </div>
+
+                      {/* Entrada do usuário Toggle */}
+                      <div className="flex items-center justify-between rounded-xl border border-zinc-800/80 bg-[#09090b] px-3 py-2.5">
+                        <div>
+                          <p className="text-xs font-medium text-zinc-200">Entrada do usuário</p>
+                          <p className="text-[10.5px] text-zinc-500">
+                            Aguardar resposta do lead antes de seguir
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateSelectedData('waitForReply', !selectedNode.data.waitForReply)
+                          }
+                          className={`relative h-5 w-9 rounded-full transition-colors ${
+                            selectedNode.data.waitForReply ? 'bg-emerald-500' : 'bg-zinc-700'
+                          }`}
+                        >
+                          <span
+                            className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white transition-transform ${
+                              selectedNode.data.waitForReply ? 'translate-x-4' : ''
+                            }`}
+                          />
+                        </button>
+                      </div>
+
+                      {/* Media & Delay 2x3 Grid (Exact match to mockup) */}
+                      <div className="grid grid-cols-3 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => appendMediaToBlock('image')}
+                          className="flex flex-col items-center justify-center gap-1 rounded-xl border border-zinc-800 bg-[#09090b] py-2.5 text-[11px] font-medium text-zinc-300 transition hover:border-emerald-500/40 hover:text-white"
+                        >
+                          <ImageIcon className="h-4 w-4 text-sky-400" />
+                          Imagem
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => appendMediaToBlock('video')}
+                          className="flex flex-col items-center justify-center gap-1 rounded-xl border border-zinc-800 bg-[#09090b] py-2.5 text-[11px] font-medium text-zinc-300 transition hover:border-emerald-500/40 hover:text-white"
+                        >
+                          <Video className="h-4 w-4 text-sky-400" />
+                          Vídeo
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => appendMediaToBlock('ptt')}
+                          className="flex flex-col items-center justify-center gap-1 rounded-xl border border-zinc-800 bg-[#09090b] py-2.5 text-[11px] font-medium text-zinc-300 transition hover:border-emerald-500/40 hover:text-white"
+                        >
+                          <Mic className="h-4 w-4 text-purple-400" />
+                          Áudio PTT
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => appendMediaToBlock('file')}
+                          className="flex flex-col items-center justify-center gap-1 rounded-xl border border-zinc-800 bg-[#09090b] py-2.5 text-[11px] font-medium text-zinc-300 transition hover:border-emerald-500/40 hover:text-white"
+                        >
+                          <FileText className="h-4 w-4 text-amber-400" />
+                          Arquivo
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => appendMediaToBlock('delay')}
+                          className="flex flex-col items-center justify-center gap-1 rounded-xl border border-zinc-800 bg-[#09090b] py-2.5 text-[11px] font-medium text-zinc-300 transition hover:border-emerald-500/40 hover:text-white"
+                        >
+                          <Clock className="h-4 w-4 text-amber-400" />
+                          Atraso
+                        </button>
+                      </div>
+
+                      {/* Attached Media / Delay Steps */}
+                      {extraSteps.map((item) => (
+                        <div
+                          key={item.id}
+                          className="space-y-2 rounded-xl border border-zinc-800 bg-[#111113] p-3"
+                        >
+                          <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                            <span className="font-semibold uppercase">{item.kind}</span>
+                            <button
+                              type="button"
+                              onClick={() => removeContentStep(item.id)}
+                              className="text-rose-400 hover:text-rose-300"
+                            >
+                              Remover
+                            </button>
+                          </div>
+
+                          {(item.kind === 'image' ||
+                            item.kind === 'ptt' ||
+                            item.kind === 'video' ||
+                            item.kind === 'file') && (
+                            <div className="space-y-2">
+                              {item.kind === 'image' && item.fileUrl && (
+                                <img
+                                  src={item.fileUrl}
+                                  alt={item.fileName || 'Preview'}
+                                  className="h-24 w-full rounded-lg border border-zinc-800 object-cover"
+                                />
+                              )}
+                              <label className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-zinc-700 bg-[#09090b] px-3 py-2 text-xs text-zinc-300 hover:border-emerald-500/50 hover:text-emerald-400">
+                                <Upload className="h-3.5 w-3.5" />
+                                <span>
+                                  {uploadingStepId === item.id
+                                    ? 'Enviando...'
+                                    : item.fileName
+                                      ? `Trocar: ${item.fileName}`
+                                      : 'Anexar arquivo do computador'}
+                                </span>
+                                <input
+                                  type="file"
+                                  className="hidden"
+                                  accept={
+                                    item.kind === 'image'
+                                      ? 'image/*'
+                                      : item.kind === 'video'
+                                        ? 'video/*'
+                                        : item.kind === 'ptt'
+                                          ? 'audio/*'
+                                          : '*/*'
+                                  }
+                                  onChange={(e) => {
+                                    const f = e.target.files?.[0];
+                                    if (f) handleStepFileUpload(item.id, f);
+                                  }}
+                                />
+                              </label>
+                            </div>
+                          )}
+
+                          {item.kind === 'delay' && (
+                            <input
+                              type="number"
+                              min={1}
+                              value={item.seconds || 3}
+                              onChange={(e) =>
+                                updateContentStep(item.id, { seconds: Number(e.target.value) })
+                              }
+                              className="w-full rounded-lg border border-zinc-800 bg-[#09090b] px-2.5 py-1.5 text-xs text-zinc-100"
+                            />
+                          )}
+                        </div>
+                      ))}
+
                       <button
                         type="button"
-                        onClick={() => {
-                          updateSelectedData('nodeType', 'content');
-                          updateSelectedData('items', [
-                            {
-                              id: `step_${Date.now().toString(36)}`,
-                              kind: 'text',
-                              text: selectedNode.data.text || '',
-                            },
-                          ]);
-                        }}
-                        className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-[11px] font-medium text-emerald-400 hover:bg-zinc-800"
+                        onClick={handleSave}
+                        className="w-full rounded-xl bg-zinc-800 py-2.5 text-xs font-semibold text-zinc-100 transition hover:bg-emerald-500 hover:text-zinc-950"
                       >
-                        + Adicionar Imagem / Áudio / Vídeo neste bloco
+                        Salvar Bloco
                       </button>
-                    )}
-                  </div>
-                )}
+                    </div>
+                  );
+                })()}
 
                 {selectedNode.data.nodeType === 'delay' && (
                   <div className="space-y-2">

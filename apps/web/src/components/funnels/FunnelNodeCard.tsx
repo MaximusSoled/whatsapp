@@ -337,25 +337,26 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
           )}
 
           {/* Interactive WhatsApp Buttons inside Preview */}
-          {nodeData.nodeType === 'menu' && menuChoices.length > 0 && (
-            <div className="ml-3 space-y-1 pt-0.5">
-              {menuChoices.map((choice, i) => (
-                <div
-                  key={i}
-                  className="relative flex items-center justify-center rounded-lg bg-[#202c33] px-3 py-1.5 text-[11px] font-medium text-[#00a884] shadow-sm"
-                >
-                  <Reply className="mr-1.5 h-3 w-3" />
-                  <span className="truncate">{choice}</span>
-                  <Handle
-                    type="source"
-                    id={`choice_${i}`}
-                    position={Position.Right}
-                    className="!-right-[19px] !h-3 !w-3 !rounded-full !border-2 !border-[#0b141a] !bg-[#25d366]"
-                  />
-                </div>
-              ))}
-            </div>
-          )}
+          {(nodeData.nodeType === 'menu' || nodeData.nodeType === 'content') &&
+            menuChoices.length > 0 && (
+              <div className="ml-3 space-y-1 pt-0.5">
+                {menuChoices.map((choice, i) => (
+                  <div
+                    key={i}
+                    className="relative flex items-center justify-center rounded-lg bg-[#202c33] px-3 py-1.5 text-[11px] font-medium text-[#00a884] shadow-sm"
+                  >
+                    <Reply className="mr-1.5 h-3 w-3" />
+                    <span className="truncate">{choice}</span>
+                    <Handle
+                      type="source"
+                      id={`choice_${i}`}
+                      position={Position.Right}
+                      className="!-right-[19px] !h-3 !w-3 !rounded-full !border-2 !border-[#0b141a] !bg-[#25d366]"
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
         </div>
       ) : (
         /* Logic / CRM / Delay Nodes */
@@ -456,7 +457,8 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
       {nodeData.nodeType !== 'condition' &&
         nodeData.nodeType !== 'wait_reply' &&
         nodeData.nodeType !== 'randomizer' &&
-        !(nodeData.nodeType === 'menu' && menuChoices.length > 0) && (
+        !((nodeData.nodeType === 'menu' || nodeData.nodeType === 'content') &&
+          menuChoices.length > 0) && (
           <Handle
             type="source"
             position={Position.Right}
