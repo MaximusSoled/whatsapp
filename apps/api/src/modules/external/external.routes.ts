@@ -41,7 +41,8 @@ const sendMessageSchema = z.object({
   mediaType: z.enum(['image', 'video', 'audio', 'ptt', 'document']).default('image'),
   caption: z.string().optional(),
   docName: z.string().optional(),
-  mentions: z.enum(['all']).optional(),
+  mentionAll: z.boolean().optional(),
+  mentions: z.union([z.enum(['all']), z.array(z.string().min(4))]).optional(),
   instanceId: z.string().uuid().optional(),
 });
 
@@ -112,7 +113,7 @@ export async function externalRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: parsed.error.flatten() });
     }
 
-    const { to, text, mediaUrl, mediaType, caption, docName, mentions, instanceId } = parsed.data;
+    const { to, text, mediaUrl, mediaType, caption, docName, mentionAll, mentions, instanceId } = parsed.data;
     if (!text && !mediaUrl) {
       return reply.code(400).send({ error: 'Informe "text" ou "mediaUrl" para enviar a mensagem' });
     }
@@ -124,6 +125,20 @@ export async function externalRoutes(app: FastifyInstance) {
 
     const provider = getProvider(instance.provider);
 
+    const hasAtAll = /(?:^|\s)@all\b/i.test(text || caption || '');
+    const shouldMentionAll = Boolean(mentionAll) || mentions === 'all' || hasAtAll;
+
+    let resolvedMentions: string | string[] | undefined = mentions;
+    if (shouldMentionAll && to.endsWith('@g.us')) {
+      try {
+        const participants = await provider.getGroupParticipants(instance.apiToken, to);
+        resolvedMentions = participants.length > 0 ? participants : 'all';
+      } catch (err) {
+        request.log.warn({ err, to }, 'Failed to fetch group participants for mentionAll; falling back to mentionsEveryOne');
+        resolvedMentions = 'all';
+      }
+    }
+
     try {
       const result = mediaUrl
         ? await provider.sendMedia(instance.apiToken, {
@@ -132,12 +147,12 @@ export async function externalRoutes(app: FastifyInstance) {
             fileUrl: mediaUrl,
             caption: caption ?? text,
             docName,
-            mentions,
+            mentions: resolvedMentions,
           })
         : await provider.sendText(instance.apiToken, {
             to,
             text: text!,
-            mentions,
+            mentions: resolvedMentions,
           });
 
       return {
@@ -145,6 +160,7 @@ export async function externalRoutes(app: FastifyInstance) {
         instanceId: instance.id,
         to,
         messageId: result.messageId ?? null,
+        mentionedCount: Array.isArray(resolvedMentions) ? resolvedMentions.length : undefined,
       };
     } catch (err) {
       return reply.code(502).send({

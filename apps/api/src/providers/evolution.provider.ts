@@ -176,6 +176,20 @@ export class EvolutionProvider implements WhatsAppProvider {
     });
   }
 
+  private buildMentionsPayload(mentions?: string | string[]): Record<string, unknown> {
+    if (Array.isArray(mentions) && mentions.length > 0) {
+      return {
+        mentioned: mentions.map((m) =>
+          m.includes('@') ? m : `${m.replace(/\D/g, '')}@s.whatsapp.net`,
+        ),
+      };
+    }
+    if (mentions === 'all') {
+      return { mentionsEveryOne: true };
+    }
+    return {};
+  }
+
   async sendText(instanceToken: string, input: SendTextInput): Promise<{ messageId?: string }> {
     const data = await this.request<{ key?: { id?: string } }>(
       `/message/sendText/${encodeURIComponent(instanceToken)}`,
@@ -185,7 +199,7 @@ export class EvolutionProvider implements WhatsAppProvider {
           number: this.normalizeRecipient(input.to),
           text: input.text,
           delay: input.delayMs ?? 1200,
-          ...(input.mentions === 'all' ? { mentionsEveryOne: true } : {}),
+          ...this.buildMentionsPayload(input.mentions),
         },
       },
     );
@@ -221,7 +235,7 @@ export class EvolutionProvider implements WhatsAppProvider {
           caption: input.caption,
           fileName: input.docName,
           delay: input.delayMs ?? 1200,
-          ...(input.mentions === 'all' ? { mentionsEveryOne: true } : {}),
+          ...this.buildMentionsPayload(input.mentions),
         },
       },
     );

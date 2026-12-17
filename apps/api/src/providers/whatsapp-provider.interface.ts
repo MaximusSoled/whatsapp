@@ -14,7 +14,7 @@ export interface SendTextInput {
   to: string;
   text: string;
   delayMs?: number;
-  mentions?: string;
+  mentions?: string | string[];
   replyId?: string;
   async?: boolean;
 }
@@ -26,7 +26,7 @@ export interface SendMediaInput {
   caption?: string;
   docName?: string;
   delayMs?: number;
-  mentions?: string;
+  mentions?: string | string[];
 }
 
 export interface SendMenuInput {
