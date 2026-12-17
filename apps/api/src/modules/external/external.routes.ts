@@ -1,0 +1,155 @@
+import crypto from 'node:crypto';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import { prisma } from '../../lib/prisma.js';
+import { getProvider } from '../../providers/provider.factory.js';
+import { EvolutionProvider } from '../../providers/evolution.provider.js';
+
+function safeEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+async function externalAuthenticate(request: FastifyRequest, reply: FastifyReply) {
+  const expectedKey = (process.env.EXTERNAL_API_KEY || '').trim();
+  const headerKey = String(request.headers['x-api-key'] || '').trim();
+  const authHeader = String(request.headers.authorization || '').trim();
+  const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
+    ? authHeader.slice(7).trim()
+    : '';
+
+  if (expectedKey && ((headerKey && safeEqual(headerKey, expectedKey)) || (bearerToken && safeEqual(bearerToken, expectedKey)))) {
+    return;
+  }
+
+  try {
+    await request.jwtVerify();
+    return;
+  } catch {
+    return reply.code(401).send({
+      error: 'Unauthorized. Provide x-api-key (EXTERNAL_API_KEY) or a valid Bearer JWT from POST /api/auth/login.',
+    });
+  }
+}
+
+const sendMessageSchema = z.object({
+  to: z.string().min(4),
+  text: z.string().min(1).optional(),
+  mediaUrl: z.string().url().optional(),
+  mediaType: z.enum(['image', 'video', 'audio', 'ptt', 'document']).default('image'),
+  caption: z.string().optional(),
+  docName: z.string().optional(),
+  mentions: z.enum(['all']).optional(),
+  instanceId: z.string().uuid().optional(),
+});
+
+async function resolveInstance(instanceId?: string) {
+  if (instanceId) {
+    return prisma.instance.findUnique({ where: { id: instanceId } });
+  }
+  const connected = await prisma.instance.findFirst({
+    where: { status: 'connected' },
+    orderBy: { lastSeenAt: 'desc' },
+  });
+  if (connected) return connected;
+  return prisma.instance.findFirst({ orderBy: { createdAt: 'desc' } });
+}
+
+export async function externalRoutes(app: FastifyInstance) {
+  app.addHook('preHandler', externalAuthenticate);
+
+  app.get('/api/external/instances', async () => {
+    const instances = await prisma.instance.findMany({
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        name: true,
+        provider: true,
+        phoneNumber: true,
+        status: true,
+        lastSeenAt: true,
+      },
+    });
+    return { instances };
+  });
+
+  app.get('/api/external/groups', async (request, reply) => {
+    const { instanceId } = request.query as { instanceId?: string };
+    const instance = await resolveInstance(instanceId);
+
+    if (!instance) {
+      return reply.code(404).send({ error: 'Nenhuma instância encontrada' });
+    }
+
+    const provider = getProvider(instance.provider);
+    if (!(provider instanceof EvolutionProvider)) {
+      return reply.code(400).send({ error: 'Listagem de grupos disponível apenas para Evolution API v2' });
+    }
+
+    try {
+      const groups = await provider.fetchAllGroups(instance.apiToken);
+      return {
+        instance: {
+          id: instance.id,
+          name: instance.name,
+          phoneNumber: instance.phoneNumber,
+          status: instance.status,
+        },
+        groups,
+      };
+    } catch (err) {
+      return reply.code(502).send({
+        error: err instanceof Error ? err.message : 'Erro ao buscar grupos no WhatsApp',
+      });
+    }
+  });
+
+  app.post('/api/external/send-message', async (request, reply) => {
+    const parsed = sendMessageSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error.flatten() });
+    }
+
+    const { to, text, mediaUrl, mediaType, caption, docName, mentions, instanceId } = parsed.data;
+    if (!text && !mediaUrl) {
+      return reply.code(400).send({ error: 'Informe "text" ou "mediaUrl" para enviar a mensagem' });
+    }
+
+    const instance = await resolveInstance(instanceId);
+    if (!instance) {
+      return reply.code(404).send({ error: 'Nenhuma instância encontrada' });
+    }
+
+    const provider = getProvider(instance.provider);
+
+    try {
+      const result = mediaUrl
+        ? await provider.sendMedia(instance.apiToken, {
+            to,
+            type: mediaType,
+            fileUrl: mediaUrl,
+            caption: caption ?? text,
+            docName,
+            mentions,
+          })
+        : await provider.sendText(instance.apiToken, {
+            to,
+            text: text!,
+            mentions,
+          });
+
+      return {
+        ok: true,
+        instanceId: instance.id,
+        to,
+        messageId: result.messageId ?? null,
+      };
+    } catch (err) {
+      return reply.code(502).send({
+        error: err instanceof Error ? err.message : 'Erro ao enviar mensagem no WhatsApp',
+      });
+    }
+  });
+}

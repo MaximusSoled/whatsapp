@@ -18,6 +18,7 @@ import { funnelsRoutes } from './modules/funnels/funnels.routes.js';
 import { analyticsRoutes } from './modules/analytics/analytics.routes.js';
 import { leadsRoutes } from './modules/leads/leads.routes.js';
 import { uploadsRoutes } from './modules/uploads/uploads.routes.js';
+import { externalRoutes } from './modules/external/external.routes.js';
 
 const app = Fastify({
   logger: true,
@@ -81,6 +82,7 @@ await app.register(funnelsRoutes);
 await app.register(analyticsRoutes);
 await app.register(leadsRoutes);
 await app.register(uploadsRoutes);
+await app.register(externalRoutes);
 
 const port = Number(process.env.PORT || 3333);
 
