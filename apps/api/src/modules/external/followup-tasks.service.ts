@@ -226,6 +226,25 @@ export async function cancelFollowupTask(id: string): Promise<boolean> {
   return true;
 }
 
+export async function toggleFollowupTaskStatus(id: string): Promise<FollowupTask | null> {
+  const tasks = await loadTasks();
+  const target = tasks.find((t) => t.id === id);
+  if (!target) return null;
+  if (target.status === 'active') {
+    target.status = 'paused';
+  } else if (target.status === 'paused') {
+    target.status = 'active';
+  }
+  await saveTasks(tasks);
+  return target;
+}
+
+export async function listConnectedGroups() {
+  const evo = await getConnectedEvolution();
+  if (!evo) return [];
+  return evo.provider.fetchAllGroups(evo.instance.apiToken);
+}
+
 export async function processFollowupTasks(): Promise<{
   checked: number;
   answered: number;

@@ -13,6 +13,7 @@ import {
   LogOut,
   Menu,
   X,
+  Bot,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 
@@ -183,6 +184,16 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 <span className="flex items-center gap-2.5">
                   <UserCheck className="h-4 w-4 text-zinc-400" />
                   Leads &amp; Kanban
+                </span>
+              </Link>
+              <Link
+                href="/tasks"
+                onClick={() => setSidebarOpen(false)}
+                className={navLinkClass(pathname.startsWith('/tasks'))}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Bot className="h-4 w-4 text-emerald-400" />
+                  Tarefas IA
                 </span>
               </Link>
             </div>
