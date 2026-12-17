@@ -9,6 +9,7 @@ export interface GroupMessageItem {
   pushName?: string;
   participant?: string;
   text: string;
+  hasAudio?: boolean;
   timestamp: number;
 }
 
@@ -154,6 +155,87 @@ async function classifyWithGemini(
   }
 }
 
+async function transcribeAudioWithGemini(base64: string, mimeType: string): Promise<string | null> {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) return null;
+
+  try {
+    const model = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: mimeType || 'audio/ogg',
+                    data: base64,
+                  },
+                },
+                {
+                  text: 'Transcreva fielmente este áudio do WhatsApp em português. Responda apenas com a transcrição, sem comentários.',
+                },
+              ],
+            },
+          ],
+          generationConfig: { temperature: 0.1 },
+        }),
+      },
+    );
+
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const transcript = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+    return transcript ? transcript.slice(0, 400) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function enrichMessagesWithAudioTranscription(
+  provider: EvolutionProvider,
+  instanceToken: string,
+  groupJid: string,
+  messages: GroupMessageItem[],
+): Promise<GroupMessageItem[]> {
+  if (!(process.env.GEMINI_API_KEY || '').trim()) return messages;
+
+  let audioHandled = 0;
+  for (const msg of messages) {
+    if (!msg.hasAudio || !msg.id) continue;
+    if (audioHandled >= 3) break;
+    audioHandled++;
+
+    const cacheKey = `aza_monitor:audio_tx:${msg.id}`;
+    const cached = await redis.get(cacheKey).catch(() => null);
+    if (cached) {
+      msg.text = `[Áudio]: "${cached}"`;
+      continue;
+    }
+
+    const media = await provider.getMediaBase64(instanceToken, {
+      id: msg.id,
+      remoteJid: groupJid,
+      fromMe: msg.fromMe,
+    });
+    if (!media) continue;
+
+    const transcript = await transcribeAudioWithGemini(media.base64, media.mimeType);
+    if (transcript) {
+      await redis.set(cacheKey, transcript, 'EX', 60 * 60 * 24).catch(() => {});
+      msg.text = `[Áudio]: "${transcript}"`;
+    }
+  }
+
+  return messages;
+}
+
 export async function analyzeAzaGroups(): Promise<AzaMonitorReport | null> {
   const instance =
     (await prisma.instance.findFirst({
@@ -183,11 +265,18 @@ export async function analyzeAzaGroups(): Promise<AzaMonitorReport | null> {
 
   for (const group of azaGroups) {
     try {
-      const messages = await provider.fetchGroupMessages(instance.apiToken, group.groupJid, 8);
-      if (messages.length === 0) continue;
+      const rawMessages = await provider.fetchGroupMessages(instance.apiToken, group.groupJid, 8);
+      if (rawMessages.length === 0) continue;
 
-      const lastMsg = messages[0];
+      const lastMsg = rawMessages[0];
       if (lastMsg.fromMe) continue;
+
+      const messages = await enrichMessagesWithAudioTranscription(
+        provider,
+        instance.apiToken,
+        group.groupJid,
+        rawMessages,
+      );
 
       const waitingMinutes = lastMsg.timestamp > 0 ? Math.max(1, Math.floor((nowSec - lastMsg.timestamp) / 60)) : 0;
 

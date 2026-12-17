@@ -457,6 +457,7 @@ export class EvolutionProvider implements WhatsAppProvider {
       pushName?: string;
       participant?: string;
       text: string;
+      hasAudio?: boolean;
       timestamp: number;
     }>
   > {
@@ -492,19 +493,21 @@ export class EvolutionProvider implements WhatsAppProvider {
       pushName?: string;
       participant?: string;
       text: string;
+      hasAudio?: boolean;
       timestamp: number;
     }> = [];
 
     for (const item of records) {
       const key = item?.key || {};
       const msg = item?.message || {};
+      const hasAudio = Boolean(msg.audioMessage);
       const text =
         msg.conversation ||
         msg.extendedTextMessage?.text ||
         msg.imageMessage?.caption ||
         msg.videoMessage?.caption ||
         msg.documentMessage?.caption ||
-        (msg.audioMessage ? '[Áudio]' : '') ||
+        (hasAudio ? '[Áudio]' : '') ||
         (msg.imageMessage ? '[Imagem]' : '') ||
         (msg.videoMessage ? '[Vídeo]' : '') ||
         (msg.documentMessage ? '[Documento]' : '');
@@ -518,11 +521,39 @@ export class EvolutionProvider implements WhatsAppProvider {
         pushName: item.pushName ? String(item.pushName) : undefined,
         participant: key.participant ? String(key.participant) : undefined,
         text: String(text).trim(),
+        hasAudio,
         timestamp: ts > 1e12 ? Math.floor(ts / 1000) : ts,
       });
     }
 
     return parsed.sort((a, b) => b.timestamp - a.timestamp);
+  }
+
+  async getMediaBase64(
+    instanceToken: string,
+    messageKey: { id: string; remoteJid?: string; fromMe?: boolean },
+  ): Promise<{ base64: string; mimeType: string } | null> {
+    if (!messageKey.id) return null;
+    try {
+      const data = await this.request<{ base64?: string; mimetype?: string }>(
+        `/chat/getBase64FromMediaMessage/${encodeURIComponent(instanceToken)}`,
+        {
+          method: 'POST',
+          body: {
+            message: { key: messageKey },
+            convertToMp4: false,
+          },
+        },
+      );
+      if (!data?.base64) return null;
+      const raw = String(data.base64).trim();
+      const match = /^data:([^;]+);base64,(.+)$/i.exec(raw);
+      const base64 = match ? match[2].trim() : raw;
+      const rawMime = (match?.[1] || data.mimetype || 'audio/ogg').split(';')[0].trim();
+      return { base64, mimeType: rawMime };
+    } catch {
+      return null;
+    }
   }
 
   async fetchContacts(

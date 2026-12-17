@@ -3,7 +3,10 @@ import { prisma } from '../../lib/prisma.js';
 import { redis } from '../../lib/redis.js';
 import { EvolutionProvider } from '../../providers/evolution.provider.js';
 import { getProvider } from '../../providers/provider.factory.js';
-import type { GroupMessageItem } from './aza-monitor.service.js';
+import {
+  enrichMessagesWithAudioTranscription,
+  type GroupMessageItem,
+} from './aza-monitor.service.js';
 
 const REDIS_KEY = 'zaplaunch:followup_tasks';
 
@@ -254,9 +257,16 @@ export async function processFollowupTasks(): Promise<{
       dirty = true;
     }
 
-    const messages = await evo.provider
+    const rawMessages = await evo.provider
       .fetchGroupMessages(evo.instance.apiToken, group.groupJid, 10)
       .catch(() => []);
+
+    const messages = await enrichMessagesWithAudioTranscription(
+      evo.provider,
+      evo.instance.apiToken,
+      group.groupJid,
+      rawMessages,
+    );
 
     // Check if any non-fromMe message arrived after baselineTimestamp
     const newReply = messages.find((m) => !m.fromMe && m.timestamp > task.baselineTimestamp);
