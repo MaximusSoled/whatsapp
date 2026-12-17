@@ -446,6 +446,85 @@ export class EvolutionProvider implements WhatsAppProvider {
       }));
   }
 
+  async fetchGroupMessages(
+    instanceToken: string,
+    groupJid: string,
+    limit = 10,
+  ): Promise<
+    Array<{
+      id: string;
+      fromMe: boolean;
+      pushName?: string;
+      participant?: string;
+      text: string;
+      timestamp: number;
+    }>
+  > {
+    const raw = await this.request<unknown>(
+      `/chat/findMessages/${encodeURIComponent(instanceToken)}`,
+      {
+        method: 'POST',
+        body: {
+          where: {
+            key: {
+              remoteJid: groupJid,
+            },
+          },
+          page: 1,
+          offset: limit,
+        },
+      },
+    );
+
+    const records: Array<Record<string, any>> = Array.isArray(raw)
+      ? raw
+      : Array.isArray((raw as any)?.messages?.records)
+        ? (raw as any).messages.records
+        : Array.isArray((raw as any)?.records)
+          ? (raw as any).records
+          : Array.isArray((raw as any)?.messages)
+            ? (raw as any).messages
+            : [];
+
+    const parsed: Array<{
+      id: string;
+      fromMe: boolean;
+      pushName?: string;
+      participant?: string;
+      text: string;
+      timestamp: number;
+    }> = [];
+
+    for (const item of records) {
+      const key = item?.key || {};
+      const msg = item?.message || {};
+      const text =
+        msg.conversation ||
+        msg.extendedTextMessage?.text ||
+        msg.imageMessage?.caption ||
+        msg.videoMessage?.caption ||
+        msg.documentMessage?.caption ||
+        (msg.audioMessage ? '[Áudio]' : '') ||
+        (msg.imageMessage ? '[Imagem]' : '') ||
+        (msg.videoMessage ? '[Vídeo]' : '') ||
+        (msg.documentMessage ? '[Documento]' : '');
+
+      if (!text) continue;
+
+      const ts = Number(item.messageTimestamp || 0);
+      parsed.push({
+        id: String(key.id || ''),
+        fromMe: Boolean(key.fromMe),
+        pushName: item.pushName ? String(item.pushName) : undefined,
+        participant: key.participant ? String(key.participant) : undefined,
+        text: String(text).trim(),
+        timestamp: ts > 1e12 ? Math.floor(ts / 1000) : ts,
+      });
+    }
+
+    return parsed.sort((a, b) => b.timestamp - a.timestamp);
+  }
+
   async fetchContacts(
     instanceToken: string,
   ): Promise<Array<{ phone: string; name?: string; avatarUrl?: string }>> {

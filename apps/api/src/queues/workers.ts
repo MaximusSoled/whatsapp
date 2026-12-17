@@ -6,6 +6,7 @@ import { getProvider } from '../providers/provider.factory.js';
 import { refreshRedirectCache } from '../modules/redirector/redirector.service.js';
 import { blastQueue } from './queues.js';
 import { formatMenuFallbackText, stepFunnelExecution } from '../modules/funnels/funnel-engine.js';
+import { runScheduledAzaMonitor } from '../modules/external/aza-monitor.service.js';
 
 const connection = redis as never;
 
@@ -315,3 +316,23 @@ export const funnelWorker = new Worker(
 );
 
 console.log('BullMQ workers started: group-ops, scheduler, blast-1x1, funnel-engine');
+
+// 5. AZA Group AI Monitor (runs every 10 min; enforces 40m business / 3h off-hours / immediate urgent)
+const AZA_MONITOR_INTERVAL_MS = 10 * 60 * 1000;
+const executeAzaMonitor = async () => {
+  try {
+    const res = await runScheduledAzaMonitor(false);
+    if ((res as { sent?: boolean }).sent) {
+      console.log('[AZA Monitor] Alert sent:', JSON.stringify({
+        urgentCount: (res as { urgentCount?: number }).urgentCount,
+        normalSent: (res as { normalSent?: boolean }).normalSent,
+      }));
+    }
+  } catch (err) {
+    console.error('[AZA Monitor] Failed:', err);
+  }
+};
+
+setTimeout(executeAzaMonitor, 30_000);
+setInterval(executeAzaMonitor, AZA_MONITOR_INTERVAL_MS);
+

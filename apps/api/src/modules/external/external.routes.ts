@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { prisma } from '../../lib/prisma.js';
 import { getProvider } from '../../providers/provider.factory.js';
 import { EvolutionProvider } from '../../providers/evolution.provider.js';
+import { analyzeAzaGroups, runScheduledAzaMonitor } from './aza-monitor.service.js';
 
 function safeEqual(a: string, b: string): boolean {
   const bufA = Buffer.from(a);
@@ -203,6 +204,32 @@ export async function externalRoutes(app: FastifyInstance) {
     } catch (err) {
       return reply.code(502).send({
         error: err instanceof Error ? err.message : 'Erro ao enviar mensagem no WhatsApp',
+      });
+    }
+  });
+
+  app.get('/api/external/aza-monitor', async (_request, reply) => {
+    try {
+      const report = await analyzeAzaGroups();
+      if (!report) {
+        return reply.code(404).send({ error: 'Nenhuma instância Evolution conectada encontrada' });
+      }
+      return report;
+    } catch (err) {
+      return reply.code(502).send({
+        error: err instanceof Error ? err.message : 'Erro ao analisar grupos AZA',
+      });
+    }
+  });
+
+  app.post('/api/external/aza-monitor/notify', async (request, reply) => {
+    const body = (request.body || {}) as { force?: boolean; to?: string };
+    try {
+      const result = await runScheduledAzaMonitor(body.force ?? true, body.to);
+      return result;
+    } catch (err) {
+      return reply.code(502).send({
+        error: err instanceof Error ? err.message : 'Erro ao executar monitor AZA',
       });
     }
   });
