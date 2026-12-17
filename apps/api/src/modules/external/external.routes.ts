@@ -38,6 +38,9 @@ const sendMessageSchema = z.object({
   to: z.string().min(4),
   text: z.string().min(1).optional(),
   mediaUrl: z.string().url().optional(),
+  imageUrl: z.string().url().optional(),
+  imageBase64: z.string().min(16).optional(),
+  mediaBase64: z.string().min(16).optional(),
   mediaType: z.enum(['image', 'video', 'audio', 'ptt', 'document']).default('image'),
   caption: z.string().optional(),
   docName: z.string().optional(),
@@ -45,6 +48,12 @@ const sendMessageSchema = z.object({
   mentions: z.union([z.enum(['all']), z.array(z.string().min(4))]).optional(),
   instanceId: z.string().uuid().optional(),
 });
+
+function normalizeBase64Media(raw: string): string {
+  const trimmed = raw.trim();
+  const match = /^data:[^;]+;base64,(.+)$/i.exec(trimmed);
+  return match ? match[1].trim() : trimmed;
+}
 
 async function resolveInstance(instanceId?: string) {
   if (instanceId) {
@@ -113,9 +122,33 @@ export async function externalRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: parsed.error.flatten() });
     }
 
-    const { to, text, mediaUrl, mediaType, caption, docName, mentionAll, mentions, instanceId } = parsed.data;
-    if (!text && !mediaUrl) {
-      return reply.code(400).send({ error: 'Informe "text" ou "mediaUrl" para enviar a mensagem' });
+    const {
+      to,
+      text,
+      mediaUrl,
+      imageUrl,
+      imageBase64,
+      mediaBase64,
+      mediaType,
+      caption,
+      docName,
+      mentionAll,
+      mentions,
+      instanceId,
+    } = parsed.data;
+
+    const resolvedMedia =
+      imageUrl ||
+      mediaUrl ||
+      (imageBase64 ? normalizeBase64Media(imageBase64) : undefined) ||
+      (mediaBase64 ? normalizeBase64Media(mediaBase64) : undefined);
+
+    const resolvedMediaType = imageUrl || imageBase64 ? 'image' : mediaType;
+
+    if (!text && !resolvedMedia) {
+      return reply.code(400).send({
+        error: 'Informe "text", "imageUrl", "imageBase64" ou "mediaUrl" para enviar a mensagem',
+      });
     }
 
     const instance = await resolveInstance(instanceId);
@@ -140,11 +173,11 @@ export async function externalRoutes(app: FastifyInstance) {
     }
 
     try {
-      const result = mediaUrl
+      const result = resolvedMedia
         ? await provider.sendMedia(instance.apiToken, {
             to,
-            type: mediaType,
-            fileUrl: mediaUrl,
+            type: resolvedMediaType,
+            fileUrl: resolvedMedia,
             caption: caption ?? text,
             docName,
             mentions: resolvedMentions,
