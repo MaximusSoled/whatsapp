@@ -25,6 +25,7 @@ export interface SendMediaInput {
   fileUrl: string;
   caption?: string;
   docName?: string;
+  mimeType?: string;
   delayMs?: number;
   mentions?: string | string[];
 }

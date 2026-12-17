@@ -49,10 +49,13 @@ const sendMessageSchema = z.object({
   instanceId: z.string().uuid().optional(),
 });
 
-function normalizeBase64Media(raw: string): string {
+function normalizeBase64Media(raw: string): { base64: string; mimeType?: string } {
   const trimmed = raw.trim();
-  const match = /^data:[^;]+;base64,(.+)$/i.exec(trimmed);
-  return match ? match[1].trim() : trimmed;
+  const match = /^data:([^;]+);base64,(.+)$/i.exec(trimmed);
+  if (match) {
+    return { mimeType: match[1].trim(), base64: match[2].trim() };
+  }
+  return { base64: trimmed };
 }
 
 async function resolveInstance(instanceId?: string) {
@@ -137,12 +140,13 @@ export async function externalRoutes(app: FastifyInstance) {
       instanceId,
     } = parsed.data;
 
-    const resolvedMedia =
-      imageUrl ||
-      mediaUrl ||
-      (imageBase64 ? normalizeBase64Media(imageBase64) : undefined) ||
-      (mediaBase64 ? normalizeBase64Media(mediaBase64) : undefined);
+    const normalizedBase64 = imageBase64
+      ? normalizeBase64Media(imageBase64)
+      : mediaBase64
+        ? normalizeBase64Media(mediaBase64)
+        : undefined;
 
+    const resolvedMedia = imageUrl || mediaUrl || normalizedBase64?.base64;
     const resolvedMediaType = imageUrl || imageBase64 ? 'image' : mediaType;
 
     if (!text && !resolvedMedia) {
@@ -180,6 +184,7 @@ export async function externalRoutes(app: FastifyInstance) {
             fileUrl: resolvedMedia,
             caption: caption ?? text,
             docName,
+            mimeType: normalizedBase64?.mimeType,
             mentions: resolvedMentions,
           })
         : await provider.sendText(instance.apiToken, {

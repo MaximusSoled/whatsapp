@@ -206,6 +206,36 @@ export class EvolutionProvider implements WhatsAppProvider {
     return { messageId: data.key?.id };
   }
 
+  private inferMimeAndName(input: SendMediaInput): { mimetype?: string; fileName?: string } {
+    if (input.mimeType) {
+      const ext = input.mimeType.split('/')[1]?.split(';')[0] || 'bin';
+      return {
+        mimetype: input.mimeType,
+        fileName: input.docName || `media.${ext === 'jpeg' ? 'jpg' : ext}`,
+      };
+    }
+
+    const src = input.fileUrl.trim();
+    if (!src.startsWith('http://') && !src.startsWith('https://')) {
+      if (src.startsWith('iVBOR')) return { mimetype: 'image/png', fileName: input.docName || 'image.png' };
+      if (src.startsWith('/9j/')) return { mimetype: 'image/jpeg', fileName: input.docName || 'image.jpg' };
+      if (src.startsWith('UklGR')) return { mimetype: 'image/webp', fileName: input.docName || 'image.webp' };
+      if (src.startsWith('R0lGOD')) return { mimetype: 'image/gif', fileName: input.docName || 'image.gif' };
+      if (input.type === 'image') return { mimetype: 'image/jpeg', fileName: input.docName || 'image.jpg' };
+    } else {
+      const cleanUrl = src.split('?')[0].toLowerCase();
+      if (cleanUrl.endsWith('.png')) return { mimetype: 'image/png', fileName: input.docName || 'image.png' };
+      if (cleanUrl.endsWith('.jpg') || cleanUrl.endsWith('.jpeg')) return { mimetype: 'image/jpeg', fileName: input.docName || 'image.jpg' };
+      if (cleanUrl.endsWith('.webp')) return { mimetype: 'image/webp', fileName: input.docName || 'image.webp' };
+      if (cleanUrl.endsWith('.gif')) return { mimetype: 'image/gif', fileName: input.docName || 'image.gif' };
+      if (cleanUrl.endsWith('.mp4')) return { mimetype: 'video/mp4', fileName: input.docName || 'video.mp4' };
+      if (cleanUrl.endsWith('.pdf')) return { mimetype: 'application/pdf', fileName: input.docName || 'document.pdf' };
+      if (input.type === 'image') return { mimetype: 'image/jpeg', fileName: input.docName || 'image.jpg' };
+    }
+
+    return { fileName: input.docName };
+  }
+
   async sendMedia(instanceToken: string, input: SendMediaInput): Promise<{ messageId?: string }> {
     if (input.type === 'ptt') {
       const data = await this.request<{ key?: { id?: string } }>(
@@ -224,6 +254,7 @@ export class EvolutionProvider implements WhatsAppProvider {
     }
 
     const mediatype = input.type === 'document' ? 'document' : input.type;
+    const { mimetype, fileName } = this.inferMimeAndName(input);
     const data = await this.request<{ key?: { id?: string } }>(
       `/message/sendMedia/${encodeURIComponent(instanceToken)}`,
       {
@@ -231,9 +262,10 @@ export class EvolutionProvider implements WhatsAppProvider {
         body: {
           number: this.normalizeRecipient(input.to),
           mediatype,
+          ...(mimetype ? { mimetype } : {}),
           media: input.fileUrl,
           caption: input.caption,
-          fileName: input.docName,
+          ...(fileName ? { fileName } : {}),
           delay: input.delayMs ?? 1200,
           ...this.buildMentionsPayload(input.mentions),
         },
