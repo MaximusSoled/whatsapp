@@ -12,14 +12,22 @@ jobs:
     steps:
       - name: Deploy via SSH to Hostinger VPS
         uses: appleboy/ssh-action@v1.0.3
+        env:
+          EXTERNAL_API_KEY: ${{ secrets.EXTERNAL_API_KEY }}
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           password: ${{ secrets.VPS_PASSWORD }}
+          envs: EXTERNAL_API_KEY
           script: |
             set -e
             cd /opt/zaplaunch
             git pull origin main
+            if [ -n "${EXTERNAL_API_KEY:-}" ]; then
+              grep -v '^EXTERNAL_API_KEY=' .env > .env.tmp || true
+              printf 'EXTERNAL_API_KEY=%s\n' "$EXTERNAL_API_KEY" >> .env.tmp
+              mv .env.tmp .env
+            fi
             docker compose --profile prod up -d --build
             docker compose --profile prod restart caddy
             docker exec whatsapp_api npx prisma db push --schema=prisma/schema.prisma --accept-data-loss
