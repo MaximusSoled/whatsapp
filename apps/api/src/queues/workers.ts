@@ -7,6 +7,7 @@ import { refreshRedirectCache } from '../modules/redirector/redirector.service.j
 import { blastQueue } from './queues.js';
 import { formatMenuFallbackText, stepFunnelExecution } from '../modules/funnels/funnel-engine.js';
 import { runScheduledAzaMonitor } from '../modules/external/aza-monitor.service.js';
+import { processFollowupTasks } from '../modules/external/followup-tasks.service.js';
 
 const connection = redis as never;
 
@@ -335,4 +336,21 @@ const executeAzaMonitor = async () => {
 
 setTimeout(executeAzaMonitor, 30_000);
 setInterval(executeAzaMonitor, AZA_MONITOR_INTERVAL_MS);
+
+// 6. Flexible AI Follow-up Tasks (checks every 3 min for replies & sends natural follow-ups)
+const FOLLOWUP_CHECK_INTERVAL_MS = 3 * 60 * 1000;
+const executeFollowupCheck = async () => {
+  try {
+    const res = await processFollowupTasks();
+    if (res.answered > 0 || res.sent > 0) {
+      console.log('[Followup Tasks]', JSON.stringify(res));
+    }
+  } catch (err) {
+    console.error('[Followup Tasks] Failed:', err);
+  }
+};
+
+setTimeout(executeFollowupCheck, 20_000);
+setInterval(executeFollowupCheck, FOLLOWUP_CHECK_INTERVAL_MS);
+
 

@@ -5,6 +5,12 @@ import { prisma } from '../../lib/prisma.js';
 import { getProvider } from '../../providers/provider.factory.js';
 import { EvolutionProvider } from '../../providers/evolution.provider.js';
 import { analyzeAzaGroups, runScheduledAzaMonitor } from './aza-monitor.service.js';
+import {
+  cancelFollowupTask,
+  createFollowupTask,
+  listFollowupTasks,
+  processFollowupTasks,
+} from './followup-tasks.service.js';
 
 function safeEqual(a: string, b: string): boolean {
   const bufA = Buffer.from(a);
@@ -230,6 +236,50 @@ export async function externalRoutes(app: FastifyInstance) {
     } catch (err) {
       return reply.code(502).send({
         error: err instanceof Error ? err.message : 'Erro ao executar monitor AZA',
+      });
+    }
+  });
+
+  app.get('/api/external/followups', async () => {
+    const tasks = await listFollowupTasks();
+    return { tasks };
+  });
+
+  app.post('/api/external/followups', async (request, reply) => {
+    const schema = z.object({
+      contactName: z.string().min(1),
+      groupNameMatch: z.string().min(1),
+      groupJid: z.string().optional(),
+      topic: z.string().min(2),
+      alertGroupName: z.string().optional(),
+      intervalMinutes: z.number().int().min(15).max(1440).optional(),
+      firstFollowupMinutes: z.number().int().min(0).max(1440).optional(),
+      startHour: z.number().int().min(0).max(23).optional(),
+      endHour: z.number().int().min(1).max(24).optional(),
+      maxFollowups: z.number().int().min(1).max(20).optional(),
+    });
+    const parsed = schema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error.flatten() });
+    }
+    const task = await createFollowupTask(parsed.data);
+    return reply.code(201).send({ task });
+  });
+
+  app.delete('/api/external/followups/:id', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const removed = await cancelFollowupTask(id);
+    if (!removed) return reply.code(404).send({ error: 'Tarefa não encontrada' });
+    return { ok: true };
+  });
+
+  app.post('/api/external/followups/check', async (_request, reply) => {
+    try {
+      const result = await processFollowupTasks();
+      return result;
+    } catch (err) {
+      return reply.code(502).send({
+        error: err instanceof Error ? err.message : 'Erro ao verificar tarefas de follow-up',
       });
     }
   });
