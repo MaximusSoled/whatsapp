@@ -11,6 +11,7 @@ import {
   listFollowupTasks,
   processFollowupTasks,
 } from './followup-tasks.service.js';
+import { debugAutomationGroup, pollAutomationGroupCommands } from './group-command.service.js';
 
 function safeEqual(a: string, b: string): boolean {
   const bufA = Buffer.from(a);
@@ -296,5 +297,14 @@ export async function externalRoutes(app: FastifyInstance) {
         error: err instanceof Error ? err.message : 'Erro ao verificar tarefas de follow-up',
       });
     }
+  });
+
+  app.get('/api/external/debug-automation', async () => {
+    return debugAutomationGroup();
+  });
+
+  app.post('/api/external/group-commands/poll', async () => {
+    await pollAutomationGroupCommands();
+    return { ok: true };
   });
 }

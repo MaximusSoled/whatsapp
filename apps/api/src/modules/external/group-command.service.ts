@@ -385,12 +385,20 @@ export async function handleAutomationGroupCommand(input: {
       remoteJid: groupJid,
       fromMe,
     });
-    if (media) {
-      const transcript = await transcribeAudioWithGemini(media.base64, media.mimeType);
-      if (transcript) {
-        commandText = transcript;
-      }
+    if (!media) {
+      await replyInGroup(instanceToken, groupJid, '❌ Não consegui baixar o áudio da Evolution API.');
+      return true;
     }
+    const transcript = await transcribeAudioWithGemini(media.base64, media.mimeType);
+    if (!transcript) {
+      await replyInGroup(
+        instanceToken,
+        groupJid,
+        '❌ Não consegui transcrever o áudio no Gemini (verifique GEMINI_API_KEY).',
+      );
+      return true;
+    }
+    commandText = transcript;
   }
 
   if (!commandText) return false;
@@ -460,6 +468,44 @@ export async function handleAutomationGroupCommand(input: {
   }
 }
 
+export async function debugAutomationGroup() {
+  const instances = await prisma.instance.findMany({
+    where: { status: 'connected', provider: 'evolution' },
+    orderBy: { lastSeenAt: 'desc' },
+  });
+
+  const perInstance: Array<{
+    instanceName: string;
+    messageCount: number;
+    latestMessages: Array<{ id: string; fromMe: boolean; hasAudio?: boolean; text: string; timestamp: number }>;
+  }> = [];
+
+  for (const inst of instances) {
+    const provider = getProvider(inst.provider);
+    if (!(provider instanceof EvolutionProvider)) continue;
+    const msgs = await provider.fetchGroupMessages(inst.apiToken, AUTOMATION_GROUP_JID, 5).catch(() => []);
+    perInstance.push({
+      instanceName: inst.name,
+      messageCount: msgs.length,
+      latestMessages: msgs.map((m) => ({
+        id: m.id,
+        fromMe: m.fromMe,
+        hasAudio: m.hasAudio,
+        text: m.text.slice(0, 80),
+        timestamp: m.timestamp,
+      })),
+    });
+  }
+
+  return {
+    hasGeminiKey: Boolean((process.env.GEMINI_API_KEY || '').trim()),
+    geminiModel: (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(),
+    hasMetaToken: Boolean((process.env.META_ACCESS_TOKEN || '').trim()),
+    nowSec: Math.floor(Date.now() / 1000),
+    perInstance,
+  };
+}
+
 export async function pollAutomationGroupCommands(): Promise<void> {
   const instances = await prisma.instance.findMany({
     where: { status: 'connected', provider: 'evolution' },
@@ -479,9 +525,9 @@ export async function pollAutomationGroupCommands(): Promise<void> {
 
     if (messages.length === 0) continue;
 
-    // Process oldest-to-newest among recent messages (last 5 min)
+    // Process oldest-to-newest among recent messages (last 10 min)
     const recent = messages
-      .filter((m) => m.id && m.timestamp > 0 && nowSec - m.timestamp <= 300)
+      .filter((m) => m.id && m.timestamp > 0 && nowSec - m.timestamp <= 600)
       .reverse();
 
     for (const msg of recent) {
