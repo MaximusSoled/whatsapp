@@ -108,6 +108,47 @@ function formatAccountStatus(status?: number): string {
   }
 }
 
+const OFFICIAL_CLIENTS_WHITELIST: Array<{
+  name: string;
+  adAccountId?: string;
+  groupJid: string;
+  groupName: string;
+}> = [
+  { name: 'Dr. Felipe Damasceno', adAccountId: 'act_1745632113272961', groupJid: '120363426963128726@g.us', groupName: 'AZA | Dr. Felipe Damasceno' },
+  { name: 'Novofio Porto Velho (Dra. Fernanda)', adAccountId: 'act_1812757179257553', groupJid: '120363425629034868@g.us', groupName: 'AZA | Novofio Porto Velho - RO' },
+  { name: 'Dr. Caio Molina (CA02)', adAccountId: 'act_908929291802207', groupJid: '120363403980849742@g.us', groupName: 'AZA | Dr. Caio Molina' },
+  { name: 'Sara Renata', adAccountId: 'act_1247226555431361', groupJid: '120363422145867060@g.us', groupName: 'AZA | Sara Renata' },
+  { name: 'Dr. Pedro Rezende', adAccountId: 'act_2151874942086070', groupJid: '120363432530505814@g.us', groupName: 'AZA | Dr. Pedro Rezende' },
+  { name: 'Clínica Capilar HF', adAccountId: 'act_1225980805592086', groupJid: '120363425997577996@g.us', groupName: 'AZA | Clínica Capilar HF' },
+  { name: 'Clínica Dalla Costa', adAccountId: 'act_4524082064582741', groupJid: '120363424815475007@g.us', groupName: 'AZA | Clínica Dalla Costa' },
+  { name: 'Elton Gonçalo', adAccountId: 'act_1524062912811672', groupJid: '120363429054420426@g.us', groupName: 'AZA | Dr. Elton Gonçalo' },
+  { name: 'Novofio Jundiaí', adAccountId: 'act_1392762541748603', groupJid: '120363410609678764@g.us', groupName: 'AZA | novofio Jundiaí' },
+  { name: 'Novofio Salvador', adAccountId: 'act_1216186619822994', groupJid: '120363411249065639@g.us', groupName: 'AZA | novofio Salvador | Dr. Wesley Silva' },
+  { name: 'Dra. Giovanna Akl', adAccountId: 'act_2123479681876585', groupJid: '120363429195958092@g.us', groupName: 'AZA | Giovanna Akl' },
+  { name: 'Shirley Lobo', adAccountId: 'act_2326156808125755', groupJid: '120363414711608259@g.us', groupName: 'AZA | Dra. Shirley Lobo' },
+  { name: 'Pedro Paio', adAccountId: 'act_1141086538863896', groupJid: '120363409452157443@g.us', groupName: 'AZA | Dr. Pedro Paio' },
+  { name: 'Dra. Juliana Mendes', adAccountId: 'act_1305601532955740', groupJid: '120363413635582460@g.us', groupName: 'AZA | Dra Juliana Mendes' },
+  { name: 'Dr. Renato Garcia', adAccountId: 'act_801234469380042', groupJid: '120363413757999205@g.us', groupName: 'AZA | Dr. Renato Garcia' },
+  { name: 'Dra. Tayane Batistela', groupJid: '120363415189608180@g.us', groupName: 'AZA | Dra Tayane Batistela' },
+  { name: 'Thiago Schreiber', groupJid: '120363427322502567@g.us', groupName: 'AZA | GMN | Thiago Schreiber' },
+];
+
+const WHITELIST_AD_ACCOUNT_IDS = new Set(
+  OFFICIAL_CLIENTS_WHITELIST.map((c) => c.adAccountId).filter((id): id is string => Boolean(id)),
+);
+
+function findWhitelistClient(query?: string) {
+  if (!query) return undefined;
+  const norm = normalize(query);
+  return OFFICIAL_CLIENTS_WHITELIST.find(
+    (c) =>
+      normalize(c.name).includes(norm) ||
+      normalize(c.groupName).includes(norm) ||
+      (c.adAccountId && normalize(c.adAccountId) === norm) ||
+      c.groupJid === query,
+  );
+}
+
 async function planCommandWithGemini(userText: string): Promise<PlannedAction> {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) {
@@ -119,14 +160,21 @@ async function planCommandWithGemini(userText: string): Promise<PlannedAction> {
     };
   }
 
+  const whitelistSummary = OFFICIAL_CLIENTS_WHITELIST.map(
+    (c) => `- ${c.name} | Meta: ${c.adAccountId || 'sem acesso'} | Grupo: ${c.groupJid}`,
+  ).join('\n');
+
   const prompt = [
     'Você é o assistente executivo de automação (WhatsApp + Meta Ads) no grupo TESTE DE AUTOMACAO.',
     'Interprete o pedido do usuário (pode ter vindo de transcrição de áudio) e retorne APENAS JSON válido.',
     '',
+    'Whitelist oficial de clientes (use exatamente esses IDs quando o usuário citar um cliente):',
+    whitelistSummary,
+    '',
     'Ações disponíveis:',
     '1. "check_aza_groups" (requiresApproval: false) -> verificar quais grupos AZA estão sem resposta agora.',
-    '2. "meta_list_accounts" (requiresApproval: false) -> listar contas de anúncio do Meta Ads e status (ex: travadas/pagamento).',
-    '3. "meta_list_campaigns" (requiresApproval: false) -> listar campanhas de uma conta Meta Ads. params: { accountId?: string }.',
+    '2. "meta_list_accounts" (requiresApproval: false) -> listar contas de anúncio do Meta Ads da whitelist e status (ex: travadas/pagamento).',
+    '3. "meta_list_campaigns" (requiresApproval: false) -> listar campanhas de uma conta Meta Ads. params: { accountId?: string, groupNameMatch?: string }.',
     '4. "send_whatsapp_message" (requiresApproval: true) -> enviar mensagem em grupo/contato. params: { groupNameMatch?: string, to?: string, text: string, mentionAll?: boolean }.',
     '5. "create_followup" (requiresApproval: true) -> criar tarefa de cobrança/follow-up até responder. params: { contactName: string, groupNameMatch: string, topic: string, intervalMinutes?: number }.',
     '6. "meta_pause_campaign" (requiresApproval: true) -> pausar campanha Meta Ads. params: { campaignId: string, campaignName?: string }.',
@@ -192,38 +240,42 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
           balance?: string;
           currency?: string;
         }>;
-      }>('me/adaccounts?fields=id,name,account_status,balance,currency&limit=25');
+      }>('me/adaccounts?fields=id,name,account_status,balance,currency&limit=50');
 
-      const accounts = res.data || [];
-      if (accounts.length === 0) return '🤖 Nenhuma conta Meta Ads encontrada.';
+      const accounts = (res.data || []).filter((a) => WHITELIST_AD_ACCOUNT_IDS.has(a.id));
+      if (accounts.length === 0) return '🤖 Nenhuma conta da Whitelist oficial encontrada no Meta Ads.';
       const lines = accounts.map((a) => {
+        const client = OFFICIAL_CLIENTS_WHITELIST.find((c) => c.adAccountId === a.id);
         const bal = a.balance ? ` • Saldo: ${(Number(a.balance) / 100).toFixed(2)} ${a.currency || ''}` : '';
-        return `• *${a.name || a.id}* (\`${a.id}\`) — ${formatAccountStatus(a.account_status)}${bal}`;
+        return `• *${client?.name || a.name || a.id}* (\`${a.id}\`) — ${formatAccountStatus(a.account_status)}${bal}`;
       });
-      return `🤖 *Contas Meta Ads (${accounts.length}):*\n\n${lines.join('\n')}`;
+      return `🤖 *Contas Meta Ads (Whitelist · ${accounts.length}):*\n\n${lines.join('\n')}`;
     }
 
     case 'meta_list_campaigns': {
-      let accountId = plan.params?.accountId?.trim();
-      if (!accountId) {
-        const accRes = await metaGraphGet<{ data?: Array<{ id: string; name?: string }> }>(
-          'me/adaccounts?fields=id,name&limit=5',
-        );
-        accountId = accRes.data?.[0]?.id;
+      const matchedClient =
+        findWhitelistClient(plan.params?.accountId) ||
+        findWhitelistClient(plan.params?.groupNameMatch);
+      let accountId = plan.params?.accountId?.trim() || matchedClient?.adAccountId;
+      if (accountId && !accountId.startsWith('act_')) {
+        accountId = matchedClient?.adAccountId || `act_${accountId}`;
       }
-      if (!accountId) return '❌ Informe o ID da conta Meta Ads (`act_...`).';
-      const normalizedAcc = accountId.startsWith('act_') ? accountId : `act_${accountId}`;
+      if (!accountId) return '❌ Informe o cliente da Whitelist ou o ID da conta Meta Ads (`act_...`).';
+      if (!WHITELIST_AD_ACCOUNT_IDS.has(accountId)) {
+        return `❌ A conta \`${accountId}\` não está na sua Whitelist oficial.`;
+      }
       const res = await metaGraphGet<{
         data?: Array<{ id: string; name?: string; status?: string; daily_budget?: string }>;
-      }>(`${normalizedAcc}/campaigns?fields=id,name,status,daily_budget&limit=20`);
+      }>(`${accountId}/campaigns?fields=id,name,status,daily_budget&limit=20`);
 
       const list = res.data || [];
-      if (list.length === 0) return `🤖 Nenhuma campanha encontrada em \`${normalizedAcc}\`.`;
+      const clientLabel = matchedClient?.name || accountId;
+      if (list.length === 0) return `🤖 Nenhuma campanha encontrada em *${clientLabel}* (\`${accountId}\`).`;
       const lines = list.map((c) => {
         const budget = c.daily_budget ? ` • R$ ${(Number(c.daily_budget) / 100).toFixed(2)}/dia` : '';
         return `• *${c.name}* (\`${c.id}\`) — ${c.status}${budget}`;
       });
-      return `🤖 *Campanhas em ${normalizedAcc}:*\n\n${lines.join('\n')}`;
+      return `🤖 *Campanhas de ${clientLabel}:*\n\n${lines.join('\n')}`;
     }
 
     case 'send_whatsapp_message': {
@@ -232,14 +284,20 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
       let to = plan.params?.to;
       let targetLabel = to || '';
       if (!to && plan.params?.groupNameMatch) {
-        const groups = await listConnectedGroups();
-        const normMatch = normalize(plan.params.groupNameMatch);
-        const found = groups.find((g) => normalize(g.name).includes(normMatch));
-        if (!found) {
-          return `❌ Não encontrei nenhum grupo com "${plan.params.groupNameMatch}".`;
+        const wlClient = findWhitelistClient(plan.params.groupNameMatch);
+        if (wlClient) {
+          to = wlClient.groupJid;
+          targetLabel = wlClient.groupName;
+        } else {
+          const groups = await listConnectedGroups();
+          const normMatch = normalize(plan.params.groupNameMatch);
+          const found = groups.find((g) => normalize(g.name).includes(normMatch));
+          if (!found) {
+            return `❌ Não encontrei nenhum grupo com "${plan.params.groupNameMatch}".`;
+          }
+          to = found.groupJid;
+          targetLabel = found.name;
         }
-        to = found.groupJid;
-        targetLabel = found.name;
       }
       if (!to) return '❌ Grupo ou número de destino não identificado.';
 
