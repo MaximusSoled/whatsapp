@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { prisma } from '../../lib/prisma.js';
 import { getProvider } from '../../providers/provider.factory.js';
 import { EvolutionProvider } from '../../providers/evolution.provider.js';
-import { analyzeAzaGroups, runScheduledAzaMonitor } from './aza-monitor.service.js';
+import { analyzeAzaGroups, getAzaTeamReport, runScheduledAzaMonitor } from './aza-monitor.service.js';
 import {
   cancelFollowupTask,
   createFollowupTask,
@@ -224,6 +224,20 @@ export async function externalRoutes(app: FastifyInstance) {
     } catch (err) {
       return reply.code(502).send({
         error: err instanceof Error ? err.message : 'Erro ao analisar grupos AZA',
+      });
+    }
+  });
+
+  app.get('/api/external/aza-team', async (_request, reply) => {
+    try {
+      const report = await getAzaTeamReport();
+      if (!report) {
+        return reply.code(404).send({ error: 'Nenhuma instância Evolution conectada encontrada' });
+      }
+      return report;
+    } catch (err) {
+      return reply.code(502).send({
+        error: err instanceof Error ? err.message : 'Erro ao mapear equipe nos grupos',
       });
     }
   });

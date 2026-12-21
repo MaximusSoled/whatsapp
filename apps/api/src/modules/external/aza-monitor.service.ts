@@ -270,9 +270,93 @@ const OFFICIAL_AZA_GROUP_JIDS = new Set([
   '120363427322502567@g.us', // AZA | GMN | Thiago Schreiber
 ]);
 
-function isTeamMember(msg: GroupMessageItem): boolean {
+const TEAM_PHONES_CACHE_KEY = 'aza_monitor:team_phones_v1';
+
+async function detectTeamMembersAcrossGroups(
+  groupTasks: Array<{ instanceToken: string; groupJid: string; name: string }>,
+  forceRefresh = false,
+): Promise<Array<{ phone: string; groupCount: number }>> {
+  if (!forceRefresh) {
+    const cached = await redis.get(TEAM_PHONES_CACHE_KEY).catch(() => null);
+    if (cached) {
+      try {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed)) return parsed;
+      } catch {
+        // Ignore corrupt cache
+      }
+    }
+  }
+
+  const counts = new Map<string, Set<string>>();
+  const provider = new EvolutionProvider();
+  const BATCH_SIZE = 5;
+
+  for (let i = 0; i < groupTasks.length; i += BATCH_SIZE) {
+    const batch = groupTasks.slice(i, i + BATCH_SIZE);
+    await Promise.all(
+      batch.map(async (item) => {
+        try {
+          const participants = await provider.getGroupParticipants(item.instanceToken, item.groupJid);
+          for (const phone of participants) {
+            if (!phone) continue;
+            if (!counts.has(phone)) counts.set(phone, new Set());
+            counts.get(phone)!.add(item.groupJid);
+          }
+        } catch {
+          // Ignore individual group failure
+        }
+      }),
+    );
+  }
+
+  const team = Array.from(counts.entries())
+    .filter(([, groupSet]) => groupSet.size >= 3)
+    .map(([phone, groupSet]) => ({ phone, groupCount: groupSet.size }))
+    .sort((a, b) => b.groupCount - a.groupCount);
+
+  if (team.length > 0) {
+    await redis.set(TEAM_PHONES_CACHE_KEY, JSON.stringify(team), 'EX', 60 * 60 * 6).catch(() => {});
+  }
+
+  return team;
+}
+
+export async function getAzaTeamReport() {
+  const connectedInstances = await prisma.instance.findMany({
+    where: { status: 'connected', provider: 'evolution' },
+    orderBy: { lastSeenAt: 'desc' },
+  });
+  if (connectedInstances.length === 0) return null;
+
+  const groupTasks: Array<{ instanceToken: string; groupJid: string; name: string }> = [];
+  for (const inst of connectedInstances) {
+    const provider = getProvider(inst.provider);
+    if (!(provider instanceof EvolutionProvider)) continue;
+    const groups = await provider.fetchAllGroups(inst.apiToken).catch(() => []);
+    for (const g of groups) {
+      if (OFFICIAL_AZA_GROUP_JIDS.has(g.groupJid)) {
+        groupTasks.push({ instanceToken: inst.apiToken, groupJid: g.groupJid, name: g.name });
+      }
+    }
+  }
+
+  const team = await detectTeamMembersAcrossGroups(groupTasks, true);
+  return {
+    totalOfficialGroupsChecked: groupTasks.length,
+    minGroupsThreshold: 3,
+    detectedTeamCount: team.length,
+    team,
+  };
+}
+
+function isTeamMember(msg: GroupMessageItem, detectedTeamPhones: Set<string>): boolean {
   const nameNorm = normalizeText(msg.pushName || '');
   const participantDigits = (msg.participant || '').replace(/@.*$/, '').replace(/\D/g, '');
+
+  if (participantDigits && detectedTeamPhones.has(participantDigits)) {
+    return true;
+  }
 
   const envTeamPhones = (process.env.AZA_TEAM_PHONES || '')
     .split(',')
@@ -378,6 +462,9 @@ export async function analyzeAzaGroups(): Promise<AzaMonitorReport | null> {
     }
   }
 
+  const detectedTeam = await detectTeamMembersAcrossGroups(groupTasks);
+  const detectedTeamPhones = new Set(detectedTeam.map((t) => t.phone));
+
   const pendingGroups: AzaPendingGroup[] = [];
   const BATCH_SIZE = 5;
 
@@ -399,7 +486,7 @@ export async function analyzeAzaGroups(): Promise<AzaMonitorReport | null> {
           if (waitingMinutes > maxAgeMinutes) return null;
 
           const mentionedMe = isMentioningUser(lastMsg, item.instancePhone);
-          const fromTeam = isTeamMember(lastMsg);
+          const fromTeam = isTeamMember(lastMsg, detectedTeamPhones);
           if (fromTeam && !mentionedMe) return null;
 
           const messages = await enrichMessagesWithAudioTranscription(
