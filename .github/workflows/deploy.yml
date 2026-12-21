@@ -17,35 +17,40 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          KINBOX_JUNDIAI_API_KEY: ${{ secrets.KINBOX_JUNDIAI_API_KEY }}
+          KINBOX_PORTO_VELHO_API_KEY: ${{ secrets.KINBOX_PORTO_VELHO_API_KEY }}
+          KINBOX_SALVADOR_API_KEY: ${{ secrets.KINBOX_SALVADOR_API_KEY }}
+          RISE_SARA_RENATA_API_KEY: ${{ secrets.RISE_SARA_RENATA_API_KEY }}
+          RISE_GIOVANNA_AKL_API_KEY: ${{ secrets.RISE_GIOVANNA_AKL_API_KEY }}
+          RISE_JULIANA_MENDES_API_KEY: ${{ secrets.RISE_JULIANA_MENDES_API_KEY }}
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           password: ${{ secrets.VPS_PASSWORD }}
-          envs: EXTERNAL_API_KEY,GEMINI_API_KEY,META_ACCESS_TOKEN,GROQ_API_KEY
+          envs: EXTERNAL_API_KEY,GEMINI_API_KEY,META_ACCESS_TOKEN,GROQ_API_KEY,KINBOX_JUNDIAI_API_KEY,KINBOX_PORTO_VELHO_API_KEY,KINBOX_SALVADOR_API_KEY,RISE_SARA_RENATA_API_KEY,RISE_GIOVANNA_AKL_API_KEY,RISE_JULIANA_MENDES_API_KEY
           script: |
             set -e
             cd /opt/zaplaunch
             git pull origin main
-            if [ -n "${EXTERNAL_API_KEY:-}" ]; then
-              grep -v '^EXTERNAL_API_KEY=' .env > .env.tmp || true
-              printf 'EXTERNAL_API_KEY=%s\n' "$EXTERNAL_API_KEY" >> .env.tmp
-              mv .env.tmp .env
-            fi
-            if [ -n "${GEMINI_API_KEY:-}" ]; then
-              grep -v '^GEMINI_API_KEY=' .env > .env.tmp || true
-              printf 'GEMINI_API_KEY=%s\n' "$GEMINI_API_KEY" >> .env.tmp
-              mv .env.tmp .env
-            fi
-            if [ -n "${META_ACCESS_TOKEN:-}" ]; then
-              grep -v '^META_ACCESS_TOKEN=' .env > .env.tmp || true
-              printf 'META_ACCESS_TOKEN=%s\n' "$META_ACCESS_TOKEN" >> .env.tmp
-              mv .env.tmp .env
-            fi
-            if [ -n "${GROQ_API_KEY:-}" ]; then
-              grep -v '^GROQ_API_KEY=' .env > .env.tmp || true
-              printf 'GROQ_API_KEY=%s\n' "$GROQ_API_KEY" >> .env.tmp
-              mv .env.tmp .env
-            fi
+            sync_env() {
+              KEY="$1"
+              VAL="$2"
+              if [ -n "$VAL" ]; then
+                grep -v "^${KEY}=" .env > .env.tmp || true
+                printf '%s=%s\n' "$KEY" "$VAL" >> .env.tmp
+                mv .env.tmp .env
+              fi
+            }
+            sync_env EXTERNAL_API_KEY "${EXTERNAL_API_KEY:-}"
+            sync_env GEMINI_API_KEY "${GEMINI_API_KEY:-}"
+            sync_env META_ACCESS_TOKEN "${META_ACCESS_TOKEN:-}"
+            sync_env GROQ_API_KEY "${GROQ_API_KEY:-}"
+            sync_env KINBOX_JUNDIAI_API_KEY "${KINBOX_JUNDIAI_API_KEY:-}"
+            sync_env KINBOX_PORTO_VELHO_API_KEY "${KINBOX_PORTO_VELHO_API_KEY:-}"
+            sync_env KINBOX_SALVADOR_API_KEY "${KINBOX_SALVADOR_API_KEY:-}"
+            sync_env RISE_SARA_RENATA_API_KEY "${RISE_SARA_RENATA_API_KEY:-}"
+            sync_env RISE_GIOVANNA_AKL_API_KEY "${RISE_GIOVANNA_AKL_API_KEY:-}"
+            sync_env RISE_JULIANA_MENDES_API_KEY "${RISE_JULIANA_MENDES_API_KEY:-}"
             docker compose --profile prod up -d --build
             docker compose --profile prod up -d --force-recreate --no-deps api worker
             docker compose --profile prod restart caddy

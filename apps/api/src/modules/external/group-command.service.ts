@@ -4,6 +4,7 @@ import { redis } from '../../lib/redis.js';
 import { EvolutionProvider } from '../../providers/evolution.provider.js';
 import { getProvider } from '../../providers/provider.factory.js';
 import { analyzeAzaGroups, transcribeAudioWithGemini } from './aza-monitor.service.js';
+import { fetchCrmSummaryForClient } from './crm-client.service.js';
 import { createFollowupTask, listConnectedGroups } from './followup-tasks.service.js';
 
 export const AUTOMATION_GROUP_JID = '120363432179772537@g.us';
@@ -369,7 +370,7 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
         actions?: InsightAction[];
       };
 
-      const [accInfo, accInsights, campRes, adsRes, activitiesRes] = await Promise.all([
+      const [accInfo, accInsights, campRes, adsRes, activitiesRes, crmSummary] = await Promise.all([
         metaGraphGet<{ id: string; name?: string; account_status?: number; balance?: string; currency?: string }>(
           `${accountId}?fields=id,name,account_status,balance,currency`,
         ).catch(() => null),
@@ -401,6 +402,7 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
         metaGraphGet<{
           data?: Array<{ event_type?: string; event_time?: string; object_name?: string }>;
         }>(`${accountId}/activities?fields=event_type,event_time,object_name&limit=15`).catch(() => ({ data: [] })),
+        fetchCrmSummaryForClient(matchedClient?.crm, matchedClient?.crmEnvVar, datePreset).catch(() => null),
       ]);
 
       const extractLeads = (actions?: InsightAction[]) => {
@@ -458,6 +460,7 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
         statusConta: formatAccountStatus(accInfo?.account_status),
         crmIntegrado: matchedClient?.crm || 'Sem CRM configurado',
         chaveCrmNoServidor: hasCrmKey,
+        dadosReaisCrm: crmSummary,
         periodo: datePreset,
         investimentoBRL: +totalSpend.toFixed(2),
         impressoes: Number(sum?.impressions || 0),
@@ -478,7 +481,7 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
           'Você é um gestor de tráfego sênior da agência AZA analisando uma conta de clínica/médico.',
           AZA_OFFICIAL_RULES,
           'Formate a resposta no padrão oficial de WhatsApp da AZA em blocos curtos (*negrito* com asterisco único e _itálico_), sem travessão longo (—) e sem siglas técnicas (nada de CPL, CTR, CPC, SLA, TME, CAC, ROAS; escreva "custo por contato", "taxa de cliques", "custo por venda", etc.):',
-          '1) *Tráfego Pago + Resultado* (investimento, contatos/mensagens, custo por contato, e cruzamento com o contexto/vendas informadas pelo gestor; se chaveCrmNoServidor for false, deixe claro que os números do CRM ainda não estão conectados neste servidor e use apenas os dados reais acima).',
+          '1) *Tráfego Pago + Resultado no CRM* (investimento, contatos/mensagens, custo por contato; se dadosReaisCrm.connected for true, cruze os negócios do período, etapas do funil, vendas fechadas em R$ e atribuição por anúncio com o contexto informado pelo gestor; só diga que o CRM não está conectado se dadosReaisCrm for null ou connected=false).',
           '2) *Campanhas e Anúncios em Destaque* (separando Tratamento Capilar vs Transplante Capilar se aparecer nos nomes, e citando alterações recentes de /activities se relevantes).',
           '3) *Ação para Hoje* (1, 2, 3 ações práticas respeitando a Regra de Ouro, remanejamento sem aumentar orçamento total e trava de conjunto vazio).',
           `Dados reais coletados:\n${JSON.stringify(rawMetrics, null, 2)}`,
@@ -853,6 +856,13 @@ export async function debugAutomationGroup() {
     }
   }
 
+  const kinboxJundiaiKey = (process.env.KINBOX_JUNDIAI_API_KEY || '').trim();
+  const kinboxJundiaiProbe = kinboxJundiaiKey
+    ? await fetchCrmSummaryForClient('Kinbox', 'KINBOX_JUNDIAI_API_KEY', 'last_7d').catch((err) => ({
+        error: err instanceof Error ? err.message : String(err),
+      }))
+    : null;
+
   return {
     hasGeminiKey: Boolean(apiKey),
     geminiKeyPrefix: apiKey ? `${apiKey.slice(0, 6)}...` : null,
@@ -860,9 +870,11 @@ export async function debugAutomationGroup() {
     hasGroqKey: Boolean(groqKey),
     groqKeyPrefix: groqKey ? `${groqKey.slice(0, 6)}...` : null,
     hasMetaToken: Boolean((process.env.META_ACCESS_TOKEN || '').trim()),
+    hasKinboxJundiaiKey: Boolean(kinboxJundiaiKey),
     nowSec: Math.floor(Date.now() / 1000),
     geminiProbe,
     groqProbe,
+    kinboxJundiaiProbe,
     audioProbe,
     perInstance,
   };

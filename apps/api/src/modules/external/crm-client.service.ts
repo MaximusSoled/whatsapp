@@ -1,0 +1,319 @@
+export interface CrmSummaryResult {
+  provider: 'Kinbox' | 'Rise Ops';
+  connected: boolean;
+  error?: string;
+  periodDays: number;
+  totalDealsFetched: number;
+  dealsInPeriod: number;
+  wonDealsInPeriod: number;
+  wonValueBRL: number;
+  stageCounts: Record<string, number>;
+  adAttributions: Array<{ adId: string; deals: number; won: number; valueBRL: number }>;
+  recentWonDeals: Array<{ name: string; valueBRL: number; stage: string; date: string; adId?: string }>;
+  pipelinesCount?: number;
+}
+
+function periodToDays(datePreset: string): number {
+  switch (datePreset) {
+    case 'today':
+      return 1;
+    case 'yesterday':
+      return 2;
+    case 'last_7d':
+      return 7;
+    case 'last_14d':
+      return 14;
+    case 'last_30d':
+    case 'this_month':
+      return 30;
+    default:
+      return 7;
+  }
+}
+
+function normalizeStage(val: string): string {
+  return val
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+function isWonStageOrStatus(stageName: string, status?: string): boolean {
+  const s = normalizeStage(status || '');
+  const st = normalizeStage(stageName || '');
+  if (s === 'won' || s === 'ganho' || s === 'closed_won') return true;
+  return (
+    st.includes('pos-venda') ||
+    st.includes('pos venda') ||
+    st.includes('fechamento') ||
+    st.includes('fechado') ||
+    st.includes('vendido') ||
+    st.includes('ganho')
+  );
+}
+
+function parseArrayPayload(data: unknown): Array<Record<string, unknown>> {
+  if (Array.isArray(data)) return data as Array<Record<string, unknown>>;
+  if (data && typeof data === 'object') {
+    const obj = data as Record<string, unknown>;
+    if (Array.isArray(obj.data)) return obj.data as Array<Record<string, unknown>>;
+    if (Array.isArray(obj.items)) return obj.items as Array<Record<string, unknown>>;
+    if (Array.isArray(obj.deals)) return obj.deals as Array<Record<string, unknown>>;
+    if (Array.isArray(obj.results)) return obj.results as Array<Record<string, unknown>>;
+  }
+  return [];
+}
+
+async function fetchJsonWithBearer(url: string, token: string): Promise<{ ok: boolean; status: number; data: unknown }> {
+  const res = await fetch(url, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+  });
+  const text = await res.text().catch(() => '');
+  let parsed: unknown = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = text;
+  }
+  return { ok: res.ok, status: res.status, data: parsed };
+}
+
+export async function fetchKinboxSummary(apiKey: string, datePreset: string): Promise<CrmSummaryResult> {
+  const periodDays = periodToDays(datePreset);
+  const cutoffMs = Date.now() - periodDays * 24 * 60 * 60 * 1000;
+
+  try {
+    const [pipelinesRes, dealsRes1] = await Promise.all([
+      fetchJsonWithBearer('https://platform.kinbox.com.br/v1/pipelines?limit=50', apiKey),
+      fetchJsonWithBearer('https://platform.kinbox.com.br/v1/deals?limit=100', apiKey),
+    ]);
+
+    if (!dealsRes1.ok) {
+      return {
+        provider: 'Kinbox',
+        connected: false,
+        error: `Kinbox HTTP ${dealsRes1.status}`,
+        periodDays,
+        totalDealsFetched: 0,
+        dealsInPeriod: 0,
+        wonDealsInPeriod: 0,
+        wonValueBRL: 0,
+        stageCounts: {},
+        adAttributions: [],
+        recentWonDeals: [],
+      };
+    }
+
+    const stageMap = new Map<string, string>();
+    const pipelines = parseArrayPayload(pipelinesRes.data);
+    for (const p of pipelines) {
+      const stages = Array.isArray(p.stages) ? (p.stages as Array<Record<string, unknown>>) : [];
+      for (const st of stages) {
+        if (st.id && st.name) stageMap.set(String(st.id), String(st.name));
+      }
+    }
+
+    const deals = parseArrayPayload(dealsRes1.data);
+    const stageCounts: Record<string, number> = {};
+    const adMap = new Map<string, { deals: number; won: number; valueBRL: number }>();
+    const recentWonDeals: Array<{ name: string; valueBRL: number; stage: string; date: string; adId?: string }> = [];
+
+    let dealsInPeriod = 0;
+    let wonDealsInPeriod = 0;
+    let wonValueBRL = 0;
+
+    for (const deal of deals) {
+      const createdRaw = String(deal.createdAt || deal.created_at || '');
+      const updatedRaw = String(deal.updatedAt || deal.updated_at || createdRaw);
+      const createdMs = createdRaw ? Date.parse(createdRaw) : 0;
+      const updatedMs = updatedRaw ? Date.parse(updatedRaw) : createdMs;
+
+      const stageObj = deal.stage as Record<string, unknown> | undefined;
+      const stageId = deal.stageId ? String(deal.stageId) : stageObj?.id ? String(stageObj.id) : '';
+      const stageName =
+        (stageObj?.name ? String(stageObj.name) : undefined) ||
+        (stageId ? stageMap.get(stageId) : undefined) ||
+        String(deal.stageName || deal.status || 'Sem etapa');
+
+      const status = String(deal.status || '');
+      const won = isWonStageOrStatus(stageName, status);
+      const inCreatedPeriod = createdMs >= cutoffMs;
+      const inUpdatedPeriod = updatedMs >= cutoffMs;
+
+      if (!inCreatedPeriod && !(won && inUpdatedPeriod)) continue;
+
+      if (inCreatedPeriod) {
+        dealsInPeriod++;
+        stageCounts[stageName] = (stageCounts[stageName] || 0) + 1;
+      }
+
+      const rawVal = Number(deal.value ?? deal.amount ?? deal.price ?? 0);
+      const valBRL = Number.isFinite(rawVal) ? rawVal : 0;
+
+      const attr = deal.attribution as Record<string, unknown> | undefined;
+      const adId = attr?.adId ? String(attr.adId) : attr?.ad_id ? String(attr.ad_id) : undefined;
+      if (adId) {
+        const entry = adMap.get(adId) || { deals: 0, won: 0, valueBRL: 0 };
+        entry.deals++;
+        if (won) {
+          entry.won++;
+          entry.valueBRL += valBRL;
+        }
+        adMap.set(adId, entry);
+      }
+
+      if (won) {
+        wonDealsInPeriod++;
+        wonValueBRL += valBRL;
+        const contact = deal.contact as Record<string, unknown> | undefined;
+        const title = String(deal.title || deal.name || contact?.name || 'Lead');
+        recentWonDeals.push({
+          name: title,
+          valueBRL: +valBRL.toFixed(2),
+          stage: stageName,
+          date: (updatedRaw || createdRaw).slice(0, 10),
+          adId,
+        });
+      }
+    }
+
+    const adAttributions = Array.from(adMap.entries())
+      .map(([adId, info]) => ({ adId, ...info, valueBRL: +info.valueBRL.toFixed(2) }))
+      .sort((a, b) => b.won - a.won || b.deals - a.deals)
+      .slice(0, 10);
+
+    return {
+      provider: 'Kinbox',
+      connected: true,
+      periodDays,
+      totalDealsFetched: deals.length,
+      dealsInPeriod,
+      wonDealsInPeriod,
+      wonValueBRL: +wonValueBRL.toFixed(2),
+      stageCounts,
+      adAttributions,
+      recentWonDeals: recentWonDeals.slice(0, 10),
+      pipelinesCount: pipelines.length,
+    };
+  } catch (err) {
+    return {
+      provider: 'Kinbox',
+      connected: false,
+      error: err instanceof Error ? err.message : String(err),
+      periodDays,
+      totalDealsFetched: 0,
+      dealsInPeriod: 0,
+      wonDealsInPeriod: 0,
+      wonValueBRL: 0,
+      stageCounts: {},
+      adAttributions: [],
+      recentWonDeals: [],
+    };
+  }
+}
+
+export async function fetchRiseOpsSummary(apiKey: string, datePreset: string): Promise<CrmSummaryResult> {
+  const periodDays = periodToDays(datePreset);
+  const cutoffMs = Date.now() - periodDays * 24 * 60 * 60 * 1000;
+
+  try {
+    let res = await fetchJsonWithBearer('https://ops.riseagency.com.br/api/v1/deals?limit=100', apiKey);
+    if (!res.ok && res.status === 404) {
+      res = await fetchJsonWithBearer('https://ops.riseagency.com.br/api/v1/leads?limit=100', apiKey);
+    }
+    if (!res.ok) {
+      return {
+        provider: 'Rise Ops',
+        connected: false,
+        error: `Rise Ops HTTP ${res.status}`,
+        periodDays,
+        totalDealsFetched: 0,
+        dealsInPeriod: 0,
+        wonDealsInPeriod: 0,
+        wonValueBRL: 0,
+        stageCounts: {},
+        adAttributions: [],
+        recentWonDeals: [],
+      };
+    }
+
+    const items = parseArrayPayload(res.data);
+    const stageCounts: Record<string, number> = {};
+    const recentWonDeals: Array<{ name: string; valueBRL: number; stage: string; date: string; adId?: string }> = [];
+    let dealsInPeriod = 0;
+    let wonDealsInPeriod = 0;
+    let wonValueBRL = 0;
+
+    for (const item of items) {
+      const createdRaw = String(item.createdAt || item.created_at || '');
+      const updatedRaw = String(item.updatedAt || item.updated_at || createdRaw);
+      const createdMs = createdRaw ? Date.parse(createdRaw) : Date.now();
+      const updatedMs = updatedRaw ? Date.parse(updatedRaw) : createdMs;
+
+      const stageName = String(item.stageName || item.stage || item.status || 'Sem etapa');
+      const won = isWonStageOrStatus(stageName, String(item.status || ''));
+      if (createdMs < cutoffMs && !(won && updatedMs >= cutoffMs)) continue;
+
+      if (createdMs >= cutoffMs) {
+        dealsInPeriod++;
+        stageCounts[stageName] = (stageCounts[stageName] || 0) + 1;
+      }
+
+      const rawVal = Number(item.value ?? item.amount ?? 0);
+      const valBRL = Number.isFinite(rawVal) ? rawVal : 0;
+      if (won) {
+        wonDealsInPeriod++;
+        wonValueBRL += valBRL;
+        recentWonDeals.push({
+          name: String(item.name || item.title || 'Lead'),
+          valueBRL: +valBRL.toFixed(2),
+          stage: stageName,
+          date: (updatedRaw || createdRaw).slice(0, 10),
+        });
+      }
+    }
+
+    return {
+      provider: 'Rise Ops',
+      connected: true,
+      periodDays,
+      totalDealsFetched: items.length,
+      dealsInPeriod,
+      wonDealsInPeriod,
+      wonValueBRL: +wonValueBRL.toFixed(2),
+      stageCounts,
+      adAttributions: [],
+      recentWonDeals: recentWonDeals.slice(0, 10),
+    };
+  } catch (err) {
+    return {
+      provider: 'Rise Ops',
+      connected: false,
+      error: err instanceof Error ? err.message : String(err),
+      periodDays,
+      totalDealsFetched: 0,
+      dealsInPeriod: 0,
+      wonDealsInPeriod: 0,
+      wonValueBRL: 0,
+      stageCounts: {},
+      adAttributions: [],
+      recentWonDeals: [],
+    };
+  }
+}
+
+export async function fetchCrmSummaryForClient(
+  crm: 'Kinbox' | 'Rise Ops' | undefined,
+  crmEnvVar: string | undefined,
+  datePreset: string,
+): Promise<CrmSummaryResult | null> {
+  if (!crm || !crmEnvVar) return null;
+  const apiKey = (process.env[crmEnvVar] || '').trim();
+  if (!apiKey) return null;
+  if (crm === 'Kinbox') return fetchKinboxSummary(apiKey, datePreset);
+  return fetchRiseOpsSummary(apiKey, datePreset);
+}
