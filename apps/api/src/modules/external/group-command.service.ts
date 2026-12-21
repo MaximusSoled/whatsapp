@@ -221,8 +221,8 @@ async function planCommandWithGemini(
     'Ações disponíveis:',
     '1. "check_aza_groups" (requiresApproval: false) -> verificar quais grupos AZA estão sem resposta agora.',
     '2. "meta_list_accounts" (requiresApproval: false) -> listar contas de anúncio do Meta Ads da whitelist e status (ex: travadas/pagamento).',
-    '3. "meta_analyze_account" (requiresApproval: false) -> analisar desempenho, gasto, leads/mensagens e campanhas de um cliente da whitelist em um período. params: { accountId?: string, groupNameMatch?: string, datePreset?: "today" | "yesterday" | "last_7d" | "last_14d" | "last_30d" | "this_month", userContext?: string }.',
-    '4. "meta_get_creative_links" (requiresApproval: false) -> buscar links reais dos criativos/anúncios (Instagram/Facebook + CRM) de um cliente da whitelist (use quando pedir "link dos criativos", "links dos anúncios", "posts"). params: { accountId?: string, groupNameMatch?: string }.',
+    '3. "meta_analyze_account" (requiresApproval: false) -> analisar desempenho, gasto, leads/mensagens, vendas no CRM, qual criativo gerou vendas e campanhas de um cliente da whitelist em um período (USE SEMPRE que pedir análise, resultados, desempenho, vendas ou qual criativo vendeu, mesmo que também peça o link do criativo!). params: { accountId?: string, groupNameMatch?: string, datePreset?: "today" | "yesterday" | "last_7d" | "last_14d" | "last_30d" | "this_month", userContext?: string }.',
+    '4. "meta_get_creative_links" (requiresApproval: false) -> buscar APENAS a lista de links dos criativos/anúncios quando o usuário NÃO pedir análise nem vendas (ex.: "cade o link dos criativos"). params: { accountId?: string, groupNameMatch?: string }.',
     '5. "meta_list_campaigns" (requiresApproval: false) -> listar apenas nomes/status/orçamento das campanhas de uma conta Meta Ads. params: { accountId?: string, groupNameMatch?: string }.',
     '6. "send_whatsapp_message" (requiresApproval: true) -> enviar mensagem em grupo/contato. params: { groupNameMatch?: string, to?: string, text: string, mentionAll?: boolean }.',
     '7. "create_followup" (requiresApproval: true) -> criar tarefa de cobrança/follow-up até responder. params: { contactName: string, groupNameMatch: string, topic: string, intervalMinutes?: number }.',
@@ -1020,8 +1020,9 @@ export async function pollAutomationGroupCommands(forceLatest = false): Promise<
         if (already) continue;
       }
 
+      const maximusInst = sortedInstances.find((i) => normalize(i.name).includes('maximus'));
       const otherInst = sortedInstances.find((i) => i.id !== inst.id);
-      const replyInstanceToken = msg.fromMe && otherInst ? otherInst.apiToken : inst.apiToken;
+      const replyInstanceToken = maximusInst?.apiToken || (msg.fromMe && otherInst ? otherInst.apiToken : inst.apiToken);
       const recentContext = messages
         .filter((m) => m.id !== msg.id && m.text)
         .slice(0, 4)

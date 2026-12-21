@@ -95,11 +95,12 @@ export async function fetchKinboxSummary(apiKey: string, datePreset: string): Pr
   const baseUrl = 'https://platform.kinbox.com.br/v1';
 
   try {
-    const [pipelinesRes, dealsRes1, dealsRes2, dealsRes3] = await Promise.all([
+    const [pipelinesRes, dealsRes1, dealsRes2, dealsRes3, dealsWonRes] = await Promise.all([
       fetchJsonWithBearer(`${baseUrl}/pipelines?limit=50`, apiKey),
-      fetchJsonWithBearer(`${baseUrl}/deals?limit=100&offset=0`, apiKey),
-      fetchJsonWithBearer(`${baseUrl}/deals?limit=100&offset=100`, apiKey),
-      fetchJsonWithBearer(`${baseUrl}/deals?limit=100&offset=200`, apiKey),
+      fetchJsonWithBearer(`${baseUrl}/deals?limit=100&page=1`, apiKey),
+      fetchJsonWithBearer(`${baseUrl}/deals?limit=100&page=2`, apiKey),
+      fetchJsonWithBearer(`${baseUrl}/deals?limit=100&page=3`, apiKey),
+      fetchJsonWithBearer(`${baseUrl}/deals?limit=100&status=won`, apiKey),
     ]);
 
     if (!dealsRes1.ok) {
@@ -129,7 +130,7 @@ export async function fetchKinboxSummary(apiKey: string, datePreset: string): Pr
 
     const seenDealIds = new Set<string>();
     const deals: Array<Record<string, unknown>> = [];
-    for (const res of [dealsRes1, dealsRes2, dealsRes3]) {
+    for (const res of [dealsRes1, dealsRes2, dealsRes3, dealsWonRes]) {
       if (!res.ok) continue;
       for (const d of parseArrayPayload(res.data)) {
         const id = d.id ? String(d.id) : '';
