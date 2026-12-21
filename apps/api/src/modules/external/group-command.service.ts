@@ -1048,7 +1048,10 @@ async function runAgentTurn(input: {
         } else {
           const errBody = await res.text().catch(() => '');
           lastErr = `Groq HTTP ${res.status} (${model}): ${errBody.slice(0, 140)}`;
-          if (res.status !== 404 && res.status !== 429) {
+          const isToolValidation =
+            res.status === 400 &&
+            (errBody.includes('Tool call validation') || errBody.includes('tool_use_failed'));
+          if (res.status !== 404 && res.status !== 429 && !isToolValidation) {
             throw new Error(lastErr);
           }
         }
@@ -1066,6 +1069,7 @@ async function runAgentTurn(input: {
       const clean = (assistantMsg.content || 'Não consegui formular uma resposta.')
         .trim()
         .replace(/—/g, '-')
+        .replace(/\*\*([^*]+)\*\*/g, '*$1*')
         .replace(/^🤖\s*/, '');
       return { kind: 'final', text: clean };
     }
@@ -1288,8 +1292,22 @@ export async function handleAutomationGroupCommand(input: {
   recentContext?: string;
 }): Promise<boolean> {
   const { instanceToken, replyInstanceToken, groupJid, messageId, fromMe, text, hasAudio, recentContext } = input;
-  const replyToken = replyInstanceToken || instanceToken;
   if (groupJid !== AUTOMATION_GROUP_JID) return false;
+
+  let replyToken = replyInstanceToken;
+  if (!replyToken) {
+    const maximusInst = await prisma.instance
+      .findFirst({
+        where: {
+          status: 'connected',
+          provider: 'evolution',
+          name: { contains: 'maximus', mode: 'insensitive' },
+        },
+        select: { apiToken: true },
+      })
+      .catch(() => null);
+    replyToken = maximusInst?.apiToken || instanceToken;
+  }
 
   const trimmed = text.trim();
   if (trimmed && BOT_PREFIXES.some((p) => trimmed.startsWith(p))) {
