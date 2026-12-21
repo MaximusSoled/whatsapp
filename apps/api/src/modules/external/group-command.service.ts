@@ -183,7 +183,7 @@ function findWhitelistClient(query?: string) {
   );
 }
 
-async function planCommandWithGemini(userText: string): Promise<PlannedAction> {
+async function planCommandWithGemini(userText: string, recentContext?: string): Promise<PlannedAction> {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   const groqKey = (process.env.GROQ_API_KEY || '').trim();
   if (!apiKey && !groqKey) {
@@ -224,6 +224,7 @@ async function planCommandWithGemini(userText: string): Promise<PlannedAction> {
     'Formato JSON:',
     '{ "action": "...", "requiresApproval": boolean, "summary": "resumo curto em português da ação proposta", "replyText": "opcional para chat_reply", "params": { ... } }',
     '',
+    recentContext ? `Contexto recente da conversa no grupo:\n${recentContext}\n` : '',
     `Pedido do usuário: "${userText}"`,
   ].join('\n');
 
@@ -482,7 +483,7 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
           AZA_OFFICIAL_RULES,
           'Formate a resposta no padrão oficial de WhatsApp da AZA em blocos curtos (*negrito* com asterisco único e _itálico_), sem travessão longo (—) e sem siglas técnicas (nada de CPL, CTR, CPC, SLA, TME, CAC, ROAS; escreva "custo por contato", "taxa de cliques", "custo por venda", etc.):',
           '1) *Tráfego Pago + Resultado no CRM* (investimento, contatos/mensagens, custo por contato; se dadosReaisCrm.connected for true, cruze os negócios do período, etapas do funil, vendas fechadas em R$ e atribuição por anúncio com o contexto informado pelo gestor; só diga que o CRM não está conectado se dadosReaisCrm for null ou connected=false).',
-          '2) *Campanhas e Anúncios em Destaque* (separando Tratamento Capilar vs Transplante Capilar se aparecer nos nomes, e citando alterações recentes de /activities se relevantes).',
+          '2) *Campanhas e Anúncios em Destaque* (separando Tratamento Capilar vs Transplante Capilar se aparecer nos nomes, citando alterações recentes de /activities se relevantes, e incluindo os links `sourceUrl` dos criativos principais de `dadosReaisCrm.adAttributions` quando disponíveis).',
           '3) *Ação para Hoje* (1, 2, 3 ações práticas respeitando a Regra de Ouro, remanejamento sem aumentar orçamento total e trava de conjunto vazio).',
           `Dados reais coletados:\n${JSON.stringify(rawMetrics, null, 2)}`,
         ].join('\n\n');
@@ -629,13 +630,16 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
 
 export async function handleAutomationGroupCommand(input: {
   instanceToken: string;
+  replyInstanceToken?: string;
   groupJid: string;
   messageId: string;
   fromMe: boolean;
   text: string;
   hasAudio: boolean;
+  recentContext?: string;
 }): Promise<boolean> {
-  const { instanceToken, groupJid, messageId, fromMe, text, hasAudio } = input;
+  const { instanceToken, replyInstanceToken, groupJid, messageId, fromMe, text, hasAudio, recentContext } = input;
+  const replyToken = replyInstanceToken || instanceToken;
   if (groupJid !== AUTOMATION_GROUP_JID) return false;
 
   const trimmed = text.trim();
@@ -659,13 +663,13 @@ export async function handleAutomationGroupCommand(input: {
       fromMe,
     });
     if (!media) {
-      await replyInGroup(instanceToken, groupJid, '❌ Não consegui baixar o áudio da Evolution API.');
+      await replyInGroup(replyToken, groupJid, '❌ Não consegui baixar o áudio da Evolution API.');
       return true;
     }
     const transcript = await transcribeAudioWithGemini(media.base64, media.mimeType);
     if (!transcript) {
       await replyInGroup(
-        instanceToken,
+        replyToken,
         groupJid,
         '❌ Não consegui transcrever o áudio no Gemini (verifique GEMINI_API_KEY).',
       );
@@ -690,11 +694,11 @@ export async function handleAutomationGroupCommand(input: {
       await redis.del(pendingKey);
       const pendingPlan = JSON.parse(pendingRaw) as PlannedAction;
       try {
-        const resultMsg = await executePlannedAction(pendingPlan, instanceToken);
-        await replyInGroup(instanceToken, groupJid, resultMsg);
+        const resultMsg = await executePlannedAction(pendingPlan, replyToken);
+        await replyInGroup(replyToken, groupJid, resultMsg);
       } catch (err) {
         await replyInGroup(
-          instanceToken,
+          replyToken,
           groupJid,
           `❌ Erro ao executar: ${err instanceof Error ? err.message : 'erro desconhecido'}`,
         );
@@ -704,18 +708,18 @@ export async function handleAutomationGroupCommand(input: {
 
     if (isCancel) {
       await redis.del(pendingKey);
-      await replyInGroup(instanceToken, groupJid, '❌ Ação cancelada.');
+      await replyInGroup(replyToken, groupJid, '❌ Ação cancelada.');
       return true;
     }
   }
 
   try {
-    const plan = await planCommandWithGemini(commandText);
+    const plan = await planCommandWithGemini(commandText, recentContext);
 
     if (!plan.requiresApproval) {
-      const resultMsg = await executePlannedAction(plan, instanceToken);
+      const resultMsg = await executePlannedAction(plan, replyToken);
       const prefix = hasAudio ? `🎙️ _"${commandText}"_\n\n` : '';
-      await replyInGroup(instanceToken, groupJid, `${prefix}${resultMsg}`);
+      await replyInGroup(replyToken, groupJid, `${prefix}${resultMsg}`);
       return true;
     }
 
@@ -729,11 +733,11 @@ export async function handleAutomationGroupCommand(input: {
       .filter(Boolean)
       .join('\n');
 
-    await replyInGroup(instanceToken, groupJid, proposal);
+    await replyInGroup(replyToken, groupJid, proposal);
     return true;
   } catch (err) {
     await replyInGroup(
-      instanceToken,
+      replyToken,
       groupJid,
       `❌ Não consegui processar o comando: ${err instanceof Error ? err.message : 'erro inesperado'}`,
     );
@@ -932,13 +936,24 @@ export async function pollAutomationGroupCommands(forceLatest = false): Promise<
         if (already) continue;
       }
 
+      const otherInst = sortedInstances.find((i) => i.id !== inst.id);
+      const replyInstanceToken = msg.fromMe && otherInst ? otherInst.apiToken : inst.apiToken;
+      const recentContext = messages
+        .filter((m) => m.id !== msg.id && m.text)
+        .slice(0, 4)
+        .reverse()
+        .map((m) => `- ${m.text.slice(0, 260)}`)
+        .join('\n');
+
       const handled = await handleAutomationGroupCommand({
         instanceToken: inst.apiToken,
+        replyInstanceToken,
         groupJid: AUTOMATION_GROUP_JID,
         messageId: msg.id,
         fromMe: msg.fromMe,
         text: msg.hasAudio ? '' : msg.text,
         hasAudio: Boolean(msg.hasAudio),
+        recentContext,
       });
       if (handled) processed++;
     }
