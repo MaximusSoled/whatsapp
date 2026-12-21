@@ -110,6 +110,19 @@ async function classifyWithGemini(
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) return null;
 
+  const lastMsgId = messages[0]?.id;
+  const cacheKey = lastMsgId ? `aza_monitor:cls_v1:${lastMsgId}` : null;
+  if (cacheKey) {
+    const cached = await redis.get(cacheKey).catch(() => null);
+    if (cached) {
+      try {
+        return JSON.parse(cached) as { needsReply: boolean; urgent: boolean; summary: string };
+      } catch {
+        // Ignore corrupt cache
+      }
+    }
+  }
+
   const transcript = messages
     .slice(0, 6)
     .reverse()
@@ -159,11 +172,15 @@ async function classifyWithGemini(
     };
     if (typeof parsed.needsReply !== 'boolean') return null;
 
-    return {
+    const result = {
       needsReply: parsed.needsReply,
       urgent: Boolean(parsed.urgent),
       summary: String(parsed.summary || '').slice(0, 120) || messages[0].text.slice(0, 120),
     };
+    if (cacheKey) {
+      await redis.set(cacheKey, JSON.stringify(result), 'EX', 60 * 60 * 24).catch(() => {});
+    }
+    return result;
   } catch {
     return null;
   }
