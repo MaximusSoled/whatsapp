@@ -169,7 +169,7 @@ async function classifyWithGemini(
   }
 }
 
-async function transcribeAudioWithGemini(base64: string, mimeType: string): Promise<string | null> {
+export async function transcribeAudioWithGemini(base64: string, mimeType: string): Promise<string | null> {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) return null;
 
@@ -250,7 +250,7 @@ export async function enrichMessagesWithAudioTranscription(
   return messages;
 }
 
-const OFFICIAL_AZA_GROUP_JIDS = new Set([
+export const OFFICIAL_AZA_GROUP_JIDS = new Set([
   '120363426963128726@g.us', // AZA | Dr. Felipe Damasceno
   '120363425629034868@g.us', // AZA | Novofio Porto Velho - RO (Dra. Fernanda)
   '120363403980849742@g.us', // AZA | Dr. Caio Molina

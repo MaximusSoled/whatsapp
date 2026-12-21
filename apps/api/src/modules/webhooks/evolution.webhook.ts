@@ -4,6 +4,7 @@ import { renderMessageTemplate } from '../../lib/text-utils.js';
 import { EvolutionProvider } from '../../providers/evolution.provider.js';
 import { startFunnelExecution, stepFunnelExecution } from '../funnels/funnel-engine.js';
 import { extractTrackingFromMessage, trackLeadEvent } from '../leads/tracking.service.js';
+import { AUTOMATION_GROUP_JID, handleAutomationGroupCommand } from '../external/group-command.service.js';
 
 interface EvolutionWebhookPayload {
   event?: string;
@@ -15,6 +16,7 @@ interface EvolutionWebhookPayload {
     action?: string;
     participants?: string[];
     key?: {
+      id?: string;
       remoteJid?: string;
       fromMe?: boolean;
       participant?: string;
@@ -131,8 +133,8 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
       }
     }
 
-    // 3. Messages Upsert (Group Anti-Spam + 1x1 Funnel Engine)
-    if (event.includes('messages.upsert') && data.key && !data.key.fromMe) {
+    // 3. Messages Upsert (Automation Group Commands + Group Anti-Spam + 1x1 Funnel Engine)
+    if (event.includes('messages.upsert') && data.key) {
       const remoteJid = data.key.remoteJid || '';
       const isGroup = remoteJid.endsWith('@g.us');
       const msgAny = data.message as Record<string, unknown> | undefined;
@@ -140,6 +142,7 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
         | { vote?: { selectedOptions?: Array<{ name?: string }> } }
         | undefined;
       const pollChoice = pollUpdate?.vote?.selectedOptions?.[0]?.name || '';
+      const hasAudio = Boolean(msgAny?.audioMessage);
       const hasMedia = Boolean(
         msgAny?.imageMessage ||
           msgAny?.audioMessage ||
@@ -156,7 +159,18 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
         ''
       ).trim();
 
-      if (isGroup && instanceName) {
+      if (remoteJid === AUTOMATION_GROUP_JID && instanceName && (text || hasAudio)) {
+        await handleAutomationGroupCommand({
+          instanceToken: instanceName,
+          groupJid: remoteJid,
+          messageId: data.key.id || '',
+          fromMe: Boolean(data.key.fromMe),
+          text,
+          hasAudio,
+        }).catch((err) => app.log.error({ err }, 'Automation group command failed'));
+      }
+
+      if (!data.key.fromMe && isGroup && instanceName) {
         const senderPhone = (data.key.participant || '').replace(/@.*$/, '').replace(/\D/g, '');
         if (senderPhone) {
           const dbGroup = await prisma.whatsappGroup.findFirst({
@@ -172,7 +186,7 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
             }
           }
         }
-      } else if (!isGroup && (text || hasMedia)) {
+      } else if (!data.key.fromMe && !isGroup && (text || hasMedia)) {
         const phone = remoteJid.replace(/@.*$/, '').replace(/\D/g, '');
         if (phone) {
           const existingContact = await prisma.contact.findUnique({
