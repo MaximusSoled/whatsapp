@@ -10,6 +10,7 @@ export interface GroupMessageItem {
   participant?: string;
   text: string;
   hasAudio?: boolean;
+  mentionedJids?: string[];
   timestamp: number;
 }
 
@@ -269,6 +270,52 @@ const OFFICIAL_AZA_GROUP_JIDS = new Set([
   '120363427322502567@g.us', // AZA | GMN | Thiago Schreiber
 ]);
 
+function isTeamMember(msg: GroupMessageItem): boolean {
+  const nameNorm = normalizeText(msg.pushName || '');
+  const participantDigits = (msg.participant || '').replace(/@.*$/, '').replace(/\D/g, '');
+
+  const envTeamPhones = (process.env.AZA_TEAM_PHONES || '')
+    .split(',')
+    .map((p) => p.replace(/\D/g, ''))
+    .filter(Boolean);
+  if (participantDigits && envTeamPhones.includes(participantDigits)) {
+    return true;
+  }
+
+  if (nameNorm.includes('AZA')) return true;
+
+  const defaultTeam = [
+    'ERNANE AQUINO',
+    'HIAGO',
+    'DIEGO',
+    'GABRIEL',
+    'JOHNATAN PAULINO',
+    'FELIPE FARIAS',
+  ];
+  const envTeamNames = (process.env.AZA_TEAM_NAMES || '')
+    .split(',')
+    .map((n) => normalizeText(n).trim())
+    .filter(Boolean);
+
+  return [...defaultTeam, ...envTeamNames].some((teamName) => nameNorm.includes(teamName));
+}
+
+function isMentioningUser(msg: GroupMessageItem, instancePhone?: string | null): boolean {
+  const myDigits = (process.env.AZA_MY_PHONE || instancePhone || '').replace(/\D/g, '');
+  if (myDigits && Array.isArray(msg.mentionedJids)) {
+    const matchedJid = msg.mentionedJids.some((jid) => jid.replace(/\D/g, '').includes(myDigits));
+    if (matchedJid) return true;
+  }
+
+  const textNorm = normalizeText(msg.text || '');
+  const envMentions = (process.env.AZA_MY_MENTIONS || 'MAXIMUS')
+    .split(',')
+    .map((m) => normalizeText(m).trim())
+    .filter(Boolean);
+
+  return envMentions.some((tag) => textNorm.includes(`@${tag}`) || textNorm.includes(tag));
+}
+
 export async function analyzeAzaGroups(): Promise<AzaMonitorReport | null> {
   const connectedInstances = await prisma.instance.findMany({
     where: { status: 'connected', provider: 'evolution' },
@@ -289,6 +336,7 @@ export async function analyzeAzaGroups(): Promise<AzaMonitorReport | null> {
 
   const groupTasks: Array<{
     instanceToken: string;
+    instancePhone: string | null;
     groupJid: string;
     name: string;
   }> = [];
@@ -323,6 +371,7 @@ export async function analyzeAzaGroups(): Promise<AzaMonitorReport | null> {
     for (const g of azaInInst) {
       groupTasks.push({
         instanceToken: inst.apiToken,
+        instancePhone: inst.phoneNumber,
         groupJid: g.groupJid,
         name: g.name,
       });
@@ -349,6 +398,10 @@ export async function analyzeAzaGroups(): Promise<AzaMonitorReport | null> {
 
           if (waitingMinutes > maxAgeMinutes) return null;
 
+          const mentionedMe = isMentioningUser(lastMsg, item.instancePhone);
+          const fromTeam = isTeamMember(lastMsg);
+          if (fromTeam && !mentionedMe) return null;
+
           const messages = await enrichMessagesWithAudioTranscription(
             provider,
             item.instanceToken,
@@ -358,8 +411,8 @@ export async function analyzeAzaGroups(): Promise<AzaMonitorReport | null> {
 
           const aiResult = await classifyWithGemini(item.name, messages);
           const classification = aiResult || classifyWithHeuristic(messages);
-          if (!classification.needsReply) return null;
-          if (!classification.urgent && waitingMinutes < 5) return null;
+          if (!mentionedMe && !classification.needsReply) return null;
+          if (!mentionedMe && !classification.urgent && waitingMinutes < 5) return null;
 
           return {
             groupJid: item.groupJid,
@@ -368,9 +421,9 @@ export async function analyzeAzaGroups(): Promise<AzaMonitorReport | null> {
             lastMessageId: lastMsg.id || String(lastMsg.timestamp),
             senderName: lastMsg.pushName || 'Cliente',
             lastMessageText: lastMsg.text.slice(0, 180),
-            needsReply: classification.needsReply,
+            needsReply: mentionedMe ? true : classification.needsReply,
             urgent: classification.urgent,
-            summary: classification.summary,
+            summary: mentionedMe ? `[Te mencionou] ${classification.summary}` : classification.summary,
             classifiedBy: aiResult ? 'gemini' : 'heuristic',
           };
         } catch {

@@ -458,6 +458,7 @@ export class EvolutionProvider implements WhatsAppProvider {
       participant?: string;
       text: string;
       hasAudio?: boolean;
+      mentionedJids?: string[];
       timestamp: number;
     }>
   > {
@@ -494,6 +495,7 @@ export class EvolutionProvider implements WhatsAppProvider {
       participant?: string;
       text: string;
       hasAudio?: boolean;
+      mentionedJids?: string[];
       timestamp: number;
     }> = [];
 
@@ -514,6 +516,17 @@ export class EvolutionProvider implements WhatsAppProvider {
 
       if (!text) continue;
 
+      const rawMentioned =
+        msg.extendedTextMessage?.contextInfo?.mentionedJid ||
+        msg.imageMessage?.contextInfo?.mentionedJid ||
+        msg.videoMessage?.contextInfo?.mentionedJid ||
+        msg.documentMessage?.contextInfo?.mentionedJid ||
+        item?.contextInfo?.mentionedJid;
+
+      const mentionedJids = Array.isArray(rawMentioned)
+        ? rawMentioned.map((j: unknown) => String(j))
+        : undefined;
+
       const ts = Number(item.messageTimestamp || 0);
       parsed.push({
         id: String(key.id || ''),
@@ -522,6 +535,7 @@ export class EvolutionProvider implements WhatsAppProvider {
         participant: key.participant ? String(key.participant) : undefined,
         text: String(text).trim(),
         hasAudio,
+        mentionedJids,
         timestamp: ts > 1e12 ? Math.floor(ts / 1000) : ts,
       });
     }
