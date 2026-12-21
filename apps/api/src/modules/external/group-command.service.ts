@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { prisma } from '../../lib/prisma.js';
 import { redis } from '../../lib/redis.js';
 import { EvolutionProvider } from '../../providers/evolution.provider.js';
@@ -9,13 +10,19 @@ export const AUTOMATION_GROUP_JID = '120363432179772537@g.us';
 
 const PENDING_KEY_PREFIX = 'group_cmd:pending:';
 const SEEN_KEY_PREFIX = 'group_cmd:seen:';
+const BOT_TEXT_KEY_PREFIX = 'group_cmd:bot_text:';
 const BOT_PREFIXES = ['🤖', '📋', '🚨', '✅', '❌', '🎙️'];
+
+function botTextHash(text: string): string {
+  return createHash('sha256').update(text.trim()).digest('hex').slice(0, 20);
+}
 
 interface PlannedAction {
   action:
     | 'check_aza_groups'
     | 'meta_list_accounts'
     | 'meta_list_campaigns'
+    | 'meta_analyze_account'
     | 'send_whatsapp_message'
     | 'create_followup'
     | 'meta_pause_campaign'
@@ -37,6 +44,8 @@ interface PlannedAction {
     campaignId?: string;
     campaignName?: string;
     dailyBudgetCents?: number;
+    datePreset?: 'today' | 'yesterday' | 'last_7d' | 'last_14d' | 'last_30d' | 'this_month';
+    userContext?: string;
   };
 }
 
@@ -50,7 +59,13 @@ function normalize(val: string): string {
 
 async function replyInGroup(instanceToken: string, groupJid: string, text: string) {
   const evo = new EvolutionProvider();
-  await evo.sendText(instanceToken, { to: groupJid, text, delayMs: 800 });
+  const formatted = BOT_PREFIXES.some((p) => text.startsWith(p)) ? text : `🤖 ${text}`;
+  await redis.set(`${BOT_TEXT_KEY_PREFIX}${botTextHash(formatted)}`, '1', 'EX', 300).catch(() => {});
+  await redis.set(`${BOT_TEXT_KEY_PREFIX}${botTextHash(text)}`, '1', 'EX', 300).catch(() => {});
+  const res = await evo.sendText(instanceToken, { to: groupJid, text: formatted, delayMs: 800 });
+  if (res?.messageId) {
+    await redis.set(`${SEEN_KEY_PREFIX}${res.messageId}`, '1', 'EX', 86400).catch(() => {});
+  }
 }
 
 async function metaGraphGet<T>(path: string): Promise<T> {
@@ -168,8 +183,10 @@ async function planCommandWithGemini(userText: string): Promise<PlannedAction> {
   ).join('\n');
 
   const prompt = [
-    'Você é o assistente executivo de automação (WhatsApp + Meta Ads) no grupo TESTE DE AUTOMACAO.',
-    'Interprete o pedido do usuário (pode ter vindo de transcrição de áudio) e retorne APENAS JSON válido.',
+    'Você é o assistente executivo da agência AZA / ZapLaunch no grupo TESTE DE AUTOMACAO.',
+    'Contexto do negócio: atendemos clínicas e médicos (17 clientes na Whitelist oficial abaixo) com tráfego pago (Meta Ads), atendimento/CRM (Kinbox / Rise Ops) e grupos de WhatsApp AZA.',
+    'O gestor de tráfego / dono (Maximus / Ivaldo) envia pedidos por texto ou áudio transcrito para consultar contas, analisar resultados de campanhas, cobrar clientes ou executar ações.',
+    'Interprete o pedido do usuário e retorne APENAS JSON válido.',
     '',
     'Whitelist oficial de clientes (use exatamente esses IDs quando o usuário citar um cliente):',
     whitelistSummary,
@@ -177,13 +194,14 @@ async function planCommandWithGemini(userText: string): Promise<PlannedAction> {
     'Ações disponíveis:',
     '1. "check_aza_groups" (requiresApproval: false) -> verificar quais grupos AZA estão sem resposta agora.',
     '2. "meta_list_accounts" (requiresApproval: false) -> listar contas de anúncio do Meta Ads da whitelist e status (ex: travadas/pagamento).',
-    '3. "meta_list_campaigns" (requiresApproval: false) -> listar campanhas de uma conta Meta Ads. params: { accountId?: string, groupNameMatch?: string }.',
-    '4. "send_whatsapp_message" (requiresApproval: true) -> enviar mensagem em grupo/contato. params: { groupNameMatch?: string, to?: string, text: string, mentionAll?: boolean }.',
-    '5. "create_followup" (requiresApproval: true) -> criar tarefa de cobrança/follow-up até responder. params: { contactName: string, groupNameMatch: string, topic: string, intervalMinutes?: number }.',
-    '6. "meta_pause_campaign" (requiresApproval: true) -> pausar campanha Meta Ads. params: { campaignId: string, campaignName?: string }.',
-    '7. "meta_activate_campaign" (requiresApproval: true) -> ativar campanha Meta Ads. params: { campaignId: string, campaignName?: string }.',
-    '8. "meta_update_budget" (requiresApproval: true) -> alterar orçamento diário em centavos (ex: R$50 = 5000). params: { campaignId: string, campaignName?: string, dailyBudgetCents: number }.',
-    '9. "chat_reply" (requiresApproval: false) -> responder dúvidas ou pedir esclarecimento se faltar ID/informação. params: {} e replyText.',
+    '3. "meta_analyze_account" (requiresApproval: false) -> analisar desempenho, gasto, leads/mensagens, CPL e campanhas de um cliente da whitelist em um período (use SEMPRE que pedir análise, resultados, desempenho, CPL, vendas vs tráfego). params: { accountId?: string, groupNameMatch?: string, datePreset?: "today" | "yesterday" | "last_7d" | "last_14d" | "last_30d" | "this_month", userContext?: string }.',
+    '4. "meta_list_campaigns" (requiresApproval: false) -> listar apenas nomes/status/orçamento das campanhas de uma conta Meta Ads. params: { accountId?: string, groupNameMatch?: string }.',
+    '5. "send_whatsapp_message" (requiresApproval: true) -> enviar mensagem em grupo/contato. params: { groupNameMatch?: string, to?: string, text: string, mentionAll?: boolean }.',
+    '6. "create_followup" (requiresApproval: true) -> criar tarefa de cobrança/follow-up até responder. params: { contactName: string, groupNameMatch: string, topic: string, intervalMinutes?: number }.',
+    '7. "meta_pause_campaign" (requiresApproval: true) -> pausar campanha Meta Ads. params: { campaignId: string, campaignName?: string }.',
+    '8. "meta_activate_campaign" (requiresApproval: true) -> ativar campanha Meta Ads. params: { campaignId: string, campaignName?: string }.',
+    '9. "meta_update_budget" (requiresApproval: true) -> alterar orçamento diário em centavos (ex: R$50 = 5000). params: { campaignId: string, campaignName?: string, dailyBudgetCents: number }.',
+    '10. "chat_reply" (requiresApproval: false) -> responder dúvidas gerais. NÃO peça ID de campanha se o usuário já citou o nome do cliente para análise (use meta_analyze_account). params: {} e replyText.',
     '',
     'Formato JSON:',
     '{ "action": "...", "requiresApproval": boolean, "summary": "resumo curto em português da ação proposta", "replyText": "opcional para chat_reply", "params": { ... } }',
@@ -224,9 +242,10 @@ async function planCommandWithGemini(userText: string): Promise<PlannedAction> {
     const candidates = Array.from(
       new Set([
         ...(process.env.GROQ_MODEL ? [process.env.GROQ_MODEL.trim()] : []),
-        'llama-3.3-70b-versatile',
-        'llama-3.1-8b-instant',
+        'openai/gpt-oss-120b',
         'openai/gpt-oss-20b',
+        'qwen/qwen3.8-27b',
+        'llama-3.3-70b-versatile',
       ]),
     );
     let lastErr = '';
@@ -304,6 +323,148 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
         return `• *${client?.name || a.name || a.id}* (\`${a.id}\`) — ${formatAccountStatus(a.account_status)}${bal}`;
       });
       return `🤖 *Contas Meta Ads (Whitelist · ${accounts.length}):*\n\n${lines.join('\n')}`;
+    }
+
+    case 'meta_analyze_account': {
+      const matchedClient =
+        findWhitelistClient(plan.params?.accountId) ||
+        findWhitelistClient(plan.params?.groupNameMatch);
+      let accountId = plan.params?.accountId?.trim() || matchedClient?.adAccountId;
+      if (accountId && !accountId.startsWith('act_')) {
+        accountId = matchedClient?.adAccountId || `act_${accountId}`;
+      }
+      if (!accountId) return '❌ Informe o cliente da Whitelist ou o ID da conta Meta Ads (`act_...`).';
+      if (!WHITELIST_AD_ACCOUNT_IDS.has(accountId)) {
+        return `❌ A conta \`${accountId}\` não está na sua Whitelist oficial.`;
+      }
+      const datePreset = plan.params?.datePreset || 'last_7d';
+      const clientLabel = matchedClient?.name || accountId;
+
+      type InsightAction = { action_type?: string; value?: string };
+      type InsightRow = {
+        spend?: string;
+        impressions?: string;
+        clicks?: string;
+        ctr?: string;
+        cpc?: string;
+        cpm?: string;
+        reach?: string;
+        actions?: InsightAction[];
+      };
+
+      const [accInfo, accInsights, campRes] = await Promise.all([
+        metaGraphGet<{ id: string; name?: string; account_status?: number; balance?: string; currency?: string }>(
+          `${accountId}?fields=id,name,account_status,balance,currency`,
+        ).catch(() => null),
+        metaGraphGet<{ data?: InsightRow[] }>(
+          `${accountId}/insights?date_preset=${encodeURIComponent(datePreset)}&fields=spend,impressions,clicks,ctr,cpc,cpm,reach,actions`,
+        ).catch(() => ({ data: [] })),
+        metaGraphGet<{
+          data?: Array<{
+            id: string;
+            name?: string;
+            status?: string;
+            daily_budget?: string;
+            insights?: { data?: InsightRow[] };
+          }>;
+        }>(
+          `${accountId}/campaigns?fields=id,name,status,daily_budget,insights.date_preset(${datePreset}){spend,impressions,clicks,ctr,cpc,actions}&limit=15`,
+        ).catch(() => ({ data: [] })),
+      ]);
+
+      const extractLeads = (actions?: InsightAction[]) => {
+        if (!actions?.length) return 0;
+        const msg = actions.find((a) => a.action_type === 'onsite_conversion.messaging_conversation_started_7d');
+        const lead = actions.find((a) => a.action_type === 'lead' || a.action_type === 'onsite_conversion.lead_grouped');
+        return Number(msg?.value || lead?.value || 0);
+      };
+
+      const sum = accInsights.data?.[0];
+      const totalSpend = Number(sum?.spend || 0);
+      const totalLeads = extractLeads(sum?.actions);
+      const cpl = totalLeads > 0 ? totalSpend / totalLeads : 0;
+
+      const campaignsSummary = (campRes.data || [])
+        .map((c) => {
+          const ci = c.insights?.data?.[0];
+          const sp = Number(ci?.spend || 0);
+          const ld = extractLeads(ci?.actions);
+          return {
+            name: c.name || c.id,
+            status: c.status || 'UNKNOWN',
+            spend: sp,
+            leads: ld,
+            cpl: ld > 0 ? +(sp / ld).toFixed(2) : null,
+            ctr: ci?.ctr ? `${Number(ci.ctr).toFixed(2)}%` : '-',
+            clicks: Number(ci?.clicks || 0),
+          };
+        })
+        .sort((a, b) => b.spend - a.spend)
+        .slice(0, 8);
+
+      const rawMetrics = {
+        cliente: clientLabel,
+        accountId,
+        statusConta: formatAccountStatus(accInfo?.account_status),
+        periodo: datePreset,
+        investimentoBRL: +totalSpend.toFixed(2),
+        impressoes: Number(sum?.impressions || 0),
+        cliques: Number(sum?.clicks || 0),
+        ctr: sum?.ctr ? `${Number(sum.ctr).toFixed(2)}%` : '-',
+        cpcBRL: sum?.cpc ? +Number(sum.cpc).toFixed(2) : 0,
+        leadsOuMensagens: totalLeads,
+        cplBRL: totalLeads > 0 ? +cpl.toFixed(2) : null,
+        contextoInformadoPeloGestor: plan.params?.userContext || null,
+        principaisCampanhas: campaignsSummary,
+      };
+
+      const groqKey = (process.env.GROQ_API_KEY || '').trim();
+      if (groqKey) {
+        const analysisPrompt = [
+          'Você é um gestor de tráfego sênior da agência AZA analisando uma conta de clínica/médico no Meta Ads.',
+          'Escreva uma análise objetiva, direta e formatada para WhatsApp (use *negrito* com asterisco único, bullets curtos).',
+          'Inclua: 1) Resumo dos números (Investimento, Leads/Mensagens, CPL, CTR); 2) Cruzamento com o contexto informado pelo gestor (ex: vendas informadas vs leads/investimento, CAC estimado se houver vendas); 3) Destaques das campanhas (melhores/piores); 4) 2-3 ações práticas recomendadas.',
+          `Dados reais do Meta Ads:\n${JSON.stringify(rawMetrics, null, 2)}`,
+        ].join('\n\n');
+
+        for (const groqModel of ['openai/gpt-oss-120b', 'openai/gpt-oss-20b']) {
+          try {
+            const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${groqKey}`,
+              },
+              body: JSON.stringify({
+                model: groqModel,
+                messages: [{ role: 'user', content: analysisPrompt }],
+                temperature: 0.2,
+              }),
+            });
+            if (r.ok) {
+              const d = (await r.json()) as { choices?: Array<{ message?: { content?: string } }> };
+              const text = d.choices?.[0]?.message?.content?.trim();
+              if (text) return `🤖 ${text}`;
+            }
+          } catch {
+            // fallback below
+          }
+        }
+      }
+
+      const campLines = campaignsSummary.map(
+        (c) => `• *${c.name}* (${c.status}): R$ ${c.spend.toFixed(2)} | ${c.leads} leads${c.cpl ? ` (CPL R$ ${c.cpl})` : ''} | CTR ${c.ctr}`,
+      );
+      return [
+        `🤖 *Análise Meta Ads — ${clientLabel}* (${datePreset})`,
+        `Status: ${rawMetrics.statusConta}`,
+        `💰 Investimento: *R$ ${rawMetrics.investimentoBRL.toFixed(2)}*`,
+        `📩 Leads/Mensagens: *${rawMetrics.leadsOuMensagens}*${rawMetrics.cplBRL ? ` • CPL: *R$ ${rawMetrics.cplBRL.toFixed(2)}*` : ''}`,
+        `🖱️ Cliques: ${rawMetrics.cliques} • CTR: ${rawMetrics.ctr} • CPC: R$ ${rawMetrics.cpcBRL.toFixed(2)}`,
+        campLines.length ? `\n*Campanhas:*\n${campLines.join('\n')}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
     }
 
     case 'meta_list_campaigns': {
@@ -660,11 +821,17 @@ export async function pollAutomationGroupCommands(forceLatest = false): Promise<
   });
   if (instances.length === 0) return { checked: 0, processed: 0 };
 
+  const sortedInstances = [...instances].sort((a, b) => {
+    const aIsIvaldo = a.phoneNumber?.includes('67996307507') || normalize(a.name).includes('ivaldo') ? 0 : 1;
+    const bIsIvaldo = b.phoneNumber?.includes('67996307507') || normalize(b.name).includes('ivaldo') ? 0 : 1;
+    return aIsIvaldo - bIsIvaldo;
+  });
+
   const nowSec = Math.floor(Date.now() / 1000);
   let checked = 0;
   let processed = 0;
 
-  for (const inst of instances) {
+  for (const inst of sortedInstances) {
     const provider = getProvider(inst.provider);
     if (!(provider instanceof EvolutionProvider)) continue;
 
@@ -685,6 +852,10 @@ export async function pollAutomationGroupCommands(forceLatest = false): Promise<
 
     for (const msg of targets) {
       if (BOT_PREFIXES.some((p) => msg.text.startsWith(p))) continue;
+      if (msg.text) {
+        const isBotText = await redis.get(`${BOT_TEXT_KEY_PREFIX}${botTextHash(msg.text)}`).catch(() => null);
+        if (isBotText) continue;
+      }
       if (forceLatest) {
         await redis.del(`${SEEN_KEY_PREFIX}${msg.id}`);
       } else {
