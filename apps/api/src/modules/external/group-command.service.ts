@@ -98,10 +98,9 @@ function normalize(val: string): string {
 
 async function replyInGroup(instanceToken: string, groupJid: string, text: string) {
   const evo = new EvolutionProvider();
-  const formatted = BOT_PREFIXES.some((p) => text.startsWith(p)) ? text : `🤖 ${text}`;
-  await redis.set(`${BOT_TEXT_KEY_PREFIX}${botTextHash(formatted)}`, '1', 'EX', 300).catch(() => {});
-  await redis.set(`${BOT_TEXT_KEY_PREFIX}${botTextHash(text)}`, '1', 'EX', 300).catch(() => {});
-  const res = await evo.sendText(instanceToken, { to: groupJid, text: formatted, delayMs: 800 });
+  const clean = text.replace(/^🤖\s*/, '').trim();
+  await redis.set(`${BOT_TEXT_KEY_PREFIX}${botTextHash(clean)}`, '1', 'EX', 3600).catch(() => {});
+  const res = await evo.sendText(instanceToken, { to: groupJid, text: clean, delayMs: 800 });
   if (res?.messageId) {
     await redis.set(`${SEEN_KEY_PREFIX}${res.messageId}`, '1', 'EX', 86400).catch(() => {});
   }
@@ -233,7 +232,7 @@ async function planCommandWithGemini(
       action: 'chat_reply',
       requiresApproval: false,
       summary: 'Chave de IA ausente',
-      replyText: '🤖 Configure `GEMINI_API_KEY` ou `GROQ_API_KEY` para eu interpretar comandos por áudio/texto.',
+      replyText: 'Configure `GEMINI_API_KEY` ou `GROQ_API_KEY` para eu interpretar comandos por áudio/texto.',
     };
   }
 
@@ -386,13 +385,13 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
       }>('me/adaccounts?fields=id,name,account_status,balance,currency&limit=50');
 
       const accounts = (res.data || []).filter((a) => WHITELIST_AD_ACCOUNT_IDS.has(a.id));
-      if (accounts.length === 0) return '🤖 Nenhuma conta da Whitelist oficial encontrada no Meta Ads.';
+      if (accounts.length === 0) return 'Nenhuma conta da Whitelist oficial encontrada no Meta Ads.';
       const lines = accounts.map((a) => {
         const client = OFFICIAL_CLIENTS_WHITELIST.find((c) => c.adAccountId === a.id);
         const bal = a.balance ? ` • Saldo: ${(Number(a.balance) / 100).toFixed(2)} ${a.currency || ''}` : '';
         return `• *${client?.name || a.name || a.id}* (\`${a.id}\`) — ${formatAccountStatus(a.account_status)}${bal}`;
       });
-      return `🤖 *Contas Meta Ads (Whitelist · ${accounts.length}):*\n\n${lines.join('\n')}`;
+      return `*Contas Meta Ads (Whitelist · ${accounts.length}):*\n\n${lines.join('\n')}`;
     }
 
     case 'meta_analyze_account': {
@@ -588,7 +587,7 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
             if (r.ok) {
               const d = (await r.json()) as { choices?: Array<{ message?: { content?: string } }> };
               const text = d.choices?.[0]?.message?.content?.trim().replace(/—/g, '-');
-              if (text) return `🤖 ${text}`;
+              if (text) return `${text}`;
             }
           } catch {
             // fallback below
@@ -600,7 +599,7 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
         (c) => `• *${c.name}* (${c.status}): R$ ${c.spend.toFixed(2)} | ${c.leads} contatos${c.custoPorContato ? ` (R$ ${c.custoPorContato}/contato)` : ''}`,
       );
       return [
-        `🤖 *Análise Meta Ads - ${clientLabel}* (${datePreset})`,
+        `*Análise Meta Ads - ${clientLabel}* (${datePreset})`,
         `Status: ${rawMetrics.statusConta}`,
         `💰 Investimento: *R$ ${rawMetrics.investimentoBRL.toFixed(2)}*`,
         `📩 Contatos/Mensagens: *${rawMetrics.contatosOuMensagens}*${rawMetrics.custoPorContatoBRL ? ` • Custo por contato: *R$ ${rawMetrics.custoPorContatoBRL.toFixed(2)}*` : ''}`,
@@ -676,9 +675,9 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
       }
 
       if (lines.length === 0) {
-        return `🤖 Não encontrei links públicos de criativos para *${clientLabel}* no momento.`;
+        return `Não encontrei links públicos de criativos para *${clientLabel}* no momento.`;
       }
-      return `🤖 *Links dos criativos - ${clientLabel}:*\n\n${lines.slice(0, 12).join('\n\n')}`;
+      return `*Links dos criativos - ${clientLabel}:*\n\n${lines.slice(0, 12).join('\n\n')}`;
     }
 
     case 'meta_list_campaigns': {
@@ -699,12 +698,12 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
 
       const list = res.data || [];
       const clientLabel = matchedClient?.name || accountId;
-      if (list.length === 0) return `🤖 Nenhuma campanha encontrada em *${clientLabel}* (\`${accountId}\`).`;
+      if (list.length === 0) return `Nenhuma campanha encontrada em *${clientLabel}* (\`${accountId}\`).`;
       const lines = list.map((c) => {
         const budget = c.daily_budget ? ` • R$ ${(Number(c.daily_budget) / 100).toFixed(2)}/dia` : '';
         return `• *${c.name}* (\`${c.id}\`) — ${c.status}${budget}`;
       });
-      return `🤖 *Campanhas de ${clientLabel}:*\n\n${lines.join('\n')}`;
+      return `*Campanhas de ${clientLabel}:*\n\n${lines.join('\n')}`;
     }
 
     case 'send_whatsapp_message': {
@@ -777,7 +776,7 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
     }
 
     default:
-      return plan.replyText || '🤖 Não entendi exatamente a ação. Pode repetir com mais detalhes?';
+      return plan.replyText || 'Não entendi exatamente a ação. Pode repetir com mais detalhes?';
   }
 }
 
@@ -886,7 +885,7 @@ export async function handleAutomationGroupCommand(input: {
         'check_aza_groups',
       ]);
       if (slowActions.has(plan.action)) {
-        await replyInGroup(replyToken, groupJid, '🤖 Vou verificar isso agora, só um instante...');
+        await replyInGroup(replyToken, groupJid, 'Vou verificar isso agora, só um instante...');
       }
       const resultMsg = await executePlannedAction(plan, replyToken);
       const prefix = hasAudio ? `🎙️ _"${commandText}"_\n\n` : '';
@@ -897,7 +896,7 @@ export async function handleAutomationGroupCommand(input: {
     await redis.set(pendingKey, JSON.stringify(plan), 'EX', 60 * 10);
     const proposal = [
       hasAudio ? `🎙️ _"${commandText}"_` : null,
-      `🤖 *Entendi seu pedido:* ${plan.summary}`,
+      `*Entendi seu pedido:* ${plan.summary}`,
       '',
       'Responda *SIM* para aprovar e executar, ou *NÃO* para cancelar.',
     ]
