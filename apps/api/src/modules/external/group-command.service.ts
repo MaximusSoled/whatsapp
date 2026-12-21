@@ -13,7 +13,42 @@ const PENDING_KEY_PREFIX = 'group_cmd:pending:';
 const SEEN_KEY_PREFIX = 'group_cmd:seen:';
 const BOT_TEXT_KEY_PREFIX = 'group_cmd:bot_text:';
 const LAST_CLIENT_KEY_PREFIX = 'group_cmd:last_client:';
+const LESSONS_KEY = 'group_cmd:lessons';
 const BOT_PREFIXES = ['🤖', '📋', '🚨', '✅', '❌', '🎙️'];
+
+const SEED_LESSONS = [
+  '[ERRO CORRIGIDO] Nunca pedir ID de campanha/conta quando o cliente da Whitelist já foi citado ou está ativo no grupo; resolver direto e buscar os dados.',
+  '[ERRO CORRIGIDO] Quando o gestor pedir análise/vendas E também pedir link do criativo, executar meta_analyze_account (nunca mandar só lista solta de links ignorando a pergunta).',
+  '[ERRO CORRIGIDO] Nunca responder de forma engessada ignorando a pergunta exata do usuário; responder primeiro ao que ele perguntou usando os dados reais do Meta Ads + CRM.',
+  '[ERRO CORRIGIDO] Nunca usar siglas técnicas (CPL, CTR, CPC, SLA, CAC) nem travessão longo (—); escrever em português simples e direto.',
+];
+
+async function getLessons(limit = 12): Promise<string[]> {
+  try {
+    let list = await redis.lrange(LESSONS_KEY, 0, limit - 1);
+    if (list.length === 0) {
+      await redis.rpush(LESSONS_KEY, ...SEED_LESSONS);
+      list = SEED_LESSONS.slice(0, limit);
+    }
+    return list;
+  } catch {
+    return SEED_LESSONS.slice(0, limit);
+  }
+}
+
+async function recordLesson(kind: 'ERRO' | 'ACERTO', summary: string): Promise<void> {
+  const clean = summary.replace(/\s+/g, ' ').trim().slice(0, 220);
+  if (!clean) return;
+  const entry = `[${kind}] ${clean}`;
+  try {
+    const existing = await redis.lrange(LESSONS_KEY, 0, 24);
+    if (existing.some((x) => x.toLowerCase() === entry.toLowerCase())) return;
+    await redis.lpush(LESSONS_KEY, entry);
+    await redis.ltrim(LESSONS_KEY, 0, 24);
+  } catch {
+    // ignore redis errors
+  }
+}
 
 function botTextHash(text: string): string {
   return createHash('sha256').update(text.trim()).digest('hex').slice(0, 20);
@@ -49,6 +84,7 @@ interface PlannedAction {
     dailyBudgetCents?: number;
     datePreset?: 'today' | 'yesterday' | 'last_7d' | 'last_14d' | 'last_30d' | 'this_month';
     userContext?: string;
+    userQuestion?: string;
   };
 }
 
@@ -201,6 +237,8 @@ async function planCommandWithGemini(
     };
   }
 
+  const lessons = await getLessons(12);
+
   const whitelistSummary = OFFICIAL_CLIENTS_WHITELIST.map(
     (c) => `- ${c.name} | Meta: ${c.adAccountId || 'sem acesso'}${c.crm ? ` | CRM: ${c.crm}` : ''} | Grupo: ${c.groupJid}`,
   ).join('\n');
@@ -210,6 +248,7 @@ async function planCommandWithGemini(
     'Contexto do negócio: atendemos clínicas e médicos (17 clientes na Whitelist oficial abaixo) com tráfego pago (Meta Ads), atendimento/CRM (Kinbox / Rise Ops) e grupos de WhatsApp AZA.',
     'O gestor de tráfego / dono (Maximus / Ivaldo) envia pedidos por texto ou áudio transcrito para consultar contas, analisar resultados de campanhas, cobrar clientes ou executar ações.',
     AZA_OFFICIAL_RULES,
+    `LIÇÕES APRENDIDAS (ERROS E ACERTOS ANTERIORES - NUNCA REPETIR ERROS):\n${lessons.map((l) => `- ${l}`).join('\n')}`,
     'Interprete o pedido do usuário e retorne APENAS JSON válido.',
     '',
     'Whitelist oficial de clientes (use exatamente esses IDs quando o usuário citar um cliente):',
@@ -408,10 +447,14 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
             name?: string;
             status?: string;
             adset_id?: string;
+            creative?: {
+              instagram_permalink_url?: string;
+              effective_object_story_id?: string;
+            };
             insights?: { data?: InsightRow[] };
           }>;
         }>(
-          `${accountId}/ads?fields=id,name,status,adset_id,insights.date_preset(${datePreset}){spend,impressions,clicks,ctr,cpc,actions}&limit=20`,
+          `${accountId}/ads?fields=id,name,status,adset_id,creative{instagram_permalink_url,effective_object_story_id},insights.date_preset(${datePreset}){spend,impressions,clicks,ctr,cpc,actions}&limit=25`,
         ).catch(() => ({ data: [] })),
         metaGraphGet<{
           data?: Array<{ event_type?: string; event_time?: string; object_name?: string }>;
@@ -449,24 +492,50 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
         .sort((a, b) => b.spend - a.spend)
         .slice(0, 8);
 
+      const adUrlById = new Map<string, { name?: string; url?: string }>();
+      for (const attr of crmSummary?.adAttributions || []) {
+        if (attr.adId && attr.sourceUrl) {
+          adUrlById.set(attr.adId, { url: attr.sourceUrl });
+        }
+      }
+
       const adsSummary = (adsRes.data || [])
         .map((ad) => {
           const ai = ad.insights?.data?.[0];
           const sp = Number(ai?.spend || 0);
           const ld = extractLeads(ai?.actions);
+          const storyId = ad.creative?.effective_object_story_id;
+          const fbUrl =
+            storyId && storyId.includes('_') ? `https://www.facebook.com/${storyId.replace('_', '/posts/')}` : undefined;
+          const creativeUrl = ad.creative?.instagram_permalink_url || adUrlById.get(ad.id)?.url || fbUrl;
+          adUrlById.set(ad.id, { name: ad.name, url: creativeUrl });
           return {
+            id: ad.id,
             name: ad.name || ad.id,
             status: ad.status || 'UNKNOWN',
             spend: sp,
             leads: ld,
             custoPorContato: ld > 0 ? +(sp / ld).toFixed(2) : null,
+            creativeUrl,
           };
         })
-        .filter((a) => a.spend > 0)
+        .filter((a) => a.spend > 0 || a.creativeUrl)
         .sort((a, b) => b.spend - a.spend)
-        .slice(0, 8);
+        .slice(0, 10);
+
+      if (crmSummary?.recentWonDeals?.length) {
+        crmSummary.recentWonDeals = crmSummary.recentWonDeals.map((d) => {
+          const match = d.adId ? adUrlById.get(d.adId) : undefined;
+          return {
+            ...d,
+            ...(match?.name ? { adName: match.name } : {}),
+            ...(match?.url ? { creativeUrl: match.url } : {}),
+          };
+        });
+      }
 
       const hasCrmKey = Boolean(matchedClient?.crmEnvVar && (process.env[matchedClient.crmEnvVar] || '').trim());
+      const lessons = await getLessons(12);
 
       const rawMetrics = {
         cliente: clientLabel,
@@ -476,6 +545,8 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
         chaveCrmNoServidor: hasCrmKey,
         dadosReaisCrm: crmSummary,
         periodo: datePreset,
+        perguntaExataDoUsuario: plan.params?.userQuestion || plan.params?.userContext || null,
+        contextoInformadoPeloGestor: plan.params?.userContext || null,
         investimentoBRL: +totalSpend.toFixed(2),
         impressoes: Number(sum?.impressions || 0),
         cliques: Number(sum?.clicks || 0),
@@ -483,7 +554,6 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
         custoPorCliqueBRL: sum?.cpc ? +Number(sum.cpc).toFixed(2) : 0,
         contatosOuMensagens: totalLeads,
         custoPorContatoBRL: totalLeads > 0 ? +costPerLead.toFixed(2) : null,
-        contextoInformadoPeloGestor: plan.params?.userContext || null,
         principaisCampanhas: campaignsSummary,
         principaisAnuncios: adsSummary,
         alteracoesRecentes30Dias: (activitiesRes.data || []).slice(0, 8),
@@ -494,10 +564,10 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
         const analysisPrompt = [
           'Você é um gestor de tráfego sênior da agência AZA analisando uma conta de clínica/médico.',
           AZA_OFFICIAL_RULES,
-          'Formate a resposta no padrão oficial de WhatsApp da AZA em blocos curtos (*negrito* com asterisco único e _itálico_), sem travessão longo (—) e sem siglas técnicas (nada de CPL, CTR, CPC, SLA, TME, CAC, ROAS; escreva "custo por contato", "taxa de cliques", "custo por venda", etc.):',
-          '1) *Tráfego Pago + Resultado no CRM* (investimento, contatos/mensagens, custo por contato; se dadosReaisCrm.connected for true, cruze os negócios do período, etapas do funil, vendas fechadas em R$ e atribuição por anúncio com o contexto informado pelo gestor; só diga que o CRM não está conectado se dadosReaisCrm for null ou connected=false).',
-          '2) *Campanhas e Anúncios em Destaque* (separando Tratamento Capilar vs Transplante Capilar se aparecer nos nomes, citando alterações recentes de /activities se relevantes, e incluindo os links `sourceUrl` dos criativos principais de `dadosReaisCrm.adAttributions` quando disponíveis).',
-          '3) *Ação para Hoje* (1, 2, 3 ações práticas respeitando a Regra de Ouro, remanejamento sem aumentar orçamento total e trava de conjunto vazio).',
+          `LIÇÕES APRENDIDAS (NUNCA REPETIR ERROS):\n${lessons.map((l) => `- ${l}`).join('\n')}`,
+          'COMO RESPONDER (PENSE DE FORMA INTELIGENTE, NÃO ENGESSADA):',
+          '- Responda PRIMEIRO e DIRETAMENTE à `perguntaExataDoUsuario` com os dados reais coletados (ex.: se perguntou qual criativo gerou vendas e o link, mostre logo as vendas reais do CRM em `dadosReaisCrm.recentWonDeals`, o nome/ID do anúncio e o `creativeUrl` / `sourceUrl`, e compare com o que o gestor disse).',
+          '- Depois complemente de forma objetiva e curta (padrão WhatsApp: *negrito* único e _itálico_, zero siglas técnicas e zero travessão longo): resumo de investimento e contatos, destaque de campanhas/anúncios (Tratamento vs Transplante) e próximas ações práticas respeitando a Regra de Ouro.',
           `Dados reais coletados:\n${JSON.stringify(rawMetrics, null, 2)}`,
         ].join('\n\n');
 
@@ -796,11 +866,28 @@ export async function handleAutomationGroupCommand(input: {
     }
   }
 
+  if (/\b(errou|errado|faltou|nao foi isso|não foi isso|esqueceu)\b/i.test(normCmd)) {
+    await recordLesson('ERRO', `Feedback do gestor: "${commandText}"`);
+  } else if (/\b(acertou|perfeito|isso mesmo|mandou bem|show de bola)\b/i.test(normCmd)) {
+    await recordLesson('ACERTO', `Feedback positivo do gestor: "${commandText}"`);
+  }
+
   try {
     const lastClientName = await redis.get(`${LAST_CLIENT_KEY_PREFIX}${groupJid}`).catch(() => null);
     const plan = await planCommandWithGemini(commandText, recentContext, lastClientName || undefined);
+    plan.params = { ...plan.params, userQuestion: commandText };
 
     if (!plan.requiresApproval) {
+      const slowActions = new Set([
+        'meta_analyze_account',
+        'meta_get_creative_links',
+        'meta_list_accounts',
+        'meta_list_campaigns',
+        'check_aza_groups',
+      ]);
+      if (slowActions.has(plan.action)) {
+        await replyInGroup(replyToken, groupJid, '🤖 Vou verificar isso agora, só um instante...');
+      }
       const resultMsg = await executePlannedAction(plan, replyToken);
       const prefix = hasAudio ? `🎙️ _"${commandText}"_\n\n` : '';
       await replyInGroup(replyToken, groupJid, `${prefix}${resultMsg}`);
@@ -820,10 +907,12 @@ export async function handleAutomationGroupCommand(input: {
     await replyInGroup(replyToken, groupJid, proposal);
     return true;
   } catch (err) {
+    const errMsg = err instanceof Error ? err.message : 'erro inesperado';
+    await recordLesson('ERRO', `Falha ao processar "${commandText.slice(0, 80)}": ${errMsg}`);
     await replyInGroup(
       replyToken,
       groupJid,
-      `❌ Não consegui processar o comando: ${err instanceof Error ? err.message : 'erro inesperado'}`,
+      `❌ Não consegui processar o comando: ${errMsg}`,
     );
     return true;
   }
