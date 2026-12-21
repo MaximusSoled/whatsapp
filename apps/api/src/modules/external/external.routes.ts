@@ -303,8 +303,8 @@ export async function externalRoutes(app: FastifyInstance) {
     return debugAutomationGroup();
   });
 
-  app.post('/api/external/group-commands/poll', async () => {
-    await pollAutomationGroupCommands();
-    return { ok: true };
+  app.post('/api/external/group-commands/poll', async (request) => {
+    const body = (request.body || {}) as { forceLatest?: boolean };
+    return pollAutomationGroupCommands(Boolean(body.forceLatest));
   });
 }

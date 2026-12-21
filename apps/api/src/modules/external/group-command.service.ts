@@ -506,14 +506,19 @@ export async function debugAutomationGroup() {
   };
 }
 
-export async function pollAutomationGroupCommands(): Promise<void> {
+export async function pollAutomationGroupCommands(forceLatest = false): Promise<{
+  checked: number;
+  processed: number;
+}> {
   const instances = await prisma.instance.findMany({
     where: { status: 'connected', provider: 'evolution' },
     orderBy: { lastSeenAt: 'desc' },
   });
-  if (instances.length === 0) return;
+  if (instances.length === 0) return { checked: 0, processed: 0 };
 
   const nowSec = Math.floor(Date.now() / 1000);
+  let checked = 0;
+  let processed = 0;
 
   for (const inst of instances) {
     const provider = getProvider(inst.provider);
@@ -524,18 +529,26 @@ export async function pollAutomationGroupCommands(): Promise<void> {
       .catch(() => []);
 
     if (messages.length === 0) continue;
+    checked = messages.length;
 
-    // Process oldest-to-newest among recent messages (last 10 min)
+    // Process oldest-to-newest among recent messages (last 30 min if forceLatest, else 10 min)
+    const maxAge = forceLatest ? 1800 : 600;
     const recent = messages
-      .filter((m) => m.id && m.timestamp > 0 && nowSec - m.timestamp <= 600)
+      .filter((m) => m.id && m.timestamp > 0 && nowSec - m.timestamp <= maxAge)
       .reverse();
 
-    for (const msg of recent) {
-      if (BOT_PREFIXES.some((p) => msg.text.startsWith(p))) continue;
-      const already = await redis.get(`${SEEN_KEY_PREFIX}${msg.id}`);
-      if (already) continue;
+    const targets = forceLatest && recent.length > 0 ? [recent[recent.length - 1]] : recent;
 
-      await handleAutomationGroupCommand({
+    for (const msg of targets) {
+      if (BOT_PREFIXES.some((p) => msg.text.startsWith(p))) continue;
+      if (forceLatest) {
+        await redis.del(`${SEEN_KEY_PREFIX}${msg.id}`);
+      } else {
+        const already = await redis.get(`${SEEN_KEY_PREFIX}${msg.id}`);
+        if (already) continue;
+      }
+
+      const handled = await handleAutomationGroupCommand({
         instanceToken: inst.apiToken,
         groupJid: AUTOMATION_GROUP_JID,
         messageId: msg.id,
@@ -543,8 +556,11 @@ export async function pollAutomationGroupCommands(): Promise<void> {
         text: msg.hasAudio ? '' : msg.text,
         hasAudio: Boolean(msg.hasAudio),
       });
+      if (handled) processed++;
     }
     break;
   }
+
+  return { checked, processed };
 }
 
