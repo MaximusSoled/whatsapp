@@ -249,6 +249,26 @@ export async function enrichMessagesWithAudioTranscription(
   return messages;
 }
 
+const OFFICIAL_AZA_GROUP_JIDS = new Set([
+  '120363426963128726@g.us', // AZA | Dr. Felipe Damasceno
+  '120363425629034868@g.us', // AZA | Novofio Porto Velho - RO (Dra. Fernanda)
+  '120363403980849742@g.us', // AZA | Dr. Caio Molina
+  '120363422145867060@g.us', // AZA | Sara Renata
+  '120363432530505814@g.us', // AZA | Dr. Pedro Rezende
+  '120363425997577996@g.us', // AZA | Clínica Capilar HF
+  '120363424815475007@g.us', // AZA | Clínica Dalla Costa
+  '120363429054420426@g.us', // AZA | Dr. Elton Gonçalo
+  '120363410609678764@g.us', // AZA | novofio Jundiaí
+  '120363411249065639@g.us', // AZA | novofio Salvador | Dr. Wesley Silva
+  '120363429195958092@g.us', // AZA | Giovanna Akl
+  '120363414711608259@g.us', // AZA | Dra. Shirley Lobo
+  '120363409452157443@g.us', // AZA | Dr. Pedro Paio
+  '120363413635582460@g.us', // AZA | Dra Juliana Mendes
+  '120363413757999205@g.us', // AZA | Dr. Renato Garcia
+  '120363415189608180@g.us', // AZA | Dra Tayane Batistela
+  '120363427322502567@g.us', // AZA | GMN | Thiago Schreiber
+]);
+
 export async function analyzeAzaGroups(): Promise<AzaMonitorReport | null> {
   const connectedInstances = await prisma.instance.findMany({
     where: { status: 'connected', provider: 'evolution' },
@@ -288,8 +308,8 @@ export async function analyzeAzaGroups(): Promise<AzaMonitorReport | null> {
     }
 
     const azaInInst = groups.filter((g) => {
+      if (!OFFICIAL_AZA_GROUP_JIDS.has(g.groupJid)) return false;
       const norm = normalizeText(g.name);
-      if (!norm.includes('AZA')) return false;
       if (norm.includes('DESATIVADO') || norm.includes('DESTIVADO')) return false;
       if (alertGroupJid && g.groupJid === alertGroupJid) return false;
       return true;
