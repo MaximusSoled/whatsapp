@@ -130,25 +130,41 @@ const OFFICIAL_CLIENTS_WHITELIST: Array<{
   adAccountId?: string;
   groupJid: string;
   groupName: string;
+  crm?: 'Kinbox' | 'Rise Ops';
+  crmEnvVar?: string;
 }> = [
   { name: 'Dr. Felipe Damasceno', adAccountId: 'act_1745632113272961', groupJid: '120363426963128726@g.us', groupName: 'AZA | Dr. Felipe Damasceno' },
-  { name: 'Novofio Porto Velho (Dra. Fernanda)', adAccountId: 'act_1812757179257553', groupJid: '120363425629034868@g.us', groupName: 'AZA | Novofio Porto Velho - RO' },
+  { name: 'Novofio Porto Velho (Dra. Fernanda)', adAccountId: 'act_1812757179257553', groupJid: '120363425629034868@g.us', groupName: 'AZA | Novofio Porto Velho - RO', crm: 'Kinbox', crmEnvVar: 'KINBOX_PORTO_VELHO_API_KEY' },
   { name: 'Dr. Caio Molina (CA02)', adAccountId: 'act_908929291802207', groupJid: '120363403980849742@g.us', groupName: 'AZA | Dr. Caio Molina' },
-  { name: 'Sara Renata', adAccountId: 'act_1247226555431361', groupJid: '120363422145867060@g.us', groupName: 'AZA | Sara Renata' },
+  { name: 'Sara Renata', adAccountId: 'act_1247226555431361', groupJid: '120363422145867060@g.us', groupName: 'AZA | Sara Renata', crm: 'Rise Ops', crmEnvVar: 'RISE_SARA_RENATA_API_KEY' },
   { name: 'Dr. Pedro Rezende', adAccountId: 'act_2151874942086070', groupJid: '120363432530505814@g.us', groupName: 'AZA | Dr. Pedro Rezende' },
   { name: 'Clínica Capilar HF', adAccountId: 'act_1225980805592086', groupJid: '120363425997577996@g.us', groupName: 'AZA | Clínica Capilar HF' },
   { name: 'Clínica Dalla Costa', adAccountId: 'act_4524082064582741', groupJid: '120363424815475007@g.us', groupName: 'AZA | Clínica Dalla Costa' },
   { name: 'Elton Gonçalo', adAccountId: 'act_1524062912811672', groupJid: '120363429054420426@g.us', groupName: 'AZA | Dr. Elton Gonçalo' },
-  { name: 'Novofio Jundiaí', adAccountId: 'act_1392762541748603', groupJid: '120363410609678764@g.us', groupName: 'AZA | novofio Jundiaí' },
-  { name: 'Novofio Salvador', adAccountId: 'act_1216186619822994', groupJid: '120363411249065639@g.us', groupName: 'AZA | novofio Salvador | Dr. Wesley Silva' },
-  { name: 'Dra. Giovanna Akl', adAccountId: 'act_2123479681876585', groupJid: '120363429195958092@g.us', groupName: 'AZA | Giovanna Akl' },
+  { name: 'Novofio Jundiaí', adAccountId: 'act_1392762541748603', groupJid: '120363410609678764@g.us', groupName: 'AZA | novofio Jundiaí', crm: 'Kinbox', crmEnvVar: 'KINBOX_JUNDIAI_API_KEY' },
+  { name: 'Novofio Salvador', adAccountId: 'act_1216186619822994', groupJid: '120363411249065639@g.us', groupName: 'AZA | novofio Salvador | Dr. Wesley Silva', crm: 'Kinbox', crmEnvVar: 'KINBOX_SALVADOR_API_KEY' },
+  { name: 'Dra. Giovanna Akl', adAccountId: 'act_2123479681876585', groupJid: '120363429195958092@g.us', groupName: 'AZA | Giovanna Akl', crm: 'Rise Ops', crmEnvVar: 'RISE_GIOVANNA_AKL_API_KEY' },
   { name: 'Shirley Lobo', adAccountId: 'act_2326156808125755', groupJid: '120363414711608259@g.us', groupName: 'AZA | Dra. Shirley Lobo' },
   { name: 'Pedro Paio', adAccountId: 'act_1141086538863896', groupJid: '120363409452157443@g.us', groupName: 'AZA | Dr. Pedro Paio' },
-  { name: 'Dra. Juliana Mendes', adAccountId: 'act_1305601532955740', groupJid: '120363413635582460@g.us', groupName: 'AZA | Dra Juliana Mendes' },
+  { name: 'Dra. Juliana Mendes', adAccountId: 'act_1305601532955740', groupJid: '120363413635582460@g.us', groupName: 'AZA | Dra Juliana Mendes', crm: 'Rise Ops', crmEnvVar: 'RISE_JULIANA_MENDES_API_KEY' },
   { name: 'Dr. Renato Garcia', adAccountId: 'act_801234469380042', groupJid: '120363413757999205@g.us', groupName: 'AZA | Dr. Renato Garcia' },
   { name: 'Dra. Tayane Batistela', groupJid: '120363415189608180@g.us', groupName: 'AZA | Dra Tayane Batistela' },
   { name: 'Thiago Schreiber', groupJid: '120363427322502567@g.us', groupName: 'AZA | GMN | Thiago Schreiber' },
 ];
+
+const AZA_OFFICIAL_RULES = [
+  'REGRAS OFICIAIS AZA (SEMPRE RESPEITAR):',
+  '- Whitelist: analisar e otimizar exclusivamente os 17 clientes oficiais.',
+  '- Regra de Ouro: nunca decidir pausa ou escala usando apenas custo bruto por mensagem/lead da Meta; toda decisão passa pelo cruzamento com CRM/vendas reais e leitura de conversas.',
+  '- Nunca aumentar o orçamento diário total da conta sem aprovação (escala é por remanejamento).',
+  '- Trava de conjunto vazio: nunca pausar um anúncio se o conjunto ativo ficar com 0 anúncios ativos.',
+  '- Memória: checar o histórico recente (/activities dos últimos 30 dias) antes de julgar um anúncio em maturação.',
+  '- Jornada de Compra: separar Tratamento Capilar (ciclo curto 0 a 15 dias -> avaliar qualificação, não cobrar venda antes de 15 dias) de Transplante Capilar (ciclo longo 60 a 209 dias / mediana 24 dias -> não pausar por falta de venda nos primeiros 15 a 30 dias se houver leads qualificados).',
+  '- Ranqueamento de criativos: 1) Vendas, 2) Comparecimentos, 3) Consultas Marcadas, 4) 0% Conversão.',
+  '- Regra de atendimento/CRM: nunca mover lead que parou de responder para "Perdido" (Perdido é só clique errado ou sem interesse; sem resposta fica em Follow-up com 5 tentativas em 10 dias).',
+  '- Padrão de escrita no WhatsApp: português simples, ZERO jargão técnico, ZERO siglas (NUNCA escrever CPL, CPLQ, SLA, TME, FDS, D+1, ROAS, CAC -> use "custo por mensagem", "custo por contato", "custo por venda", "tempo de resposta") e ZERO travessão longo (—).',
+  '- Zero alucinação: citar apenas números, nomes, datas e valores reais dos dados recebidos.',
+].join('\n');
 
 const WHITELIST_AD_ACCOUNT_IDS = new Set(
   OFFICIAL_CLIENTS_WHITELIST.map((c) => c.adAccountId).filter((id): id is string => Boolean(id)),
@@ -179,13 +195,14 @@ async function planCommandWithGemini(userText: string): Promise<PlannedAction> {
   }
 
   const whitelistSummary = OFFICIAL_CLIENTS_WHITELIST.map(
-    (c) => `- ${c.name} | Meta: ${c.adAccountId || 'sem acesso'} | Grupo: ${c.groupJid}`,
+    (c) => `- ${c.name} | Meta: ${c.adAccountId || 'sem acesso'}${c.crm ? ` | CRM: ${c.crm}` : ''} | Grupo: ${c.groupJid}`,
   ).join('\n');
 
   const prompt = [
     'Você é o assistente executivo da agência AZA / ZapLaunch no grupo TESTE DE AUTOMACAO.',
     'Contexto do negócio: atendemos clínicas e médicos (17 clientes na Whitelist oficial abaixo) com tráfego pago (Meta Ads), atendimento/CRM (Kinbox / Rise Ops) e grupos de WhatsApp AZA.',
     'O gestor de tráfego / dono (Maximus / Ivaldo) envia pedidos por texto ou áudio transcrito para consultar contas, analisar resultados de campanhas, cobrar clientes ou executar ações.',
+    AZA_OFFICIAL_RULES,
     'Interprete o pedido do usuário e retorne APENAS JSON válido.',
     '',
     'Whitelist oficial de clientes (use exatamente esses IDs quando o usuário citar um cliente):',
@@ -352,7 +369,7 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
         actions?: InsightAction[];
       };
 
-      const [accInfo, accInsights, campRes] = await Promise.all([
+      const [accInfo, accInsights, campRes, adsRes, activitiesRes] = await Promise.all([
         metaGraphGet<{ id: string; name?: string; account_status?: number; balance?: string; currency?: string }>(
           `${accountId}?fields=id,name,account_status,balance,currency`,
         ).catch(() => null),
@@ -370,6 +387,20 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
         }>(
           `${accountId}/campaigns?fields=id,name,status,daily_budget,insights.date_preset(${datePreset}){spend,impressions,clicks,ctr,cpc,actions}&limit=15`,
         ).catch(() => ({ data: [] })),
+        metaGraphGet<{
+          data?: Array<{
+            id: string;
+            name?: string;
+            status?: string;
+            adset_id?: string;
+            insights?: { data?: InsightRow[] };
+          }>;
+        }>(
+          `${accountId}/ads?fields=id,name,status,adset_id,insights.date_preset(${datePreset}){spend,impressions,clicks,ctr,cpc,actions}&limit=20`,
+        ).catch(() => ({ data: [] })),
+        metaGraphGet<{
+          data?: Array<{ event_type?: string; event_time?: string; object_name?: string }>;
+        }>(`${accountId}/activities?fields=event_type,event_time,object_name&limit=15`).catch(() => ({ data: [] })),
       ]);
 
       const extractLeads = (actions?: InsightAction[]) => {
@@ -382,7 +413,7 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
       const sum = accInsights.data?.[0];
       const totalSpend = Number(sum?.spend || 0);
       const totalLeads = extractLeads(sum?.actions);
-      const cpl = totalLeads > 0 ? totalSpend / totalLeads : 0;
+      const costPerLead = totalLeads > 0 ? totalSpend / totalLeads : 0;
 
       const campaignsSummary = (campRes.data || [])
         .map((c) => {
@@ -394,37 +425,63 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
             status: c.status || 'UNKNOWN',
             spend: sp,
             leads: ld,
-            cpl: ld > 0 ? +(sp / ld).toFixed(2) : null,
-            ctr: ci?.ctr ? `${Number(ci.ctr).toFixed(2)}%` : '-',
+            custoPorContato: ld > 0 ? +(sp / ld).toFixed(2) : null,
+            taxaCliques: ci?.ctr ? `${Number(ci.ctr).toFixed(2)}%` : '-',
             clicks: Number(ci?.clicks || 0),
           };
         })
         .sort((a, b) => b.spend - a.spend)
         .slice(0, 8);
 
+      const adsSummary = (adsRes.data || [])
+        .map((ad) => {
+          const ai = ad.insights?.data?.[0];
+          const sp = Number(ai?.spend || 0);
+          const ld = extractLeads(ai?.actions);
+          return {
+            name: ad.name || ad.id,
+            status: ad.status || 'UNKNOWN',
+            spend: sp,
+            leads: ld,
+            custoPorContato: ld > 0 ? +(sp / ld).toFixed(2) : null,
+          };
+        })
+        .filter((a) => a.spend > 0)
+        .sort((a, b) => b.spend - a.spend)
+        .slice(0, 8);
+
+      const hasCrmKey = Boolean(matchedClient?.crmEnvVar && (process.env[matchedClient.crmEnvVar] || '').trim());
+
       const rawMetrics = {
         cliente: clientLabel,
         accountId,
         statusConta: formatAccountStatus(accInfo?.account_status),
+        crmIntegrado: matchedClient?.crm || 'Sem CRM configurado',
+        chaveCrmNoServidor: hasCrmKey,
         periodo: datePreset,
         investimentoBRL: +totalSpend.toFixed(2),
         impressoes: Number(sum?.impressions || 0),
         cliques: Number(sum?.clicks || 0),
-        ctr: sum?.ctr ? `${Number(sum.ctr).toFixed(2)}%` : '-',
-        cpcBRL: sum?.cpc ? +Number(sum.cpc).toFixed(2) : 0,
-        leadsOuMensagens: totalLeads,
-        cplBRL: totalLeads > 0 ? +cpl.toFixed(2) : null,
+        taxaDeCliques: sum?.ctr ? `${Number(sum.ctr).toFixed(2)}%` : '-',
+        custoPorCliqueBRL: sum?.cpc ? +Number(sum.cpc).toFixed(2) : 0,
+        contatosOuMensagens: totalLeads,
+        custoPorContatoBRL: totalLeads > 0 ? +costPerLead.toFixed(2) : null,
         contextoInformadoPeloGestor: plan.params?.userContext || null,
         principaisCampanhas: campaignsSummary,
+        principaisAnuncios: adsSummary,
+        alteracoesRecentes30Dias: (activitiesRes.data || []).slice(0, 8),
       };
 
       const groqKey = (process.env.GROQ_API_KEY || '').trim();
       if (groqKey) {
         const analysisPrompt = [
-          'Você é um gestor de tráfego sênior da agência AZA analisando uma conta de clínica/médico no Meta Ads.',
-          'Escreva uma análise objetiva, direta e formatada para WhatsApp (use *negrito* com asterisco único, bullets curtos).',
-          'Inclua: 1) Resumo dos números (Investimento, Leads/Mensagens, CPL, CTR); 2) Cruzamento com o contexto informado pelo gestor (ex: vendas informadas vs leads/investimento, CAC estimado se houver vendas); 3) Destaques das campanhas (melhores/piores); 4) 2-3 ações práticas recomendadas.',
-          `Dados reais do Meta Ads:\n${JSON.stringify(rawMetrics, null, 2)}`,
+          'Você é um gestor de tráfego sênior da agência AZA analisando uma conta de clínica/médico.',
+          AZA_OFFICIAL_RULES,
+          'Formate a resposta no padrão oficial de WhatsApp da AZA em blocos curtos (*negrito* com asterisco único e _itálico_), sem travessão longo (—) e sem siglas técnicas (nada de CPL, CTR, CPC, SLA, TME, CAC, ROAS; escreva "custo por contato", "taxa de cliques", "custo por venda", etc.):',
+          '1) *Tráfego Pago + Resultado* (investimento, contatos/mensagens, custo por contato, e cruzamento com o contexto/vendas informadas pelo gestor; se chaveCrmNoServidor for false, deixe claro que os números do CRM ainda não estão conectados neste servidor e use apenas os dados reais acima).',
+          '2) *Campanhas e Anúncios em Destaque* (separando Tratamento Capilar vs Transplante Capilar se aparecer nos nomes, e citando alterações recentes de /activities se relevantes).',
+          '3) *Ação para Hoje* (1, 2, 3 ações práticas respeitando a Regra de Ouro, remanejamento sem aumentar orçamento total e trava de conjunto vazio).',
+          `Dados reais coletados:\n${JSON.stringify(rawMetrics, null, 2)}`,
         ].join('\n\n');
 
         for (const groqModel of ['openai/gpt-oss-120b', 'openai/gpt-oss-20b']) {
@@ -443,7 +500,7 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
             });
             if (r.ok) {
               const d = (await r.json()) as { choices?: Array<{ message?: { content?: string } }> };
-              const text = d.choices?.[0]?.message?.content?.trim();
+              const text = d.choices?.[0]?.message?.content?.trim().replace(/—/g, '-');
               if (text) return `🤖 ${text}`;
             }
           } catch {
@@ -453,14 +510,14 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
       }
 
       const campLines = campaignsSummary.map(
-        (c) => `• *${c.name}* (${c.status}): R$ ${c.spend.toFixed(2)} | ${c.leads} leads${c.cpl ? ` (CPL R$ ${c.cpl})` : ''} | CTR ${c.ctr}`,
+        (c) => `• *${c.name}* (${c.status}): R$ ${c.spend.toFixed(2)} | ${c.leads} contatos${c.custoPorContato ? ` (R$ ${c.custoPorContato}/contato)` : ''}`,
       );
       return [
-        `🤖 *Análise Meta Ads — ${clientLabel}* (${datePreset})`,
+        `🤖 *Análise Meta Ads - ${clientLabel}* (${datePreset})`,
         `Status: ${rawMetrics.statusConta}`,
         `💰 Investimento: *R$ ${rawMetrics.investimentoBRL.toFixed(2)}*`,
-        `📩 Leads/Mensagens: *${rawMetrics.leadsOuMensagens}*${rawMetrics.cplBRL ? ` • CPL: *R$ ${rawMetrics.cplBRL.toFixed(2)}*` : ''}`,
-        `🖱️ Cliques: ${rawMetrics.cliques} • CTR: ${rawMetrics.ctr} • CPC: R$ ${rawMetrics.cpcBRL.toFixed(2)}`,
+        `📩 Contatos/Mensagens: *${rawMetrics.contatosOuMensagens}*${rawMetrics.custoPorContatoBRL ? ` • Custo por contato: *R$ ${rawMetrics.custoPorContatoBRL.toFixed(2)}*` : ''}`,
+        `🖱️ Cliques: ${rawMetrics.cliques} • Taxa de cliques: ${rawMetrics.taxaDeCliques} • Custo por clique: R$ ${rawMetrics.custoPorCliqueBRL.toFixed(2)}`,
         campLines.length ? `\n*Campanhas:*\n${campLines.join('\n')}` : '',
       ]
         .filter(Boolean)
