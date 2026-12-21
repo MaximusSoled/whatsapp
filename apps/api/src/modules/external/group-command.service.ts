@@ -797,9 +797,9 @@ async function runAgentTurn(input: {
     return { kind: 'final', text };
   }
 
-  const lessons = await getLessons(12);
+  const lessons = await getLessons(6);
   const whitelistSummary = OFFICIAL_CLIENTS_WHITELIST.map(
-    (c) => `- ${c.name} | Meta: ${c.adAccountId || 'sem acesso'}${c.crm ? ` | CRM: ${c.crm}` : ''} | Grupo: ${c.groupJid}`,
+    (c) => `- ${c.name} | ${c.adAccountId || 'sem Meta'}${c.crm ? ` | ${c.crm}` : ''}`,
   ).join('\n');
 
   const systemPrompt = [
@@ -1012,6 +1012,7 @@ async function runAgentTurn(input: {
       ...(process.env.GROQ_MODEL ? [process.env.GROQ_MODEL.trim()] : []),
       'openai/gpt-oss-120b',
       'openai/gpt-oss-20b',
+      'qwen/qwen3.8-27b',
     ]),
   );
 
@@ -1019,32 +1020,37 @@ async function runAgentTurn(input: {
     let assistantMsg: ChatMessage | null = null;
     let lastErr = '';
 
-    for (const model of models) {
-      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${groqKey}`,
-        },
-        body: JSON.stringify({
-          model,
-          messages,
-          tools,
-          tool_choice: 'auto',
-          temperature: 0.2,
-        }),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as {
-          choices?: Array<{ message?: ChatMessage }>;
-        };
-        assistantMsg = data.choices?.[0]?.message || null;
-        if (assistantMsg) break;
-      } else {
-        const errBody = await res.text().catch(() => '');
-        lastErr = `Groq HTTP ${res.status} (${model}): ${errBody.slice(0, 140)}`;
-        if (res.status !== 404 && res.status !== 429) {
-          throw new Error(lastErr);
+    for (let attempt = 0; attempt < 2 && !assistantMsg; attempt++) {
+      if (attempt > 0) {
+        await new Promise((r) => setTimeout(r, 4500));
+      }
+      for (const model of models) {
+        const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${groqKey}`,
+          },
+          body: JSON.stringify({
+            model,
+            messages,
+            tools,
+            tool_choice: 'auto',
+            temperature: 0.2,
+          }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            choices?: Array<{ message?: ChatMessage }>;
+          };
+          assistantMsg = data.choices?.[0]?.message || null;
+          if (assistantMsg) break;
+        } else {
+          const errBody = await res.text().catch(() => '');
+          lastErr = `Groq HTTP ${res.status} (${model}): ${errBody.slice(0, 140)}`;
+          if (res.status !== 404 && res.status !== 429) {
+            throw new Error(lastErr);
+          }
         }
       }
     }
@@ -1194,37 +1200,45 @@ async function runAgentTurn(input: {
               custoPorContatoBRL: totalLeads > 0 ? +(totalSpend / totalLeads).toFixed(2) : null,
               cliques: Number(sum?.clicks || 0),
               taxaDeCliques: sum?.ctr ? `${Number(sum.ctr).toFixed(2)}%` : '-',
-              campanhas: (campRes.data || []).map((c) => {
-                const ci = c.insights?.data?.[0];
-                const sp = Number(ci?.spend || 0);
-                const ld = extractLeads(ci?.actions);
-                return {
-                  id: c.id,
-                  name: c.name,
-                  status: c.status,
-                  orcamentoDiarioBRL: c.daily_budget ? +(Number(c.daily_budget) / 100).toFixed(2) : null,
-                  spend: sp,
-                  leads: ld,
-                  custoPorContato: ld > 0 ? +(sp / ld).toFixed(2) : null,
-                };
-              }),
-              anuncios: (adsRes.data || []).map((ad) => {
-                const ai = ad.insights?.data?.[0];
-                const sp = Number(ai?.spend || 0);
-                const ld = extractLeads(ai?.actions);
-                const storyId = ad.creative?.effective_object_story_id;
-                const fbUrl = storyId && storyId.includes('_') ? `https://www.facebook.com/${storyId.replace('_', '/posts/')}` : undefined;
-                return {
-                  id: ad.id,
-                  name: ad.name,
-                  status: ad.status,
-                  spend: sp,
-                  leads: ld,
-                  custoPorContato: ld > 0 ? +(sp / ld).toFixed(2) : null,
-                  creativeUrl: ad.creative?.instagram_permalink_url || fbUrl || null,
-                };
-              }),
-              alteracoes30Dias: (actRes.data || []).slice(0, 10),
+              campanhas: (campRes.data || [])
+                .map((c) => {
+                  const ci = c.insights?.data?.[0];
+                  const sp = Number(ci?.spend || 0);
+                  const ld = extractLeads(ci?.actions);
+                  return {
+                    id: c.id,
+                    name: c.name,
+                    status: c.status,
+                    orcamentoDiarioBRL: c.daily_budget ? +(Number(c.daily_budget) / 100).toFixed(2) : null,
+                    spend: sp,
+                    leads: ld,
+                    custoPorContato: ld > 0 ? +(sp / ld).toFixed(2) : null,
+                  };
+                })
+                .sort((a, b) => b.spend - a.spend)
+                .slice(0, 6),
+              anuncios: (adsRes.data || [])
+                .map((ad) => {
+                  const ai = ad.insights?.data?.[0];
+                  const sp = Number(ai?.spend || 0);
+                  const ld = extractLeads(ai?.actions);
+                  const storyId = ad.creative?.effective_object_story_id;
+                  const fbUrl =
+                    storyId && storyId.includes('_') ? `https://www.facebook.com/${storyId.replace('_', '/posts/')}` : undefined;
+                  return {
+                    id: ad.id,
+                    name: ad.name,
+                    status: ad.status,
+                    spend: sp,
+                    leads: ld,
+                    custoPorContato: ld > 0 ? +(sp / ld).toFixed(2) : null,
+                    creativeUrl: ad.creative?.instagram_permalink_url || fbUrl || null,
+                  };
+                })
+                .filter((a) => a.spend > 0 || a.creativeUrl)
+                .sort((a, b) => b.spend - a.spend)
+                .slice(0, 8),
+              alteracoes30Dias: (actRes.data || []).slice(0, 5),
             };
           }
         } else if (fnName === 'crm_get_summary') {
@@ -1255,7 +1269,7 @@ async function runAgentTurn(input: {
         role: 'tool',
         tool_call_id: tc.id,
         name: fnName,
-        content: JSON.stringify(toolOutput).slice(0, 18000),
+        content: JSON.stringify(toolOutput).slice(0, 4500),
       });
     }
   }
