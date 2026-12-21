@@ -8,7 +8,14 @@ export interface CrmSummaryResult {
   wonDealsInPeriod: number;
   wonValueBRL: number;
   stageCounts: Record<string, number>;
-  adAttributions: Array<{ adId: string; deals: number; won: number; valueBRL: number }>;
+  adAttributions: Array<{
+    adId: string;
+    sourceUrl?: string;
+    headline?: string;
+    deals: number;
+    won: number;
+    valueBRL: number;
+  }>;
   recentWonDeals: Array<{ name: string; valueBRL: number; stage: string; date: string; adId?: string }>;
   pipelinesCount?: number;
 }
@@ -85,11 +92,14 @@ async function fetchJsonWithBearer(url: string, token: string): Promise<{ ok: bo
 export async function fetchKinboxSummary(apiKey: string, datePreset: string): Promise<CrmSummaryResult> {
   const periodDays = periodToDays(datePreset);
   const cutoffMs = Date.now() - periodDays * 24 * 60 * 60 * 1000;
+  const baseUrl = 'https://platform.kinbox.com.br/v1';
 
   try {
-    const [pipelinesRes, dealsRes1] = await Promise.all([
-      fetchJsonWithBearer('https://platform.kinbox.com.br/v1/pipelines?limit=50', apiKey),
-      fetchJsonWithBearer('https://platform.kinbox.com.br/v1/deals?limit=100', apiKey),
+    const [pipelinesRes, dealsRes1, dealsRes2, dealsRes3] = await Promise.all([
+      fetchJsonWithBearer(`${baseUrl}/pipelines?limit=50`, apiKey),
+      fetchJsonWithBearer(`${baseUrl}/deals?limit=100&offset=0`, apiKey),
+      fetchJsonWithBearer(`${baseUrl}/deals?limit=100&offset=100`, apiKey),
+      fetchJsonWithBearer(`${baseUrl}/deals?limit=100&offset=200`, apiKey),
     ]);
 
     if (!dealsRes1.ok) {
@@ -117,10 +127,25 @@ export async function fetchKinboxSummary(apiKey: string, datePreset: string): Pr
       }
     }
 
-    const deals = parseArrayPayload(dealsRes1.data);
+    const seenDealIds = new Set<string>();
+    const deals: Array<Record<string, unknown>> = [];
+    for (const res of [dealsRes1, dealsRes2, dealsRes3]) {
+      if (!res.ok) continue;
+      for (const d of parseArrayPayload(res.data)) {
+        const id = d.id ? String(d.id) : '';
+        if (id && seenDealIds.has(id)) continue;
+        if (id) seenDealIds.add(id);
+        deals.push(d);
+      }
+    }
+
     const stageCounts: Record<string, number> = {};
-    const adMap = new Map<string, { deals: number; won: number; valueBRL: number }>();
+    const adMap = new Map<
+      string,
+      { sourceUrl?: string; headline?: string; deals: number; won: number; valueBRL: number }
+    >();
     const recentWonDeals: Array<{ name: string; valueBRL: number; stage: string; date: string; adId?: string }> = [];
+    const fallbackQueue: Array<{ conversationId: string; won: boolean; valBRL: number }> = [];
 
     let dealsInPeriod = 0;
     let wonDealsInPeriod = 0;
@@ -156,14 +181,30 @@ export async function fetchKinboxSummary(apiKey: string, datePreset: string): Pr
 
       const attr = deal.attribution as Record<string, unknown> | undefined;
       const adId = attr?.adId ? String(attr.adId) : attr?.ad_id ? String(attr.ad_id) : undefined;
-      if (adId) {
-        const entry = adMap.get(adId) || { deals: 0, won: 0, valueBRL: 0 };
+      const sourceUrl = attr?.sourceUrl ? String(attr.sourceUrl) : undefined;
+      const headline = attr?.headline ? String(attr.headline) : undefined;
+      const attrKey = adId || sourceUrl;
+
+      if (attrKey) {
+        const entry = adMap.get(attrKey) || { sourceUrl, headline, deals: 0, won: 0, valueBRL: 0 };
+        if (!entry.sourceUrl && sourceUrl) entry.sourceUrl = sourceUrl;
+        if (!entry.headline && headline) entry.headline = headline;
         entry.deals++;
         if (won) {
           entry.won++;
           entry.valueBRL += valBRL;
         }
-        adMap.set(adId, entry);
+        adMap.set(attrKey, entry);
+      } else if (fallbackQueue.length < 10) {
+        const convObj = deal.conversation as Record<string, unknown> | undefined;
+        const convId = deal.conversationId
+          ? String(deal.conversationId)
+          : convObj?.id
+            ? String(convObj.id)
+            : '';
+        if (convId) {
+          fallbackQueue.push({ conversationId: convId, won, valBRL });
+        }
       }
 
       if (won) {
@@ -176,9 +217,34 @@ export async function fetchKinboxSummary(apiKey: string, datePreset: string): Pr
           valueBRL: +valBRL.toFixed(2),
           stage: stageName,
           date: (updatedRaw || createdRaw).slice(0, 10),
-          adId,
+          adId: attrKey,
         });
       }
+    }
+
+    if (fallbackQueue.length > 0) {
+      const adUrlRegex = /https?:\/\/(?:www\.)?(?:instagram\.com\/(?:p|reel)\/[^\s"\\]+|fb\.me\/[^\s"\\]+|facebook\.com\/story\.php[^\s"\\]+)/i;
+      await Promise.all(
+        fallbackQueue.map(async (item) => {
+          const msgRes = await fetchJsonWithBearer(
+            `${baseUrl}/conversations/${encodeURIComponent(item.conversationId)}/messages?limit=100`,
+            apiKey,
+          ).catch(() => null);
+          if (!msgRes?.ok) return;
+          const rawJson = JSON.stringify(msgRes.data || {});
+          const urlMatch = rawJson.match(adUrlRegex);
+          if (urlMatch?.[0]) {
+            const key = urlMatch[0];
+            const entry = adMap.get(key) || { sourceUrl: key, deals: 0, won: 0, valueBRL: 0 };
+            entry.deals++;
+            if (item.won) {
+              entry.won++;
+              entry.valueBRL += item.valBRL;
+            }
+            adMap.set(key, entry);
+          }
+        }),
+      );
     }
 
     const adAttributions = Array.from(adMap.entries())
