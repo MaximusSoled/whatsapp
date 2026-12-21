@@ -1322,6 +1322,7 @@ export async function handleAutomationGroupCommand(input: {
   }
 
   let commandText = trimmed;
+  let effectiveHasAudio = hasAudio;
   if (hasAudio && messageId) {
     const evo = new EvolutionProvider();
     const media = await evo.getMediaBase64(instanceToken, {
@@ -1338,7 +1339,7 @@ export async function handleAutomationGroupCommand(input: {
       await replyInGroup(
         replyToken,
         groupJid,
-        '❌ Não consegui transcrever o áudio no Gemini (verifique GEMINI_API_KEY).',
+        '❌ Não consegui transcrever o áudio no Groq/Gemini.',
       );
       return true;
     }
@@ -1348,7 +1349,39 @@ export async function handleAutomationGroupCommand(input: {
   if (!commandText) return false;
 
   const pendingKey = `${PENDING_KEY_PREFIX}${groupJid}`;
-  const normCmd = normalize(commandText);
+  let normCmd = normalize(commandText);
+
+  if (
+    !effectiveHasAudio &&
+    /^(me responde|responde|responda)( aqui| isso| esse audio| o audio| meu audio| o ultimo audio| meu ultimo audio)?$/i.test(
+      normCmd,
+    )
+  ) {
+    const evo = new EvolutionProvider();
+    const recentMsgs = await evo.fetchGroupMessages(instanceToken, groupJid, 15).catch(() => []);
+    const lastAudio = recentMsgs.find((m) => m.hasAudio && m.id);
+    if (!lastAudio) {
+      await replyInGroup(replyToken, groupJid, '❌ Não encontrei nenhum áudio recente neste grupo para responder.');
+      return true;
+    }
+    const media = await evo.getMediaBase64(instanceToken, {
+      id: lastAudio.id,
+      remoteJid: groupJid,
+      fromMe: lastAudio.fromMe,
+    });
+    if (!media) {
+      await replyInGroup(replyToken, groupJid, '❌ Não consegui baixar o último áudio do grupo.');
+      return true;
+    }
+    const transcript = await transcribeAudioWithGemini(media.base64, media.mimeType);
+    if (!transcript) {
+      await replyInGroup(replyToken, groupJid, '❌ Não consegui transcrever o último áudio no Groq/Gemini.');
+      return true;
+    }
+    commandText = transcript;
+    normCmd = normalize(commandText);
+    effectiveHasAudio = true;
+  }
 
   const pendingRaw = await redis.get(pendingKey);
   if (pendingRaw) {
@@ -1394,18 +1427,18 @@ export async function handleAutomationGroupCommand(input: {
       lastClientName: lastClientName || undefined,
       replyToken,
       groupJid,
-      hasAudio,
+      hasAudio: effectiveHasAudio,
     });
 
     if (outcome.kind === 'final') {
-      const prefix = hasAudio ? `🎙️ _"${commandText}"_\n\n` : '';
+      const prefix = effectiveHasAudio ? `🎙️ _"${commandText}"_\n\n` : '';
       await replyInGroup(replyToken, groupJid, `${prefix}${outcome.text}`);
       return true;
     }
 
     await redis.set(pendingKey, JSON.stringify(outcome.plan), 'EX', 60 * 10);
     const proposal = [
-      hasAudio ? `🎙️ _"${commandText}"_` : null,
+      effectiveHasAudio ? `🎙️ _"${commandText}"_` : null,
       `*Entendi seu pedido:* ${outcome.plan.summary}`,
       '',
       'Responda *SIM* para aprovar e executar, ou *NÃO* para cancelar.',
