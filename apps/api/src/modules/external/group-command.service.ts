@@ -221,26 +221,46 @@ async function planCommandWithGemini(userText: string): Promise<PlannedAction> {
   }
 
   if (!raw && groqKey) {
-    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${groqKey}`,
-      },
-      body: JSON.stringify({
-        model: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile',
-        messages: [{ role: 'user', content: prompt }],
-        temperature: 0.1,
-        response_format: { type: 'json_object' },
-      }),
-    });
-    if (!res.ok) {
-      throw new Error(`Groq HTTP ${res.status}`);
+    const candidates = Array.from(
+      new Set([
+        ...(process.env.GROQ_MODEL ? [process.env.GROQ_MODEL.trim()] : []),
+        'llama-3.3-70b-versatile',
+        'llama-3.1-8b-instant',
+        'openai/gpt-oss-20b',
+      ]),
+    );
+    let lastErr = '';
+    for (const groqModel of candidates) {
+      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${groqKey}`,
+        },
+        body: JSON.stringify({
+          model: groqModel,
+          messages: [{ role: 'user', content: prompt }],
+          temperature: 0.1,
+          response_format: { type: 'json_object' },
+        }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          choices?: Array<{ message?: { content?: string } }>;
+        };
+        raw = data.choices?.[0]?.message?.content || '';
+        if (raw) break;
+      } else {
+        const errBody = await res.text().catch(() => '');
+        lastErr = `Groq HTTP ${res.status} (${groqModel}): ${errBody.slice(0, 140)}`;
+        if (res.status !== 404) {
+          throw new Error(lastErr);
+        }
+      }
     }
-    const data = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    raw = data.choices?.[0]?.message?.content || '';
+    if (!raw && lastErr) {
+      throw new Error(lastErr);
+    }
   }
 
   if (!raw) {
@@ -592,13 +612,39 @@ export async function debugAutomationGroup() {
     }
   }
 
+  const groqKey = (process.env.GROQ_API_KEY || '').trim();
+  let groqProbe: unknown = null;
+  if (groqKey) {
+    try {
+      const r = await fetch('https://api.groq.com/openai/v1/models', {
+        headers: { Authorization: `Bearer ${groqKey}` },
+      });
+      const text = await r.text();
+      if (r.ok) {
+        const parsed = JSON.parse(text) as { data?: Array<{ id?: string }> };
+        groqProbe = {
+          status: r.status,
+          ok: true,
+          models: (parsed.data || []).map((m) => m.id).filter(Boolean).slice(0, 20),
+        };
+      } else {
+        groqProbe = { status: r.status, ok: false, snippet: text.slice(0, 220) };
+      }
+    } catch (err) {
+      groqProbe = { error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
   return {
     hasGeminiKey: Boolean(apiKey),
     geminiKeyPrefix: apiKey ? `${apiKey.slice(0, 6)}...` : null,
     geminiModel: model,
+    hasGroqKey: Boolean(groqKey),
+    groqKeyPrefix: groqKey ? `${groqKey.slice(0, 6)}...` : null,
     hasMetaToken: Boolean((process.env.META_ACCESS_TOKEN || '').trim()),
     nowSec: Math.floor(Date.now() / 1000),
     geminiProbe,
+    groqProbe,
     audioProbe,
     perInstance,
   };

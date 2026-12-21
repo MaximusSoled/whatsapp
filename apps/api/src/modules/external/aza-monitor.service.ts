@@ -106,28 +106,41 @@ function classifyWithHeuristic(messages: GroupMessageItem[]): {
 async function callGroqJson(prompt: string): Promise<string | null> {
   const groqKey = (process.env.GROQ_API_KEY || '').trim();
   if (!groqKey) return null;
-  try {
-    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${groqKey}`,
-      },
-      body: JSON.stringify({
-        model: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile',
-        messages: [{ role: 'user', content: prompt }],
-        temperature: 0.1,
-        response_format: { type: 'json_object' },
-      }),
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    return data.choices?.[0]?.message?.content?.trim() || null;
-  } catch {
-    return null;
+  const candidates = Array.from(
+    new Set([
+      ...(process.env.GROQ_MODEL ? [process.env.GROQ_MODEL.trim()] : []),
+      'llama-3.3-70b-versatile',
+      'llama-3.1-8b-instant',
+      'openai/gpt-oss-20b',
+    ]),
+  );
+
+  for (const model of candidates) {
+    try {
+      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${groqKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: 'user', content: prompt }],
+          temperature: 0.1,
+          response_format: { type: 'json_object' },
+        }),
+      });
+      if (res.status === 404) continue;
+      if (!res.ok) return null;
+      const data = (await res.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      return data.choices?.[0]?.message?.content?.trim() || null;
+    } catch {
+      return null;
+    }
   }
+  return null;
 }
 
 async function transcribeAudioWithGroq(base64: string, mimeType: string): Promise<string | null> {
@@ -252,6 +265,9 @@ async function classifyWithGemini(
 }
 
 export async function transcribeAudioWithGemini(base64: string, mimeType: string): Promise<string | null> {
+  const groqTranscript = await transcribeAudioWithGroq(base64, mimeType);
+  if (groqTranscript) return groqTranscript;
+
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   if (apiKey) {
     try {
@@ -290,11 +306,11 @@ export async function transcribeAudioWithGemini(base64: string, mimeType: string
         if (transcript) return transcript.slice(0, 400);
       }
     } catch {
-      // Fallback to Groq below
+      return null;
     }
   }
 
-  return transcribeAudioWithGroq(base64, mimeType);
+  return null;
 }
 
 export async function enrichMessagesWithAudioTranscription(
@@ -303,7 +319,9 @@ export async function enrichMessagesWithAudioTranscription(
   groupJid: string,
   messages: GroupMessageItem[],
 ): Promise<GroupMessageItem[]> {
-  if (!(process.env.GEMINI_API_KEY || '').trim()) return messages;
+  if (!(process.env.GROQ_API_KEY || '').trim() && !(process.env.GEMINI_API_KEY || '').trim()) {
+    return messages;
+  }
 
   let audioHandled = 0;
   for (const msg of messages) {
