@@ -239,10 +239,57 @@ export async function toggleFollowupTaskStatus(id: string): Promise<FollowupTask
   return target;
 }
 
+function matchesGroupAlert(groupName: string, targetName: string): boolean {
+  const stripConnectors = (s: string) =>
+    normalizeText(s)
+      .replace(/\b(DE|DA|DO|DAS|DOS)\b/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  const a = stripConnectors(groupName);
+  const b = stripConnectors(targetName);
+  return a.includes(b) || normalizeText(groupName).includes(normalizeText(targetName));
+}
+
+async function getAllConnectedGroupEntries() {
+  const instances = await prisma.instance.findMany({
+    where: { status: 'connected', provider: 'evolution' },
+    orderBy: { lastSeenAt: 'desc' },
+  });
+  const entries: Array<{
+    instanceToken: string;
+    provider: EvolutionProvider;
+    groupJid: string;
+    name: string;
+    memberCount: number;
+  }> = [];
+
+  for (const inst of instances) {
+    const provider = getProvider(inst.provider);
+    if (!(provider instanceof EvolutionProvider)) continue;
+    const groups = await provider.fetchAllGroups(inst.apiToken).catch(() => []);
+    for (const g of groups) {
+      entries.push({
+        instanceToken: inst.apiToken,
+        provider,
+        groupJid: g.groupJid,
+        name: g.name,
+        memberCount: g.memberCount,
+      });
+    }
+  }
+  return entries;
+}
+
 export async function listConnectedGroups() {
-  const evo = await getConnectedEvolution();
-  if (!evo) return [];
-  return evo.provider.fetchAllGroups(evo.instance.apiToken);
+  const entries = await getAllConnectedGroupEntries();
+  const seen = new Set<string>();
+  return entries
+    .filter((e) => {
+      if (seen.has(e.groupJid)) return false;
+      seen.add(e.groupJid);
+      return true;
+    })
+    .map(({ groupJid, name, memberCount }) => ({ groupJid, name, memberCount }));
 }
 
 export async function processFollowupTasks(): Promise<{
@@ -254,10 +301,9 @@ export async function processFollowupTasks(): Promise<{
   const activeTasks = tasks.filter((t) => t.status === 'active');
   if (activeTasks.length === 0) return { checked: 0, answered: 0, sent: 0 };
 
-  const evo = await getConnectedEvolution();
-  if (!evo) return { checked: 0, answered: 0, sent: 0 };
+  const allGroups = await getAllConnectedGroupEntries();
+  if (allGroups.length === 0) return { checked: 0, answered: 0, sent: 0 };
 
-  const allGroups = await evo.provider.fetchAllGroups(evo.instance.apiToken);
   const currentHour = getBrazilHour();
   let answeredCount = 0;
   let sentCount = 0;
@@ -276,13 +322,13 @@ export async function processFollowupTasks(): Promise<{
       dirty = true;
     }
 
-    const rawMessages = await evo.provider
-      .fetchGroupMessages(evo.instance.apiToken, group.groupJid, 10)
+    const rawMessages = await group.provider
+      .fetchGroupMessages(group.instanceToken, group.groupJid, 10)
       .catch(() => []);
 
     const messages = await enrichMessagesWithAudioTranscription(
-      evo.provider,
-      evo.instance.apiToken,
+      group.provider,
+      group.instanceToken,
       group.groupJid,
       rawMessages,
     );
@@ -297,11 +343,11 @@ export async function processFollowupTasks(): Promise<{
       dirty = true;
       answeredCount++;
 
-      const alertGroup = allGroups.find((g) =>
-        normalizeText(g.name).includes(normalizeText(task.alertGroupName)),
-      );
+      const alertGroup = allGroups.find((g) => matchesGroupAlert(g.name, task.alertGroupName));
       const alertTo = process.env.AZA_ALERT_TO || alertGroup?.groupJid;
       if (alertTo) {
+        const senderProvider = alertGroup?.provider || group.provider;
+        const senderToken = alertGroup?.instanceToken || group.instanceToken;
         const alertMsg = [
           `✅ *${task.contactName} respondeu no grupo ${group.name}!*`,
           '',
@@ -309,7 +355,7 @@ export async function processFollowupTasks(): Promise<{
           '',
           '_(Cobrança encerrada automaticamente.)_',
         ].join('\n');
-        await evo.provider.sendText(evo.instance.apiToken, { to: alertTo, text: alertMsg }).catch(() => {});
+        await senderProvider.sendText(senderToken, { to: alertTo, text: alertMsg }).catch(() => {});
       }
       continue;
     }
@@ -326,7 +372,7 @@ export async function processFollowupTasks(): Promise<{
 
     if (Date.now() >= task.nextFollowupAt) {
       const msgText = await generateHumanFollowup(task, messages);
-      await evo.provider.sendText(evo.instance.apiToken, { to: group.groupJid, text: msgText });
+      await group.provider.sendText(group.instanceToken, { to: group.groupJid, text: msgText });
 
       task.sentCount += 1;
       task.sentMessages.push(msgText);

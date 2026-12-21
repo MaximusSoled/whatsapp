@@ -35,6 +35,7 @@ jobs:
               mv .env.tmp .env
             fi
             docker compose --profile prod up -d --build
+            docker compose --profile prod up -d --force-recreate --no-deps api worker
             docker compose --profile prod restart caddy
             docker exec whatsapp_api npx prisma db push --schema=prisma/schema.prisma --accept-data-loss
 

@@ -31,6 +31,7 @@ export interface AzaMonitorReport {
   businessHours: boolean;
   instanceId: string;
   instanceName: string;
+  alertInstanceId?: string | null;
   alertGroupJid: string | null;
   alertGroupName: string | null;
   totalAzaGroups: number;
@@ -59,6 +60,17 @@ export function isBusinessHoursBrazil(now = new Date()): boolean {
   return isWeekday && hour >= 8 && hour < 18;
 }
 
+function matchesAlertGroupName(groupName: string, targetName: string): boolean {
+  const stripConnectors = (s: string) =>
+    normalizeText(s)
+      .replace(/\b(DE|DA|DO|DAS|DOS)\b/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  const a = stripConnectors(groupName);
+  const b = stripConnectors(targetName);
+  return a.includes(b) || normalizeText(groupName).includes(normalizeText(targetName));
+}
+
 function classifyWithHeuristic(messages: GroupMessageItem[]): {
   needsReply: boolean;
   urgent: boolean;
@@ -66,11 +78,12 @@ function classifyWithHeuristic(messages: GroupMessageItem[]): {
 } {
   const lastText = messages[0]?.text || '';
   const norm = normalizeText(lastText).trim();
+  const withoutEmojis = norm.replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}\s!.,]/gu, '');
 
   const nonActionable =
-    /^(OK+|BLZ|BELEZA|OBRIGAD[OA]!*\s*|VALEU!*\s*|SHOW!*\s*|TOP!*\s*|PERFEITO!*\s*|COMBINADO!*\s*|FECHADO!*\s*|AMEM|BOA|BOM DIA|BOA TARDE|BOA NOITE|👍+|👏+|🙏+|✅+|🤝+)$/i;
+    /^(OK+|BLZ|BELEZA|OBRIGAD[OA]!*\s*|VALEU!*\s*|SHOW!*\s*|TOP!*\s*|PERFEITO!*\s*|COMBINADO!*\s*|FECHADO!*\s*|AMEM|BOA|BOM DIA|BOA TARDE|BOA NOITE|BOA SEMANA)/i;
 
-  if (nonActionable.test(norm) && !norm.includes('?')) {
+  if ((!withoutEmojis || nonActionable.test(norm)) && !norm.includes('?')) {
     return {
       needsReply: false,
       urgent: false,
@@ -237,81 +250,132 @@ export async function enrichMessagesWithAudioTranscription(
 }
 
 export async function analyzeAzaGroups(): Promise<AzaMonitorReport | null> {
-  const instance =
-    (await prisma.instance.findFirst({
-      where: { status: 'connected' },
-      orderBy: { lastSeenAt: 'desc' },
-    })) || (await prisma.instance.findFirst({ orderBy: { createdAt: 'desc' } }));
-
-  if (!instance) return null;
-
-  const provider = getProvider(instance.provider);
-  if (!(provider instanceof EvolutionProvider)) return null;
-
-  const allGroups = await provider.fetchAllGroups(instance.apiToken);
-  const targetAlertName = normalizeText(process.env.AZA_ALERT_GROUP_NAME || 'TESTE AUTOMACAO');
-  const alertGroup = allGroups.find((g) => normalizeText(g.name).includes(targetAlertName)) || null;
-
-  const azaGroups = allGroups.filter((g) => {
-    const norm = normalizeText(g.name);
-    if (!norm.includes('AZA')) return false;
-    if (norm.includes('DESATIVADO') || norm.includes('DESTIVADO')) return false;
-    if (alertGroup && g.groupJid === alertGroup.groupJid) return false;
-    return true;
+  const connectedInstances = await prisma.instance.findMany({
+    where: { status: 'connected', provider: 'evolution' },
+    orderBy: { lastSeenAt: 'desc' },
   });
 
+  if (connectedInstances.length === 0) return null;
+
+  const targetAlertName = process.env.AZA_ALERT_GROUP_NAME || 'TESTE AUTOMACAO';
+  const maxAgeMinutes = Number(process.env.AZA_MAX_AGE_MINUTES || 60 * 24 * 7); // default 7 days
   const nowSec = Math.floor(Date.now() / 1000);
-  const pendingGroups: AzaPendingGroup[] = [];
 
-  for (const group of azaGroups) {
-    try {
-      const rawMessages = await provider.fetchGroupMessages(instance.apiToken, group.groupJid, 8);
-      if (rawMessages.length === 0) continue;
+  let primaryInstance = connectedInstances[0];
+  let alertInstanceId: string | null = null;
+  let alertGroupJid: string | null = process.env.AZA_ALERT_TO || null;
+  let alertGroupName: string | null = null;
+  let totalAzaGroups = 0;
 
-      const lastMsg = rawMessages[0];
-      if (lastMsg.fromMe) continue;
+  const groupTasks: Array<{
+    instanceToken: string;
+    groupJid: string;
+    name: string;
+  }> = [];
 
-      const messages = await enrichMessagesWithAudioTranscription(
-        provider,
-        instance.apiToken,
-        group.groupJid,
-        rawMessages,
-      );
+  for (const inst of connectedInstances) {
+    const provider = getProvider(inst.provider);
+    if (!(provider instanceof EvolutionProvider)) continue;
 
-      const waitingMinutes = lastMsg.timestamp > 0 ? Math.max(1, Math.floor((nowSec - lastMsg.timestamp) / 60)) : 0;
+    const groups = await provider.fetchAllGroups(inst.apiToken).catch(() => []);
+    if (!alertGroupName) {
+      const foundAlert = groups.find((g) => matchesAlertGroupName(g.name, targetAlertName));
+      if (foundAlert) {
+        alertInstanceId = inst.id;
+        if (!alertGroupJid) alertGroupJid = foundAlert.groupJid;
+        alertGroupName = foundAlert.name;
+      }
+    }
 
-      const aiResult = await classifyWithGemini(group.name, messages);
-      const classification = aiResult || classifyWithHeuristic(messages);
-      if (!classification.needsReply) continue;
+    const azaInInst = groups.filter((g) => {
+      const norm = normalizeText(g.name);
+      if (!norm.includes('AZA')) return false;
+      if (norm.includes('DESATIVADO') || norm.includes('DESTIVADO')) return false;
+      if (alertGroupJid && g.groupJid === alertGroupJid) return false;
+      return true;
+    });
 
-      if (!classification.urgent && waitingMinutes < 5) continue;
+    if (azaInInst.length > 0 && totalAzaGroups === 0) {
+      primaryInstance = inst;
+    }
+    totalAzaGroups += azaInInst.length;
 
-      pendingGroups.push({
-        groupJid: group.groupJid,
-        name: group.name,
-        waitingMinutes,
-        lastMessageId: lastMsg.id || String(lastMsg.timestamp),
-        senderName: lastMsg.pushName || 'Cliente',
-        lastMessageText: lastMsg.text.slice(0, 180),
-        needsReply: classification.needsReply,
-        urgent: classification.urgent,
-        summary: classification.summary,
-        classifiedBy: aiResult ? 'gemini' : 'heuristic',
+    for (const g of azaInInst) {
+      groupTasks.push({
+        instanceToken: inst.apiToken,
+        groupJid: g.groupJid,
+        name: g.name,
       });
-    } catch {
-      // Skip individual group failure without breaking the whole scan
+    }
+  }
+
+  const pendingGroups: AzaPendingGroup[] = [];
+  const BATCH_SIZE = 5;
+
+  for (let i = 0; i < groupTasks.length; i += BATCH_SIZE) {
+    const batch = groupTasks.slice(i, i + BATCH_SIZE);
+    const batchResults = await Promise.all(
+      batch.map(async (item): Promise<AzaPendingGroup | null> => {
+        try {
+          const provider = new EvolutionProvider();
+          const rawMessages = await provider.fetchGroupMessages(item.instanceToken, item.groupJid, 8);
+          if (rawMessages.length === 0) return null;
+
+          const lastMsg = rawMessages[0];
+          if (lastMsg.fromMe) return null;
+
+          const waitingMinutes =
+            lastMsg.timestamp > 0 ? Math.max(1, Math.floor((nowSec - lastMsg.timestamp) / 60)) : 0;
+
+          if (waitingMinutes > maxAgeMinutes) return null;
+
+          const messages = await enrichMessagesWithAudioTranscription(
+            provider,
+            item.instanceToken,
+            item.groupJid,
+            rawMessages,
+          );
+
+          const aiResult = await classifyWithGemini(item.name, messages);
+          const classification = aiResult || classifyWithHeuristic(messages);
+          if (!classification.needsReply) return null;
+          if (!classification.urgent && waitingMinutes < 5) return null;
+
+          return {
+            groupJid: item.groupJid,
+            name: item.name,
+            waitingMinutes,
+            lastMessageId: lastMsg.id || String(lastMsg.timestamp),
+            senderName: lastMsg.pushName || 'Cliente',
+            lastMessageText: lastMsg.text.slice(0, 180),
+            needsReply: classification.needsReply,
+            urgent: classification.urgent,
+            summary: classification.summary,
+            classifiedBy: aiResult ? 'gemini' : 'heuristic',
+          };
+        } catch {
+          return null;
+        }
+      }),
+    );
+
+    for (const r of batchResults) {
+      if (r) pendingGroups.push(r);
     }
   }
 
   return {
     checkedAt: new Date().toISOString(),
     businessHours: isBusinessHoursBrazil(),
-    instanceId: instance.id,
-    instanceName: instance.name,
-    alertGroupJid: process.env.AZA_ALERT_TO || alertGroup?.groupJid || null,
-    alertGroupName: alertGroup?.name || null,
-    totalAzaGroups: azaGroups.length,
-    pendingGroups: pendingGroups.sort((a, b) => Number(b.urgent) - Number(a.urgent) || b.waitingMinutes - a.waitingMinutes),
+    instanceId: primaryInstance.id,
+    instanceName: primaryInstance.name,
+    alertInstanceId: alertInstanceId || primaryInstance.id,
+    alertGroupJid,
+    alertGroupName,
+    totalAzaGroups,
+    pendingGroups: pendingGroups.sort(
+      (a, b) => Number(b.urgent) - Number(a.urgent) || b.waitingMinutes - a.waitingMinutes,
+    ),
   };
 }
 
@@ -344,14 +408,16 @@ export async function runScheduledAzaMonitor(forceSend = false, overrideTo?: str
     return { sent: false, reason: 'all_groups_answered', report };
   }
 
-  const instance = await prisma.instance.findUnique({ where: { id: report.instanceId } });
-  if (!instance) return { skipped: 'instance_missing' };
-  const provider = getProvider(instance.provider);
+  const sendInstance = await prisma.instance.findUnique({
+    where: { id: report.alertInstanceId || report.instanceId },
+  });
+  if (!sendInstance) return { skipped: 'instance_missing' };
+  const provider = getProvider(sendInstance.provider);
 
   if (forceSend) {
     const hasUrgent = report.pendingGroups.some((g) => g.urgent);
     const text = formatAlertMessage(report.pendingGroups, hasUrgent);
-    await provider.sendText(instance.apiToken, { to: targetTo, text });
+    await provider.sendText(sendInstance.apiToken, { to: targetTo, text });
     return { sent: true, mode: 'forced', count: report.pendingGroups.length, report };
   }
 
@@ -368,7 +434,7 @@ export async function runScheduledAzaMonitor(forceSend = false, overrideTo?: str
 
   if (urgentToNotify.length > 0) {
     const text = formatAlertMessage(urgentToNotify, true);
-    await provider.sendText(instance.apiToken, { to: targetTo, text });
+    await provider.sendText(sendInstance.apiToken, { to: targetTo, text });
   }
 
   // 2. Normal items: every 40 min in business hours, every 3h outside business hours
@@ -382,7 +448,7 @@ export async function runScheduledAzaMonitor(forceSend = false, overrideTo?: str
 
     if (Date.now() - lastTs >= intervalMs) {
       const text = formatAlertMessage(normalItems, false);
-      await provider.sendText(instance.apiToken, { to: targetTo, text });
+      await provider.sendText(sendInstance.apiToken, { to: targetTo, text });
       await redis.set(lastAlertKey, String(Date.now()), 'EX', 60 * 60 * 24);
       sentNormal = true;
     }
