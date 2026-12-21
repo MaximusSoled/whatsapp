@@ -385,14 +385,19 @@ function isTeamMember(msg: GroupMessageItem, detectedTeamPhones: Set<string>): b
 }
 
 function isMentioningUser(msg: GroupMessageItem, instancePhone?: string | null): boolean {
-  const myDigits = (process.env.AZA_MY_PHONE || instancePhone || '').replace(/\D/g, '');
-  if (myDigits && Array.isArray(msg.mentionedJids)) {
-    const matchedJid = msg.mentionedJids.some((jid) => jid.replace(/\D/g, '').includes(myDigits));
+  const rawPhone = (process.env.AZA_MY_PHONE || instancePhone || '5567996307507').replace(/\D/g, '');
+  const phoneTail8 = rawPhone.length >= 8 ? rawPhone.slice(-8) : rawPhone;
+
+  if (rawPhone && Array.isArray(msg.mentionedJids)) {
+    const matchedJid = msg.mentionedJids.some((jid) => {
+      const digits = jid.replace(/\D/g, '');
+      return digits.includes(rawPhone) || (phoneTail8.length === 8 && digits.endsWith(phoneTail8));
+    });
     if (matchedJid) return true;
   }
 
   const textNorm = normalizeText(msg.text || '');
-  const envMentions = (process.env.AZA_MY_MENTIONS || 'MAXIMUS')
+  const envMentions = (process.env.AZA_MY_MENTIONS || 'IVALDO,MAXIMUS,67996307507')
     .split(',')
     .map((m) => normalizeText(m).trim())
     .filter(Boolean);
