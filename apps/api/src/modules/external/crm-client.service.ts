@@ -448,3 +448,118 @@ export async function fetchCrmConversationsForClient(
 
   return { connected: true, provider: 'Kinbox', conversations: detailed };
 }
+
+export async function fetchKinboxLeadJourney(
+  crm: 'Kinbox' | 'Rise Ops' | undefined,
+  crmEnvVar: string | undefined,
+  leadName: string,
+): Promise<{
+  found: boolean;
+  error?: string;
+  deal?: {
+    id: string;
+    title: string;
+    stage: string;
+    status: string;
+    valueBRL: number;
+    createdAt: string;
+    updatedAt: string;
+    attribution?: unknown;
+  };
+  messages: Array<{ fromMe: boolean; text: string; createdAt: string }>;
+}> {
+  if (!crm || !crmEnvVar) {
+    return { found: false, error: 'Cliente sem CRM configurado.', messages: [] };
+  }
+  const apiKey = (process.env[crmEnvVar] || '').trim();
+  if (!apiKey) {
+    return { found: false, error: `Variável ${crmEnvVar} não configurada no servidor.`, messages: [] };
+  }
+  if (crm !== 'Kinbox') {
+    return { found: false, error: 'Busca de jornada por lead disponível apenas no Kinbox por enquanto.', messages: [] };
+  }
+
+  const baseUrl = 'https://platform.kinbox.com.br/v1';
+  const normTarget = normalizeStage(leadName);
+
+  const [pipelinesRes, d1, d2, d3, dwon] = await Promise.all([
+    fetchJsonWithBearer(`${baseUrl}/pipelines?limit=50`, apiKey),
+    fetchJsonWithBearer(`${baseUrl}/deals?limit=100&page=1`, apiKey),
+    fetchJsonWithBearer(`${baseUrl}/deals?limit=100&page=2`, apiKey),
+    fetchJsonWithBearer(`${baseUrl}/deals?limit=100&page=3`, apiKey),
+    fetchJsonWithBearer(`${baseUrl}/deals?limit=100&status=won`, apiKey),
+  ]);
+
+  const stageMap = new Map<string, string>();
+  for (const p of parseArrayPayload(pipelinesRes.data)) {
+    const stages = Array.isArray(p.stages) ? (p.stages as Array<Record<string, unknown>>) : [];
+    for (const st of stages) {
+      if (st.id && st.name) stageMap.set(String(st.id), String(st.name));
+    }
+  }
+
+  let matchedDeal: Record<string, unknown> | null = null;
+  for (const res of [dwon, d1, d2, d3]) {
+    if (!res.ok) continue;
+    for (const deal of parseArrayPayload(res.data)) {
+      const contact = deal.contact as Record<string, unknown> | undefined;
+      const haystack = normalizeStage(`${deal.title || ''} ${deal.name || ''} ${contact?.name || ''}`);
+      if (haystack.includes(normTarget)) {
+        matchedDeal = deal;
+        break;
+      }
+    }
+    if (matchedDeal) break;
+  }
+
+  if (!matchedDeal) {
+    return { found: false, error: `Lead "${leadName}" não encontrado nos últimos negócios do Kinbox.`, messages: [] };
+  }
+
+  const stageObj = matchedDeal.stage as Record<string, unknown> | undefined;
+  const stageId = matchedDeal.stageId ? String(matchedDeal.stageId) : stageObj?.id ? String(stageObj.id) : '';
+  const stageName =
+    (stageObj?.name ? String(stageObj.name) : undefined) ||
+    (stageId ? stageMap.get(stageId) : undefined) ||
+    String(matchedDeal.stageName || matchedDeal.status || 'Sem etapa');
+
+  const convObj = matchedDeal.conversation as Record<string, unknown> | undefined;
+  const convId = matchedDeal.conversationId
+    ? String(matchedDeal.conversationId)
+    : convObj?.id
+      ? String(convObj.id)
+      : '';
+
+  let messages: Array<{ fromMe: boolean; text: string; createdAt: string }> = [];
+  if (convId) {
+    const msgRes = await fetchJsonWithBearer(
+      `${baseUrl}/conversations/${encodeURIComponent(convId)}/messages?limit=100`,
+      apiKey,
+    ).catch(() => null);
+    const rawMsgs = msgRes?.ok ? parseArrayPayload(msgRes.data) : [];
+    messages = rawMsgs
+      .map((m) => ({
+        fromMe: Boolean(m.fromMe ?? m.from_me ?? (m.senderType === 'user' || m.direction === 'out')),
+        text: String(m.body || m.text || m.content || m.caption || '').slice(0, 220),
+        createdAt: String(m.createdAt || m.created_at || ''),
+      }))
+      .filter((m) => m.text)
+      .slice(-25);
+  }
+
+  const contact = matchedDeal.contact as Record<string, unknown> | undefined;
+  return {
+    found: true,
+    deal: {
+      id: String(matchedDeal.id || ''),
+      title: String(matchedDeal.title || matchedDeal.name || contact?.name || leadName),
+      stage: stageName,
+      status: String(matchedDeal.status || ''),
+      valueBRL: Number(matchedDeal.value ?? matchedDeal.amount ?? 0),
+      createdAt: String(matchedDeal.createdAt || matchedDeal.created_at || ''),
+      updatedAt: String(matchedDeal.updatedAt || matchedDeal.updated_at || ''),
+      attribution: matchedDeal.attribution,
+    },
+    messages,
+  };
+}

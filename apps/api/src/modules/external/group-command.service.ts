@@ -4,7 +4,7 @@ import { redis } from '../../lib/redis.js';
 import { EvolutionProvider } from '../../providers/evolution.provider.js';
 import { getProvider } from '../../providers/provider.factory.js';
 import { analyzeAzaGroups, transcribeAudioWithGemini } from './aza-monitor.service.js';
-import { fetchCrmConversationsForClient, fetchCrmSummaryForClient } from './crm-client.service.js';
+import { fetchCrmConversationsForClient, fetchCrmSummaryForClient, fetchKinboxLeadJourney } from './crm-client.service.js';
 import { createFollowupTask, listConnectedGroups } from './followup-tasks.service.js';
 
 export const AUTOMATION_GROUP_JID = '120363432179772537@g.us';
@@ -13,6 +13,7 @@ const PENDING_KEY_PREFIX = 'group_cmd:pending:';
 const SEEN_KEY_PREFIX = 'group_cmd:seen:';
 const BOT_TEXT_KEY_PREFIX = 'group_cmd:bot_text:';
 const LAST_CLIENT_KEY_PREFIX = 'group_cmd:last_client:';
+const HISTORY_KEY_PREFIX = 'group_cmd:history:';
 const LESSONS_KEY = 'group_cmd:lessons';
 const BOT_PREFIXES = ['🤖', '📋', '🚨', '✅', '❌', '🎙️'];
 
@@ -96,10 +97,34 @@ function normalize(val: string): string {
     .trim();
 }
 
+async function appendGroupHistory(groupJid: string, role: 'Gestor' | 'Assistente', text: string): Promise<void> {
+  const clean = text.trim().slice(0, 800);
+  if (!clean || clean === 'Vou verificar isso agora, só um instante...') return;
+  const key = `${HISTORY_KEY_PREFIX}${groupJid}`;
+  try {
+    await redis.lpush(key, `${role}: ${clean}`);
+    await redis.ltrim(key, 0, 9);
+    await redis.expire(key, 60 * 60 * 6);
+  } catch {
+    // ignore redis errors
+  }
+}
+
+async function getGroupHistory(groupJid: string, limit = 10): Promise<string> {
+  try {
+    const items = await redis.lrange(`${HISTORY_KEY_PREFIX}${groupJid}`, 0, limit - 1);
+    if (!items.length) return '';
+    return items.reverse().join('\n');
+  } catch {
+    return '';
+  }
+}
+
 async function replyInGroup(instanceToken: string, groupJid: string, text: string) {
   const evo = new EvolutionProvider();
   const clean = text.replace(/^🤖\s*/, '').trim();
   await redis.set(`${BOT_TEXT_KEY_PREFIX}${botTextHash(clean)}`, '1', 'EX', 3600).catch(() => {});
+  await appendGroupHistory(groupJid, 'Assistente', clean);
   const res = await evo.sendText(instanceToken, { to: groupJid, text: clean, delayMs: 800 });
   if (res?.messageId) {
     await redis.set(`${SEEN_KEY_PREFIX}${res.messageId}`, '1', 'EX', 86400).catch(() => {});
@@ -906,6 +931,21 @@ async function runAgentTurn(input: {
     {
       type: 'function',
       function: {
+        name: 'crm_find_lead_journey',
+        description: 'Busca a jornada completa de um lead específico pelo nome no CRM (Kinbox): negócio, etapa, valor, anúncio de origem e todas as mensagens trocadas.',
+        parameters: {
+          type: 'object',
+          properties: {
+            clientName: { type: 'string', description: 'Nome do cliente da Whitelist (ex: NovoFio Jundiaí)' },
+            leadName: { type: 'string', description: 'Nome completo ou parcial do lead (ex: Luis Fabiano Mendonça)' },
+          },
+          required: ['clientName', 'leadName'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
         name: 'propose_send_whatsapp_message',
         description: 'Propõe enviar uma mensagem no WhatsApp (sempre pede aprovação SIM/NÃO antes de enviar).',
         parameters: {
@@ -1016,7 +1056,7 @@ async function runAgentTurn(input: {
     ]),
   );
 
-  for (let step = 0; step < 5; step++) {
+  for (let step = 0; step < 7; step++) {
     let assistantMsg: ChatMessage | null = null;
     let lastErr = '';
 
@@ -1262,6 +1302,14 @@ async function runAgentTurn(input: {
             await redis.set(`${LAST_CLIENT_KEY_PREFIX}${input.groupJid}`, wl.name, 'EX', 7200).catch(() => {});
             toolOutput = await fetchCrmConversationsForClient(wl.crm, wl.crmEnvVar, Number(args.limit || 6));
           }
+        } else if (fnName === 'crm_find_lead_journey') {
+          const wl = findWhitelistClient(String(args.clientName || ''));
+          if (!wl) {
+            toolOutput = { error: `Cliente "${args.clientName}" não encontrado na Whitelist.` };
+          } else {
+            await redis.set(`${LAST_CLIENT_KEY_PREFIX}${input.groupJid}`, wl.name, 'EX', 7200).catch(() => {});
+            toolOutput = await fetchKinboxLeadJourney(wl.crm, wl.crmEnvVar, String(args.leadName || ''));
+          }
         } else {
           toolOutput = { error: `Ferramenta desconhecida: ${fnName}` };
         }
@@ -1275,6 +1323,41 @@ async function runAgentTurn(input: {
         name: fnName,
         content: JSON.stringify(toolOutput).slice(0, 4500),
       });
+    }
+  }
+
+  for (const model of models) {
+    try {
+      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${groqKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            ...messages,
+            {
+              role: 'user',
+              content: 'Com base nos dados já coletados acima, responda de forma direta e objetiva agora.',
+            },
+          ],
+          temperature: 0.2,
+        }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { choices?: Array<{ message?: ChatMessage }> };
+        const txt = data.choices?.[0]?.message?.content?.trim();
+        if (txt) {
+          return {
+            kind: 'final',
+            text: txt.replace(/—/g, '-').replace(/\*\*([^*]+)\*\*/g, '*$1*').replace(/^🤖\s*/, ''),
+          };
+        }
+      }
+    } catch {
+      // try next model
     }
   }
 
@@ -1420,10 +1503,14 @@ export async function handleAutomationGroupCommand(input: {
   }
 
   try {
-    const lastClientName = await redis.get(`${LAST_CLIENT_KEY_PREFIX}${groupJid}`).catch(() => null);
+    const [lastClientName, historyWindow] = await Promise.all([
+      redis.get(`${LAST_CLIENT_KEY_PREFIX}${groupJid}`).catch(() => null),
+      getGroupHistory(groupJid, 10),
+    ]);
+    await appendGroupHistory(groupJid, 'Gestor', commandText);
     const outcome = await runAgentTurn({
       userText: commandText,
-      recentContext,
+      recentContext: historyWindow || recentContext,
       lastClientName: lastClientName || undefined,
       replyToken,
       groupJid,
