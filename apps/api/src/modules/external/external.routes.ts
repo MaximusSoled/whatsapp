@@ -307,4 +307,54 @@ export async function externalRoutes(app: FastifyInstance) {
     const body = (request.body || {}) as { forceLatest?: boolean };
     return pollAutomationGroupCommands(Boolean(body.forceLatest));
   });
+
+  app.get('/api/external/messages', async (request, reply) => {
+    const schema = z.object({
+      to: z.string().min(4),
+      limit: z.coerce.number().int().min(1).max(100).default(30),
+      instanceId: z.string().uuid().optional(),
+    });
+    const parsed = schema.safeParse(request.query);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error.flatten() });
+    }
+
+    const { to, limit, instanceId } = parsed.data;
+    const instance = await resolveInstance(instanceId);
+    if (!instance) {
+      return reply.code(404).send({ error: 'Nenhuma instância encontrada' });
+    }
+
+    const provider = getProvider(instance.provider);
+    if (!(provider instanceof EvolutionProvider)) {
+      return reply.code(400).send({ error: 'Leitura de mensagens disponível apenas para instâncias Evolution' });
+    }
+
+    try {
+      const normalizedTo = to.includes('@') ? to : `${to.replace(/\D/g, '')}@s.whatsapp.net`;
+      const rawMessages = await provider.fetchGroupMessages(instance.apiToken, normalizedTo, limit);
+      const messages = rawMessages.map((m) => ({
+        id: m.id,
+        fromMe: m.fromMe,
+        sender: m.pushName || m.participant || (m.fromMe ? instance.name : normalizedTo),
+        pushName: m.pushName ?? null,
+        participant: m.participant ?? null,
+        text: m.text,
+        hasAudio: Boolean(m.hasAudio),
+        timestamp: m.timestamp,
+      }));
+      return {
+        ok: true,
+        instanceId: instance.id,
+        instanceName: instance.name,
+        to: normalizedTo,
+        count: messages.length,
+        messages,
+      };
+    } catch (err) {
+      return reply.code(502).send({
+        error: err instanceof Error ? err.message : 'Erro ao buscar mensagens do WhatsApp',
+      });
+    }
+  });
 }
