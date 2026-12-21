@@ -12,6 +12,7 @@ export const AUTOMATION_GROUP_JID = '120363432179772537@g.us';
 const PENDING_KEY_PREFIX = 'group_cmd:pending:';
 const SEEN_KEY_PREFIX = 'group_cmd:seen:';
 const BOT_TEXT_KEY_PREFIX = 'group_cmd:bot_text:';
+const LAST_CLIENT_KEY_PREFIX = 'group_cmd:last_client:';
 const BOT_PREFIXES = ['🤖', '📋', '🚨', '✅', '❌', '🎙️'];
 
 function botTextHash(text: string): string {
@@ -24,6 +25,7 @@ interface PlannedAction {
     | 'meta_list_accounts'
     | 'meta_list_campaigns'
     | 'meta_analyze_account'
+    | 'meta_get_creative_links'
     | 'send_whatsapp_message'
     | 'create_followup'
     | 'meta_pause_campaign'
@@ -183,7 +185,11 @@ function findWhitelistClient(query?: string) {
   );
 }
 
-async function planCommandWithGemini(userText: string, recentContext?: string): Promise<PlannedAction> {
+async function planCommandWithGemini(
+  userText: string,
+  recentContext?: string,
+  lastClientName?: string,
+): Promise<PlannedAction> {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   const groqKey = (process.env.GROQ_API_KEY || '').trim();
   if (!apiKey && !groqKey) {
@@ -209,24 +215,30 @@ async function planCommandWithGemini(userText: string, recentContext?: string): 
     'Whitelist oficial de clientes (use exatamente esses IDs quando o usuário citar um cliente):',
     whitelistSummary,
     '',
+    lastClientName
+      ? `Cliente ativo na conversa atual do grupo: "${lastClientName}". Se o usuário fizer uma pergunta de continuação sem citar o nome (ex.: "cade o link dos criativos", "e os anúncios?", "quais campanhas?"), USE "${lastClientName}" automaticamente em groupNameMatch!`
+      : '',
     'Ações disponíveis:',
     '1. "check_aza_groups" (requiresApproval: false) -> verificar quais grupos AZA estão sem resposta agora.',
     '2. "meta_list_accounts" (requiresApproval: false) -> listar contas de anúncio do Meta Ads da whitelist e status (ex: travadas/pagamento).',
-    '3. "meta_analyze_account" (requiresApproval: false) -> analisar desempenho, gasto, leads/mensagens, CPL e campanhas de um cliente da whitelist em um período (use SEMPRE que pedir análise, resultados, desempenho, CPL, vendas vs tráfego). params: { accountId?: string, groupNameMatch?: string, datePreset?: "today" | "yesterday" | "last_7d" | "last_14d" | "last_30d" | "this_month", userContext?: string }.',
-    '4. "meta_list_campaigns" (requiresApproval: false) -> listar apenas nomes/status/orçamento das campanhas de uma conta Meta Ads. params: { accountId?: string, groupNameMatch?: string }.',
-    '5. "send_whatsapp_message" (requiresApproval: true) -> enviar mensagem em grupo/contato. params: { groupNameMatch?: string, to?: string, text: string, mentionAll?: boolean }.',
-    '6. "create_followup" (requiresApproval: true) -> criar tarefa de cobrança/follow-up até responder. params: { contactName: string, groupNameMatch: string, topic: string, intervalMinutes?: number }.',
-    '7. "meta_pause_campaign" (requiresApproval: true) -> pausar campanha Meta Ads. params: { campaignId: string, campaignName?: string }.',
-    '8. "meta_activate_campaign" (requiresApproval: true) -> ativar campanha Meta Ads. params: { campaignId: string, campaignName?: string }.',
-    '9. "meta_update_budget" (requiresApproval: true) -> alterar orçamento diário em centavos (ex: R$50 = 5000). params: { campaignId: string, campaignName?: string, dailyBudgetCents: number }.',
-    '10. "chat_reply" (requiresApproval: false) -> responder dúvidas gerais. NÃO peça ID de campanha se o usuário já citou o nome do cliente para análise (use meta_analyze_account). params: {} e replyText.',
+    '3. "meta_analyze_account" (requiresApproval: false) -> analisar desempenho, gasto, leads/mensagens e campanhas de um cliente da whitelist em um período. params: { accountId?: string, groupNameMatch?: string, datePreset?: "today" | "yesterday" | "last_7d" | "last_14d" | "last_30d" | "this_month", userContext?: string }.',
+    '4. "meta_get_creative_links" (requiresApproval: false) -> buscar links reais dos criativos/anúncios (Instagram/Facebook + CRM) de um cliente da whitelist (use quando pedir "link dos criativos", "links dos anúncios", "posts"). params: { accountId?: string, groupNameMatch?: string }.',
+    '5. "meta_list_campaigns" (requiresApproval: false) -> listar apenas nomes/status/orçamento das campanhas de uma conta Meta Ads. params: { accountId?: string, groupNameMatch?: string }.',
+    '6. "send_whatsapp_message" (requiresApproval: true) -> enviar mensagem em grupo/contato. params: { groupNameMatch?: string, to?: string, text: string, mentionAll?: boolean }.',
+    '7. "create_followup" (requiresApproval: true) -> criar tarefa de cobrança/follow-up até responder. params: { contactName: string, groupNameMatch: string, topic: string, intervalMinutes?: number }.',
+    '8. "meta_pause_campaign" (requiresApproval: true) -> pausar campanha Meta Ads. params: { campaignId: string, campaignName?: string }.',
+    '9. "meta_activate_campaign" (requiresApproval: true) -> ativar campanha Meta Ads. params: { campaignId: string, campaignName?: string }.',
+    '10. "meta_update_budget" (requiresApproval: true) -> alterar orçamento diário em centavos (ex: R$50 = 5000). params: { campaignId: string, campaignName?: string, dailyBudgetCents: number }.',
+    '11. "chat_reply" (requiresApproval: false) -> responder dúvidas gerais. NÃO peça o nome do cliente se já houver um cliente ativo na conversa ou no contexto recente. params: {} e replyText.',
     '',
     'Formato JSON:',
     '{ "action": "...", "requiresApproval": boolean, "summary": "resumo curto em português da ação proposta", "replyText": "opcional para chat_reply", "params": { ... } }',
     '',
     recentContext ? `Contexto recente da conversa no grupo:\n${recentContext}\n` : '',
     `Pedido do usuário: "${userText}"`,
-  ].join('\n');
+  ]
+    .filter((l) => l !== '')
+    .join('\n');
 
   let raw = '';
   if (apiKey) {
@@ -358,6 +370,7 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
       }
       const datePreset = plan.params?.datePreset || 'last_7d';
       const clientLabel = matchedClient?.name || accountId;
+      await redis.set(`${LAST_CLIENT_KEY_PREFIX}${AUTOMATION_GROUP_JID}`, clientLabel, 'EX', 7200).catch(() => {});
 
       type InsightAction = { action_type?: string; value?: string };
       type InsightRow = {
@@ -526,6 +539,76 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
       ]
         .filter(Boolean)
         .join('\n');
+    }
+
+    case 'meta_get_creative_links': {
+      const savedClient = await redis.get(`${LAST_CLIENT_KEY_PREFIX}${AUTOMATION_GROUP_JID}`).catch(() => null);
+      const matchedClient =
+        findWhitelistClient(plan.params?.accountId) ||
+        findWhitelistClient(plan.params?.groupNameMatch) ||
+        findWhitelistClient(savedClient || undefined);
+      let accountId = plan.params?.accountId?.trim() || matchedClient?.adAccountId;
+      if (accountId && !accountId.startsWith('act_')) {
+        accountId = matchedClient?.adAccountId || `act_${accountId}`;
+      }
+      if (!accountId) return '❌ Informe o cliente da Whitelist ou o ID da conta Meta Ads (`act_...`).';
+      if (!WHITELIST_AD_ACCOUNT_IDS.has(accountId)) {
+        return `❌ A conta \`${accountId}\` não está na sua Whitelist oficial.`;
+      }
+      const clientLabel = matchedClient?.name || accountId;
+      await redis.set(`${LAST_CLIENT_KEY_PREFIX}${AUTOMATION_GROUP_JID}`, clientLabel, 'EX', 7200).catch(() => {});
+
+      const [adsRes, crmSummary] = await Promise.all([
+        metaGraphGet<{
+          data?: Array<{
+            id: string;
+            name?: string;
+            status?: string;
+            creative?: {
+              id?: string;
+              instagram_permalink_url?: string;
+              effective_object_story_id?: string;
+            };
+          }>;
+        }>(
+          `${accountId}/ads?fields=id,name,status,creative{id,instagram_permalink_url,effective_object_story_id}&limit=20`,
+        ).catch(() => ({ data: [] })),
+        fetchCrmSummaryForClient(matchedClient?.crm, matchedClient?.crmEnvVar, 'last_7d').catch(() => null),
+      ]);
+
+      const crmUrlByAdId = new Map<string, { sourceUrl?: string; headline?: string; deals: number }>();
+      for (const attr of crmSummary?.adAttributions || []) {
+        crmUrlByAdId.set(attr.adId, {
+          sourceUrl: attr.sourceUrl,
+          headline: attr.headline,
+          deals: attr.deals,
+        });
+      }
+
+      const lines: string[] = [];
+      for (const ad of adsRes.data || []) {
+        const crmInfo = crmUrlByAdId.get(ad.id);
+        const igUrl = ad.creative?.instagram_permalink_url;
+        const storyId = ad.creative?.effective_object_story_id;
+        const fbUrl = storyId && storyId.includes('_') ? `https://www.facebook.com/${storyId.replace('_', '/posts/')}` : undefined;
+        const link = igUrl || crmInfo?.sourceUrl || fbUrl;
+        if (!link && ad.status !== 'ACTIVE') continue;
+        const dealsTag = crmInfo?.deals ? ` (${crmInfo.deals} contatos no CRM)` : '';
+        lines.push(`• *${ad.name || ad.id}* [${ad.status || '?'}]${dealsTag}\n  ${link || 'Sem link público no Meta/CRM'}`);
+      }
+
+      if (lines.length === 0 && crmSummary?.adAttributions?.length) {
+        for (const attr of crmSummary.adAttributions.slice(0, 8)) {
+          if (attr.sourceUrl) {
+            lines.push(`• Anúncio \`${attr.adId}\` (${attr.deals} contatos): ${attr.sourceUrl}`);
+          }
+        }
+      }
+
+      if (lines.length === 0) {
+        return `🤖 Não encontrei links públicos de criativos para *${clientLabel}* no momento.`;
+      }
+      return `🤖 *Links dos criativos - ${clientLabel}:*\n\n${lines.slice(0, 12).join('\n\n')}`;
     }
 
     case 'meta_list_campaigns': {
@@ -714,7 +797,8 @@ export async function handleAutomationGroupCommand(input: {
   }
 
   try {
-    const plan = await planCommandWithGemini(commandText, recentContext);
+    const lastClientName = await redis.get(`${LAST_CLIENT_KEY_PREFIX}${groupJid}`).catch(() => null);
+    const plan = await planCommandWithGemini(commandText, recentContext, lastClientName || undefined);
 
     if (!plan.requiresApproval) {
       const resultMsg = await executePlannedAction(plan, replyToken);
@@ -909,7 +993,7 @@ export async function pollAutomationGroupCommands(forceLatest = false): Promise<
     if (!(provider instanceof EvolutionProvider)) continue;
 
     const messages = await provider
-      .fetchGroupMessages(inst.apiToken, AUTOMATION_GROUP_JID, 5)
+      .fetchGroupMessages(inst.apiToken, AUTOMATION_GROUP_JID, 12)
       .catch(() => []);
 
     if (messages.length === 0) continue;
