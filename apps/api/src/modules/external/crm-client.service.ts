@@ -384,3 +384,67 @@ export async function fetchCrmSummaryForClient(
   if (crm === 'Kinbox') return fetchKinboxSummary(apiKey, datePreset);
   return fetchRiseOpsSummary(apiKey, datePreset);
 }
+
+export async function fetchCrmConversationsForClient(
+  crm: 'Kinbox' | 'Rise Ops' | undefined,
+  crmEnvVar: string | undefined,
+  limit = 6,
+): Promise<{
+  connected: boolean;
+  provider?: string;
+  error?: string;
+  conversations: Array<{
+    id: string;
+    contactName: string;
+    status: string;
+    updatedAt: string;
+    messages: Array<{ fromMe: boolean; text: string; createdAt: string }>;
+  }>;
+}> {
+  if (!crm || !crmEnvVar) {
+    return { connected: false, error: 'Cliente sem CRM configurado.', conversations: [] };
+  }
+  const apiKey = (process.env[crmEnvVar] || '').trim();
+  if (!apiKey) {
+    return { connected: false, provider: crm, error: `Variável ${crmEnvVar} não configurada no servidor.`, conversations: [] };
+  }
+  if (crm !== 'Kinbox') {
+    return { connected: false, provider: crm, error: 'Leitura detalhada de conversas disponível apenas no Kinbox por enquanto.', conversations: [] };
+  }
+
+  const baseUrl = 'https://platform.kinbox.com.br/v1';
+  const safeLimit = Math.min(Math.max(limit, 1), 8);
+  const convRes = await fetchJsonWithBearer(`${baseUrl}/conversations?limit=${safeLimit}`, apiKey);
+  if (!convRes.ok) {
+    return { connected: false, provider: 'Kinbox', error: `Kinbox HTTP ${convRes.status}`, conversations: [] };
+  }
+
+  const convList = parseArrayPayload(convRes.data).slice(0, safeLimit);
+  const detailed = await Promise.all(
+    convList.map(async (c) => {
+      const id = String(c.id || '');
+      const contact = c.contact as Record<string, unknown> | undefined;
+      const contactName = String(contact?.name || c.contactName || c.title || 'Contato');
+      const status = String(c.status || 'open');
+      const updatedAt = String(c.updatedAt || c.updated_at || '');
+      if (!id) return { id, contactName, status, updatedAt, messages: [] };
+
+      const msgRes = await fetchJsonWithBearer(
+        `${baseUrl}/conversations/${encodeURIComponent(id)}/messages?limit=25`,
+        apiKey,
+      ).catch(() => null);
+      const rawMsgs = msgRes?.ok ? parseArrayPayload(msgRes.data) : [];
+      const messages = rawMsgs
+        .slice(0, 15)
+        .map((m) => ({
+          fromMe: Boolean(m.fromMe ?? m.from_me ?? (m.senderType === 'user' || m.direction === 'out')),
+          text: String(m.body || m.text || m.content || m.caption || '').slice(0, 240),
+          createdAt: String(m.createdAt || m.created_at || ''),
+        }))
+        .filter((m) => m.text);
+      return { id, contactName, status, updatedAt, messages };
+    }),
+  );
+
+  return { connected: true, provider: 'Kinbox', conversations: detailed };
+}

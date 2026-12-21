@@ -4,7 +4,7 @@ import { redis } from '../../lib/redis.js';
 import { EvolutionProvider } from '../../providers/evolution.provider.js';
 import { getProvider } from '../../providers/provider.factory.js';
 import { analyzeAzaGroups, transcribeAudioWithGemini } from './aza-monitor.service.js';
-import { fetchCrmSummaryForClient } from './crm-client.service.js';
+import { fetchCrmConversationsForClient, fetchCrmSummaryForClient } from './crm-client.service.js';
 import { createFollowupTask, listConnectedGroups } from './followup-tasks.service.js';
 
 export const AUTOMATION_GROUP_JID = '120363432179772537@g.us';
@@ -780,6 +780,489 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
   }
 }
 
+async function runAgentTurn(input: {
+  userText: string;
+  recentContext?: string;
+  lastClientName?: string;
+  replyToken: string;
+  groupJid: string;
+  hasAudio: boolean;
+}): Promise<{ kind: 'final'; text: string } | { kind: 'proposal'; plan: PlannedAction }> {
+  const groqKey = (process.env.GROQ_API_KEY || '').trim();
+  if (!groqKey) {
+    const plan = await planCommandWithGemini(input.userText, input.recentContext, input.lastClientName);
+    plan.params = { ...plan.params, userQuestion: input.userText };
+    if (plan.requiresApproval) return { kind: 'proposal', plan };
+    const text = await executePlannedAction(plan, input.replyToken);
+    return { kind: 'final', text };
+  }
+
+  const lessons = await getLessons(12);
+  const whitelistSummary = OFFICIAL_CLIENTS_WHITELIST.map(
+    (c) => `- ${c.name} | Meta: ${c.adAccountId || 'sem acesso'}${c.crm ? ` | CRM: ${c.crm}` : ''} | Grupo: ${c.groupJid}`,
+  ).join('\n');
+
+  const systemPrompt = [
+    'Você é o assistente executivo sênior da agência AZA / ZapLaunch no grupo TESTE DE AUTOMACAO.',
+    'Você TEM AUTONOMIA PARA PENSAR E COMBINAR FERRAMENTAS livremente para responder qualquer pedido do gestor (Maximus / Ivaldo), sem respostas engessadas.',
+    'Contexto do negócio: atendemos clínicas e médicos (17 clientes na Whitelist oficial abaixo) com tráfego pago (Meta Ads), CRM (Kinbox / Rise Ops) e grupos de WhatsApp AZA.',
+    AZA_OFFICIAL_RULES,
+    `LIÇÕES APRENDIDAS (NUNCA REPETIR ERROS):\n${lessons.map((l) => `- ${l}`).join('\n')}`,
+    `Whitelist oficial de clientes:\n${whitelistSummary}`,
+    input.lastClientName
+      ? `Cliente ativo na conversa atual: "${input.lastClientName}". Se o usuário fizer pergunta sem citar cliente, considere esse cliente.`
+      : '',
+    'Regras de uso das ferramentas:',
+    '- Para perguntas/investigações (Meta Ads, CRM, conversas, grupos WhatsApp), chame as ferramentas necessárias antes de responder. Nunca chute ou invente dados.',
+    '- Para ações que enviam mensagens ou alteram campanhas/orçamento, use sempre as ferramentas `propose_*` para pedir aprovação (`SIM`/`NÃO`).',
+    '- Escreva a resposta final em português simples para WhatsApp (*negrito* único e _itálico_), ZERO siglas técnicas (nunca CPL, CTR, CPC, SLA, TME, CAC, ROAS), ZERO travessão longo (—) e ZERO emoji de robô.',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const tools = [
+    {
+      type: 'function',
+      function: {
+        name: 'get_aza_groups_status',
+        description: 'Verifica quais dos 17 grupos AZA oficiais no WhatsApp estão aguardando resposta agora.',
+        parameters: { type: 'object', properties: {} },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'read_whatsapp_group_messages',
+        description: 'Lê as mensagens recentes de qualquer grupo WhatsApp conectado (ex.: grupo AZA de um cliente).',
+        parameters: {
+          type: 'object',
+          properties: {
+            groupNameMatch: { type: 'string', description: 'Nome do cliente ou grupo (ex: Sara Renata, NovoFio Jundiaí)' },
+            limit: { type: 'number', description: 'Quantidade de mensagens (padrão 15, máx 30)' },
+          },
+          required: ['groupNameMatch'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'meta_list_accounts',
+        description: 'Lista todas as contas Meta Ads da Whitelist com status (ativa/travada/pagamento) e saldo.',
+        parameters: { type: 'object', properties: {} },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'meta_get_account_data',
+        description: 'Busca dados completos de uma conta Meta Ads da Whitelist: status, investimento, contatos/mensagens, campanhas, anúncios com links públicos (creativeUrl) e alterações dos últimos 30 dias (/activities).',
+        parameters: {
+          type: 'object',
+          properties: {
+            clientOrAccountId: { type: 'string', description: 'Nome do cliente da Whitelist ou act_...' },
+            datePreset: {
+              type: 'string',
+              enum: ['today', 'yesterday', 'last_7d', 'last_14d', 'last_30d', 'this_month'],
+            },
+          },
+          required: ['clientOrAccountId'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'crm_get_summary',
+        description: 'Busca dados reais do CRM (Kinbox ou Rise Ops) de um cliente da Whitelist: negócios no período, etapas do funil, vendas fechadas em R$ e atribuição por adId/sourceUrl.',
+        parameters: {
+          type: 'object',
+          properties: {
+            clientName: { type: 'string', description: 'Nome do cliente da Whitelist' },
+            datePreset: {
+              type: 'string',
+              enum: ['today', 'yesterday', 'last_7d', 'last_14d', 'last_30d', 'this_month'],
+            },
+          },
+          required: ['clientName'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'crm_read_conversations',
+        description: 'Lê conversas reais recentes no CRM (Kinbox) de um cliente para auditar atendimento, qualificação dos leads e objeções.',
+        parameters: {
+          type: 'object',
+          properties: {
+            clientName: { type: 'string', description: 'Nome do cliente da Whitelist' },
+            limit: { type: 'number', description: 'Quantidade de conversas (padrão 6, máx 8)' },
+          },
+          required: ['clientName'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'propose_send_whatsapp_message',
+        description: 'Propõe enviar uma mensagem no WhatsApp (sempre pede aprovação SIM/NÃO antes de enviar).',
+        parameters: {
+          type: 'object',
+          properties: {
+            groupNameMatch: { type: 'string' },
+            to: { type: 'string' },
+            text: { type: 'string' },
+            mentionAll: { type: 'boolean' },
+            summary: { type: 'string' },
+          },
+          required: ['text', 'summary'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'propose_create_followup',
+        description: 'Propõe criar uma tarefa de cobrança/follow-up até responder (pede aprovação SIM/NÃO).',
+        parameters: {
+          type: 'object',
+          properties: {
+            contactName: { type: 'string' },
+            groupNameMatch: { type: 'string' },
+            topic: { type: 'string' },
+            intervalMinutes: { type: 'number' },
+            summary: { type: 'string' },
+          },
+          required: ['contactName', 'groupNameMatch', 'topic', 'summary'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'propose_meta_pause_campaign',
+        description: 'Propõe pausar uma campanha no Meta Ads (pede aprovação SIM/NÃO).',
+        parameters: {
+          type: 'object',
+          properties: {
+            campaignId: { type: 'string' },
+            campaignName: { type: 'string' },
+            summary: { type: 'string' },
+          },
+          required: ['campaignId', 'summary'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'propose_meta_activate_campaign',
+        description: 'Propõe ativar uma campanha no Meta Ads (pede aprovação SIM/NÃO).',
+        parameters: {
+          type: 'object',
+          properties: {
+            campaignId: { type: 'string' },
+            campaignName: { type: 'string' },
+            summary: { type: 'string' },
+          },
+          required: ['campaignId', 'summary'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'propose_meta_update_budget',
+        description: 'Propõe alterar o orçamento diário de uma campanha no Meta Ads em centavos (pede aprovação SIM/NÃO).',
+        parameters: {
+          type: 'object',
+          properties: {
+            campaignId: { type: 'string' },
+            campaignName: { type: 'string' },
+            dailyBudgetCents: { type: 'number' },
+            summary: { type: 'string' },
+          },
+          required: ['campaignId', 'dailyBudgetCents', 'summary'],
+        },
+      },
+    },
+  ];
+
+  type ChatMessage = {
+    role: 'system' | 'user' | 'assistant' | 'tool';
+    content?: string | null;
+    tool_call_id?: string;
+    name?: string;
+    tool_calls?: Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }>;
+  };
+
+  const messages: ChatMessage[] = [
+    { role: 'system', content: systemPrompt },
+    ...(input.recentContext
+      ? [{ role: 'user' as const, content: `Contexto recente da conversa no grupo:\n${input.recentContext}` }]
+      : []),
+    { role: 'user', content: input.userText },
+  ];
+
+  let sentAck = false;
+  const models = Array.from(
+    new Set([
+      ...(process.env.GROQ_MODEL ? [process.env.GROQ_MODEL.trim()] : []),
+      'openai/gpt-oss-120b',
+      'openai/gpt-oss-20b',
+    ]),
+  );
+
+  for (let step = 0; step < 5; step++) {
+    let assistantMsg: ChatMessage | null = null;
+    let lastErr = '';
+
+    for (const model of models) {
+      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${groqKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages,
+          tools,
+          tool_choice: 'auto',
+          temperature: 0.2,
+        }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          choices?: Array<{ message?: ChatMessage }>;
+        };
+        assistantMsg = data.choices?.[0]?.message || null;
+        if (assistantMsg) break;
+      } else {
+        const errBody = await res.text().catch(() => '');
+        lastErr = `Groq HTTP ${res.status} (${model}): ${errBody.slice(0, 140)}`;
+        if (res.status !== 404 && res.status !== 429) {
+          throw new Error(lastErr);
+        }
+      }
+    }
+
+    if (!assistantMsg) {
+      throw new Error(lastErr || 'Sem resposta da IA.');
+    }
+
+    messages.push(assistantMsg);
+
+    const toolCalls = assistantMsg.tool_calls;
+    if (!toolCalls || toolCalls.length === 0) {
+      const clean = (assistantMsg.content || 'Não consegui formular uma resposta.')
+        .trim()
+        .replace(/—/g, '-')
+        .replace(/^🤖\s*/, '');
+      return { kind: 'final', text: clean };
+    }
+
+    for (const tc of toolCalls) {
+      const fnName = tc.function.name;
+      let args: Record<string, unknown> = {};
+      try {
+        args = tc.function.arguments ? (JSON.parse(tc.function.arguments) as Record<string, unknown>) : {};
+      } catch {
+        args = {};
+      }
+
+      if (fnName.startsWith('propose_')) {
+        const actionMap: Record<string, PlannedAction['action']> = {
+          propose_send_whatsapp_message: 'send_whatsapp_message',
+          propose_create_followup: 'create_followup',
+          propose_meta_pause_campaign: 'meta_pause_campaign',
+          propose_meta_activate_campaign: 'meta_activate_campaign',
+          propose_meta_update_budget: 'meta_update_budget',
+        };
+        const mappedAction = actionMap[fnName];
+        if (mappedAction) {
+          return {
+            kind: 'proposal',
+            plan: {
+              action: mappedAction,
+              requiresApproval: true,
+              summary: String(args.summary || 'Executar ação solicitada'),
+              params: args as PlannedAction['params'],
+            },
+          };
+        }
+      }
+
+      if (!sentAck) {
+        sentAck = true;
+        await replyInGroup(input.replyToken, input.groupJid, 'Vou verificar isso agora, só um instante...');
+      }
+
+      let toolOutput: unknown = null;
+      try {
+        if (fnName === 'get_aza_groups_status') {
+          toolOutput = await analyzeAzaGroups();
+        } else if (fnName === 'read_whatsapp_group_messages') {
+          const query = String(args.groupNameMatch || '');
+          const wl = findWhitelistClient(query);
+          let jid = wl?.groupJid;
+          let gName = wl?.groupName || query;
+          if (!jid) {
+            const groups = await listConnectedGroups();
+            const found = groups.find((g) => normalize(g.name).includes(normalize(query)));
+            jid = found?.groupJid;
+            gName = found?.name || query;
+          }
+          if (!jid) {
+            toolOutput = { error: `Grupo "${query}" não encontrado.` };
+          } else {
+            const evo = new EvolutionProvider();
+            const msgs = await evo.fetchGroupMessages(input.replyToken, jid, Math.min(Number(args.limit || 15), 30));
+            toolOutput = {
+              groupName: gName,
+              groupJid: jid,
+              messages: msgs.map((m) => ({
+                sender: m.pushName || m.participant || (m.fromMe ? 'Equipe' : 'Cliente'),
+                fromMe: m.fromMe,
+                text: m.text,
+                timestamp: m.timestamp,
+              })),
+            };
+          }
+        } else if (fnName === 'meta_list_accounts') {
+          const res = await metaGraphGet<{
+            data?: Array<{ id: string; name?: string; account_status?: number; balance?: string; currency?: string }>;
+          }>('me/adaccounts?fields=id,name,account_status,balance,currency&limit=50');
+          toolOutput = (res.data || [])
+            .filter((a) => WHITELIST_AD_ACCOUNT_IDS.has(a.id))
+            .map((a) => {
+              const wl = OFFICIAL_CLIENTS_WHITELIST.find((c) => c.adAccountId === a.id);
+              return {
+                cliente: wl?.name || a.name,
+                accountId: a.id,
+                status: formatAccountStatus(a.account_status),
+                saldo: a.balance ? `${(Number(a.balance) / 100).toFixed(2)} ${a.currency || ''}` : null,
+              };
+            });
+        } else if (fnName === 'meta_get_account_data') {
+          const query = String(args.clientOrAccountId || '');
+          const wl = findWhitelistClient(query);
+          let accountId = wl?.adAccountId || (query.startsWith('act_') ? query : `act_${query}`);
+          if (!WHITELIST_AD_ACCOUNT_IDS.has(accountId)) {
+            toolOutput = { error: `Cliente/conta "${query}" não encontrada na Whitelist oficial.` };
+          } else {
+            const clientLabel = wl?.name || accountId;
+            await redis.set(`${LAST_CLIENT_KEY_PREFIX}${input.groupJid}`, clientLabel, 'EX', 7200).catch(() => {});
+            const datePreset = String(args.datePreset || 'last_7d');
+            type InsightAction = { action_type?: string; value?: string };
+            type InsightRow = { spend?: string; impressions?: string; clicks?: string; ctr?: string; cpc?: string; actions?: InsightAction[] };
+            const extractLeads = (actions?: InsightAction[]) => {
+              if (!actions?.length) return 0;
+              const msg = actions.find((a) => a.action_type === 'onsite_conversion.messaging_conversation_started_7d');
+              const lead = actions.find((a) => a.action_type === 'lead' || a.action_type === 'onsite_conversion.lead_grouped');
+              return Number(msg?.value || lead?.value || 0);
+            };
+            const [accInfo, accInsights, campRes, adsRes, actRes] = await Promise.all([
+              metaGraphGet<{ id: string; name?: string; account_status?: number; balance?: string }>(
+                `${accountId}?fields=id,name,account_status,balance`,
+              ).catch(() => null),
+              metaGraphGet<{ data?: InsightRow[] }>(
+                `${accountId}/insights?date_preset=${encodeURIComponent(datePreset)}&fields=spend,impressions,clicks,ctr,cpc,actions`,
+              ).catch(() => ({ data: [] })),
+              metaGraphGet<{ data?: Array<{ id: string; name?: string; status?: string; daily_budget?: string; insights?: { data?: InsightRow[] } }> }>(
+                `${accountId}/campaigns?fields=id,name,status,daily_budget,insights.date_preset(${datePreset}){spend,impressions,clicks,ctr,cpc,actions}&limit=15`,
+              ).catch(() => ({ data: [] })),
+              metaGraphGet<{ data?: Array<{ id: string; name?: string; status?: string; creative?: { instagram_permalink_url?: string; effective_object_story_id?: string }; insights?: { data?: InsightRow[] } }> }>(
+                `${accountId}/ads?fields=id,name,status,creative{instagram_permalink_url,effective_object_story_id},insights.date_preset(${datePreset}){spend,impressions,clicks,ctr,cpc,actions}&limit=25`,
+              ).catch(() => ({ data: [] })),
+              metaGraphGet<{ data?: Array<{ event_type?: string; event_time?: string; object_name?: string }> }>(
+                `${accountId}/activities?fields=event_type,event_time,object_name&limit=15`,
+              ).catch(() => ({ data: [] })),
+            ]);
+            const sum = accInsights.data?.[0];
+            const totalSpend = Number(sum?.spend || 0);
+            const totalLeads = extractLeads(sum?.actions);
+            toolOutput = {
+              cliente: clientLabel,
+              accountId,
+              statusConta: formatAccountStatus(accInfo?.account_status),
+              periodo: datePreset,
+              investimentoBRL: +totalSpend.toFixed(2),
+              contatosOuMensagens: totalLeads,
+              custoPorContatoBRL: totalLeads > 0 ? +(totalSpend / totalLeads).toFixed(2) : null,
+              cliques: Number(sum?.clicks || 0),
+              taxaDeCliques: sum?.ctr ? `${Number(sum.ctr).toFixed(2)}%` : '-',
+              campanhas: (campRes.data || []).map((c) => {
+                const ci = c.insights?.data?.[0];
+                const sp = Number(ci?.spend || 0);
+                const ld = extractLeads(ci?.actions);
+                return {
+                  id: c.id,
+                  name: c.name,
+                  status: c.status,
+                  orcamentoDiarioBRL: c.daily_budget ? +(Number(c.daily_budget) / 100).toFixed(2) : null,
+                  spend: sp,
+                  leads: ld,
+                  custoPorContato: ld > 0 ? +(sp / ld).toFixed(2) : null,
+                };
+              }),
+              anuncios: (adsRes.data || []).map((ad) => {
+                const ai = ad.insights?.data?.[0];
+                const sp = Number(ai?.spend || 0);
+                const ld = extractLeads(ai?.actions);
+                const storyId = ad.creative?.effective_object_story_id;
+                const fbUrl = storyId && storyId.includes('_') ? `https://www.facebook.com/${storyId.replace('_', '/posts/')}` : undefined;
+                return {
+                  id: ad.id,
+                  name: ad.name,
+                  status: ad.status,
+                  spend: sp,
+                  leads: ld,
+                  custoPorContato: ld > 0 ? +(sp / ld).toFixed(2) : null,
+                  creativeUrl: ad.creative?.instagram_permalink_url || fbUrl || null,
+                };
+              }),
+              alteracoes30Dias: (actRes.data || []).slice(0, 10),
+            };
+          }
+        } else if (fnName === 'crm_get_summary') {
+          const wl = findWhitelistClient(String(args.clientName || ''));
+          if (!wl) {
+            toolOutput = { error: `Cliente "${args.clientName}" não encontrado na Whitelist.` };
+          } else {
+            await redis.set(`${LAST_CLIENT_KEY_PREFIX}${input.groupJid}`, wl.name, 'EX', 7200).catch(() => {});
+            const crm = await fetchCrmSummaryForClient(wl.crm, wl.crmEnvVar, String(args.datePreset || 'last_7d'));
+            toolOutput = crm || { connected: false, crm: wl.crm || 'Sem CRM', info: 'Chave do CRM não configurada no servidor.' };
+          }
+        } else if (fnName === 'crm_read_conversations') {
+          const wl = findWhitelistClient(String(args.clientName || ''));
+          if (!wl) {
+            toolOutput = { error: `Cliente "${args.clientName}" não encontrado na Whitelist.` };
+          } else {
+            await redis.set(`${LAST_CLIENT_KEY_PREFIX}${input.groupJid}`, wl.name, 'EX', 7200).catch(() => {});
+            toolOutput = await fetchCrmConversationsForClient(wl.crm, wl.crmEnvVar, Number(args.limit || 6));
+          }
+        } else {
+          toolOutput = { error: `Ferramenta desconhecida: ${fnName}` };
+        }
+      } catch (err) {
+        toolOutput = { error: err instanceof Error ? err.message : String(err) };
+      }
+
+      messages.push({
+        role: 'tool',
+        tool_call_id: tc.id,
+        name: fnName,
+        content: JSON.stringify(toolOutput).slice(0, 18000),
+      });
+    }
+  }
+
+  return { kind: 'final', text: 'Não consegui concluir o raciocínio a tempo. Pode reformular ou dividir o pedido?' };
+}
+
 export async function handleAutomationGroupCommand(input: {
   instanceToken: string;
   replyInstanceToken?: string;
@@ -873,30 +1356,25 @@ export async function handleAutomationGroupCommand(input: {
 
   try {
     const lastClientName = await redis.get(`${LAST_CLIENT_KEY_PREFIX}${groupJid}`).catch(() => null);
-    const plan = await planCommandWithGemini(commandText, recentContext, lastClientName || undefined);
-    plan.params = { ...plan.params, userQuestion: commandText };
+    const outcome = await runAgentTurn({
+      userText: commandText,
+      recentContext,
+      lastClientName: lastClientName || undefined,
+      replyToken,
+      groupJid,
+      hasAudio,
+    });
 
-    if (!plan.requiresApproval) {
-      const slowActions = new Set([
-        'meta_analyze_account',
-        'meta_get_creative_links',
-        'meta_list_accounts',
-        'meta_list_campaigns',
-        'check_aza_groups',
-      ]);
-      if (slowActions.has(plan.action)) {
-        await replyInGroup(replyToken, groupJid, 'Vou verificar isso agora, só um instante...');
-      }
-      const resultMsg = await executePlannedAction(plan, replyToken);
+    if (outcome.kind === 'final') {
       const prefix = hasAudio ? `🎙️ _"${commandText}"_\n\n` : '';
-      await replyInGroup(replyToken, groupJid, `${prefix}${resultMsg}`);
+      await replyInGroup(replyToken, groupJid, `${prefix}${outcome.text}`);
       return true;
     }
 
-    await redis.set(pendingKey, JSON.stringify(plan), 'EX', 60 * 10);
+    await redis.set(pendingKey, JSON.stringify(outcome.plan), 'EX', 60 * 10);
     const proposal = [
       hasAudio ? `🎙️ _"${commandText}"_` : null,
-      `*Entendi seu pedido:* ${plan.summary}`,
+      `*Entendi seu pedido:* ${outcome.plan.summary}`,
       '',
       'Responda *SIM* para aprovar e executar, ou *NÃO* para cancelar.',
     ]
