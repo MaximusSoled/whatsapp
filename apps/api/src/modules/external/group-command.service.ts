@@ -497,11 +497,77 @@ export async function debugAutomationGroup() {
     });
   }
 
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const model = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
+  let geminiProbe: unknown = null;
+  if (apiKey) {
+    try {
+      const r = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ contents: [{ parts: [{ text: 'ok' }] }] }),
+        },
+      );
+      const bodyText = await r.text();
+      geminiProbe = { status: r.status, ok: r.ok, snippet: bodyText.slice(0, 220) };
+    } catch (err) {
+      geminiProbe = { error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  let audioProbe: unknown = null;
+  const firstInst = instances[0];
+  const latestAudio = perInstance[0]?.latestMessages.find((m) => m.hasAudio);
+  if (firstInst && latestAudio) {
+    const provider = getProvider(firstInst.provider);
+    if (provider instanceof EvolutionProvider) {
+      const media = await provider.getMediaBase64(firstInst.apiToken, {
+        id: latestAudio.id,
+        remoteJid: AUTOMATION_GROUP_JID,
+        fromMe: latestAudio.fromMe,
+      });
+      if (media && apiKey) {
+        const r = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [
+                {
+                  parts: [
+                    { inlineData: { mimeType: media.mimeType, data: media.base64 } },
+                    { text: 'Transcreva este áudio em português.' },
+                  ],
+                },
+              ],
+            }),
+          },
+        );
+        const bodyText = await r.text();
+        audioProbe = {
+          mimeType: media.mimeType,
+          base64Length: media.base64.length,
+          status: r.status,
+          ok: r.ok,
+          snippet: bodyText.slice(0, 300),
+        };
+      } else {
+        audioProbe = { mediaFound: Boolean(media) };
+      }
+    }
+  }
+
   return {
-    hasGeminiKey: Boolean((process.env.GEMINI_API_KEY || '').trim()),
-    geminiModel: (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(),
+    hasGeminiKey: Boolean(apiKey),
+    geminiKeyPrefix: apiKey ? `${apiKey.slice(0, 6)}...` : null,
+    geminiModel: model,
     hasMetaToken: Boolean((process.env.META_ACCESS_TOKEN || '').trim()),
     nowSec: Math.floor(Date.now() / 1000),
+    geminiProbe,
+    audioProbe,
     perInstance,
   };
 }
