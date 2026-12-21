@@ -8,6 +8,7 @@ import { blastQueue } from './queues.js';
 import { formatMenuFallbackText, stepFunnelExecution } from '../modules/funnels/funnel-engine.js';
 import { runScheduledAzaMonitor } from '../modules/external/aza-monitor.service.js';
 import { processFollowupTasks } from '../modules/external/followup-tasks.service.js';
+import { pollAutomationGroupCommands } from '../modules/external/group-command.service.js';
 
 const connection = redis as never;
 
@@ -352,5 +353,18 @@ const executeFollowupCheck = async () => {
 
 setTimeout(executeFollowupCheck, 20_000);
 setInterval(executeFollowupCheck, FOLLOWUP_CHECK_INTERVAL_MS);
+
+// 7. Automation Group Audio/Text Command Poller (every 15s, backup for Evolution webhook)
+const executeGroupCommandPoll = async () => {
+  try {
+    await pollAutomationGroupCommands();
+  } catch (err) {
+    console.error('[Group Command Poller] Failed:', err);
+  }
+};
+
+setTimeout(executeGroupCommandPoll, 10_000);
+setInterval(executeGroupCommandPoll, 15_000);
+
 
 

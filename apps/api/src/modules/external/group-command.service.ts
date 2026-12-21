@@ -1,5 +1,7 @@
+import { prisma } from '../../lib/prisma.js';
 import { redis } from '../../lib/redis.js';
 import { EvolutionProvider } from '../../providers/evolution.provider.js';
+import { getProvider } from '../../providers/provider.factory.js';
 import { analyzeAzaGroups, transcribeAudioWithGemini } from './aza-monitor.service.js';
 import { createFollowupTask, listConnectedGroups } from './followup-tasks.service.js';
 
@@ -7,7 +9,7 @@ export const AUTOMATION_GROUP_JID = '120363432179772537@g.us';
 
 const PENDING_KEY_PREFIX = 'group_cmd:pending:';
 const SEEN_KEY_PREFIX = 'group_cmd:seen:';
-const BOT_PREFIXES = ['🤖', '📋', '🚨', '✅', '❌'];
+const BOT_PREFIXES = ['🤖', '📋', '🚨', '✅', '❌', '🎙️'];
 
 interface PlannedAction {
   action:
@@ -457,3 +459,46 @@ export async function handleAutomationGroupCommand(input: {
     return true;
   }
 }
+
+export async function pollAutomationGroupCommands(): Promise<void> {
+  const instances = await prisma.instance.findMany({
+    where: { status: 'connected', provider: 'evolution' },
+    orderBy: { lastSeenAt: 'desc' },
+  });
+  if (instances.length === 0) return;
+
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  for (const inst of instances) {
+    const provider = getProvider(inst.provider);
+    if (!(provider instanceof EvolutionProvider)) continue;
+
+    const messages = await provider
+      .fetchGroupMessages(inst.apiToken, AUTOMATION_GROUP_JID, 5)
+      .catch(() => []);
+
+    if (messages.length === 0) continue;
+
+    // Process oldest-to-newest among recent messages (last 5 min)
+    const recent = messages
+      .filter((m) => m.id && m.timestamp > 0 && nowSec - m.timestamp <= 300)
+      .reverse();
+
+    for (const msg of recent) {
+      if (BOT_PREFIXES.some((p) => msg.text.startsWith(p))) continue;
+      const already = await redis.get(`${SEEN_KEY_PREFIX}${msg.id}`);
+      if (already) continue;
+
+      await handleAutomationGroupCommand({
+        instanceToken: inst.apiToken,
+        groupJid: AUTOMATION_GROUP_JID,
+        messageId: msg.id,
+        fromMe: msg.fromMe,
+        text: msg.hasAudio ? '' : msg.text,
+        hasAudio: Boolean(msg.hasAudio),
+      });
+    }
+    break;
+  }
+}
+
