@@ -152,6 +152,38 @@ async function generateHumanFollowup(
     }
   }
 
+  const groqKey = (process.env.GROQ_API_KEY || '').trim();
+  if (groqKey) {
+    try {
+      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${groqKey}`,
+        },
+        body: JSON.stringify({
+          model: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile',
+          messages: [
+            {
+              role: 'user',
+              content: `Pessoa a cobrar: ${task.contactName}. Assunto: ${task.topic}. Tentativa ${attempt}. Mensagens anteriores: ${JSON.stringify(task.sentMessages)}. Escreva 1 a 2 frases curtas, naturais e educadas em português para cobrar no WhatsApp sem repetir frases anteriores. Responda apenas o texto.`,
+            },
+          ],
+          temperature: 0.85,
+        }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+        const text = data.choices?.[0]?.message?.content?.trim();
+        if (text && text.length >= 8) {
+          return text.replace(/^["']|["']$/g, '').trim();
+        }
+      }
+    } catch {
+      // Fallback below
+    }
+  }
+
   const firstName = task.contactName.split(' ')[0] || task.contactName;
   const fallbacks = [
     `Oi ${firstName}, conseguiu dar uma olhada naquele pagamento da conta de anúncio?`,

@@ -103,12 +103,65 @@ function classifyWithHeuristic(messages: GroupMessageItem[]): {
   };
 }
 
+async function callGroqJson(prompt: string): Promise<string | null> {
+  const groqKey = (process.env.GROQ_API_KEY || '').trim();
+  if (!groqKey) return null;
+  try {
+    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${groqKey}`,
+      },
+      body: JSON.stringify({
+        model: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile',
+        messages: [{ role: 'user', content: prompt }],
+        temperature: 0.1,
+        response_format: { type: 'json_object' },
+      }),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    return data.choices?.[0]?.message?.content?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+async function transcribeAudioWithGroq(base64: string, mimeType: string): Promise<string | null> {
+  const groqKey = (process.env.GROQ_API_KEY || '').trim();
+  if (!groqKey) return null;
+  try {
+    const ext = mimeType.includes('mp4') ? 'm4a' : mimeType.includes('mpeg') ? 'mp3' : 'ogg';
+    const form = new FormData();
+    const blob = new Blob([Buffer.from(base64, 'base64')], { type: mimeType || 'audio/ogg' });
+    form.append('file', blob, `audio.${ext}`);
+    form.append('model', 'whisper-large-v3-turbo');
+    form.append('language', 'pt');
+
+    const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${groqKey}` },
+      body: form,
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { text?: string };
+    const transcript = data.text?.trim();
+    return transcript ? transcript.slice(0, 400) : null;
+  } catch {
+    return null;
+  }
+}
+
 async function classifyWithGemini(
   groupName: string,
   messages: GroupMessageItem[],
 ): Promise<{ needsReply: boolean; urgent: boolean; summary: string } | null> {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey) return null;
+  const groqKey = (process.env.GROQ_API_KEY || '').trim();
+  if (!apiKey && !groqKey) return null;
 
   const lastMsgId = messages[0]?.id;
   const cacheKey = lastMsgId ? `aza_monitor:cls_v1:${lastMsgId}` : null;
@@ -141,30 +194,42 @@ async function classifyWithGemini(
     transcript,
   ].join('\n');
 
+  let rawText: string | null = null;
+  if (apiKey) {
+    try {
+      const model = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: {
+              temperature: 0.1,
+              responseMimeType: 'application/json',
+            },
+          }),
+        },
+      );
+      if (res.ok) {
+        const data = (await res.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || null;
+      }
+    } catch {
+      rawText = null;
+    }
+  }
+
+  if (!rawText && groqKey) {
+    rawText = await callGroqJson(prompt);
+  }
+
+  if (!rawText) return null;
+
   try {
-    const model = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: {
-            temperature: 0.1,
-            responseMimeType: 'application/json',
-          },
-        }),
-      },
-    );
-
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!rawText) return null;
-
     const parsed = JSON.parse(rawText) as {
       needsReply?: boolean;
       urgent?: boolean;
@@ -188,45 +253,48 @@ async function classifyWithGemini(
 
 export async function transcribeAudioWithGemini(base64: string, mimeType: string): Promise<string | null> {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey) return null;
-
-  try {
-    const model = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                {
-                  inlineData: {
-                    mimeType: mimeType || 'audio/ogg',
-                    data: base64,
+  if (apiKey) {
+    try {
+      const model = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  {
+                    inlineData: {
+                      mimeType: mimeType || 'audio/ogg',
+                      data: base64,
+                    },
                   },
-                },
-                {
-                  text: 'Transcreva fielmente este áudio do WhatsApp em português. Responda apenas com a transcrição, sem comentários.',
-                },
-              ],
-            },
-          ],
-          generationConfig: { temperature: 0.1 },
-        }),
-      },
-    );
+                  {
+                    text: 'Transcreva fielmente este áudio do WhatsApp em português. Responda apenas com a transcrição, sem comentários.',
+                  },
+                ],
+              },
+            ],
+            generationConfig: { temperature: 0.1 },
+          }),
+        },
+      );
 
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const transcript = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-    return transcript ? transcript.slice(0, 400) : null;
-  } catch {
-    return null;
+      if (res.ok) {
+        const data = (await res.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const transcript = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+        if (transcript) return transcript.slice(0, 400);
+      }
+    } catch {
+      // Fallback to Groq below
+    }
   }
+
+  return transcribeAudioWithGroq(base64, mimeType);
 }
 
 export async function enrichMessagesWithAudioTranscription(

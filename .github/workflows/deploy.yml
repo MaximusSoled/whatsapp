@@ -16,11 +16,12 @@ jobs:
           EXTERNAL_API_KEY: ${{ secrets.EXTERNAL_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           password: ${{ secrets.VPS_PASSWORD }}
-          envs: EXTERNAL_API_KEY,GEMINI_API_KEY,META_ACCESS_TOKEN
+          envs: EXTERNAL_API_KEY,GEMINI_API_KEY,META_ACCESS_TOKEN,GROQ_API_KEY
           script: |
             set -e
             cd /opt/zaplaunch
@@ -38,6 +39,11 @@ jobs:
             if [ -n "${META_ACCESS_TOKEN:-}" ]; then
               grep -v '^META_ACCESS_TOKEN=' .env > .env.tmp || true
               printf 'META_ACCESS_TOKEN=%s\n' "$META_ACCESS_TOKEN" >> .env.tmp
+              mv .env.tmp .env
+            fi
+            if [ -n "${GROQ_API_KEY:-}" ]; then
+              grep -v '^GROQ_API_KEY=' .env > .env.tmp || true
+              printf 'GROQ_API_KEY=%s\n' "$GROQ_API_KEY" >> .env.tmp
               mv .env.tmp .env
             fi
             docker compose --profile prod up -d --build

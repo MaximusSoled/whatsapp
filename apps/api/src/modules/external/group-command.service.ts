@@ -153,12 +153,13 @@ function findWhitelistClient(query?: string) {
 
 async function planCommandWithGemini(userText: string): Promise<PlannedAction> {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey) {
+  const groqKey = (process.env.GROQ_API_KEY || '').trim();
+  if (!apiKey && !groqKey) {
     return {
       action: 'chat_reply',
       requiresApproval: false,
-      summary: 'GEMINI_API_KEY ausente',
-      replyText: '🤖 Configure a `GEMINI_API_KEY` para eu interpretar comandos por áudio/texto.',
+      summary: 'Chave de IA ausente',
+      replyText: '🤖 Configure `GEMINI_API_KEY` ou `GROQ_API_KEY` para eu interpretar comandos por áudio/texto.',
     };
   }
 
@@ -190,30 +191,61 @@ async function planCommandWithGemini(userText: string): Promise<PlannedAction> {
     `Pedido do usuário: "${userText}"`,
   ].join('\n');
 
-  const model = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.1,
-          responseMimeType: 'application/json',
+  let raw = '';
+  if (apiKey) {
+    try {
+      const model = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: {
+              temperature: 0.1,
+              responseMimeType: 'application/json',
+            },
+          }),
         },
-      }),
-    },
-  );
-
-  if (!res.ok) {
-    throw new Error(`Gemini HTTP ${res.status}`);
+      );
+      if (res.ok) {
+        const data = (await res.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        raw = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+      }
+    } catch {
+      raw = '';
+    }
   }
 
-  const data = (await res.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-  };
-  const raw = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+  if (!raw && groqKey) {
+    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${groqKey}`,
+      },
+      body: JSON.stringify({
+        model: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile',
+        messages: [{ role: 'user', content: prompt }],
+        temperature: 0.1,
+        response_format: { type: 'json_object' },
+      }),
+    });
+    if (!res.ok) {
+      throw new Error(`Groq HTTP ${res.status}`);
+    }
+    const data = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    raw = data.choices?.[0]?.message?.content || '';
+  }
+
+  if (!raw) {
+    throw new Error('Sem resposta da IA (Gemini/Groq).');
+  }
   return JSON.parse(raw) as PlannedAction;
 }
 
