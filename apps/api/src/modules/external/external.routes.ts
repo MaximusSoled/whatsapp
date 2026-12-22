@@ -173,16 +173,7 @@ export async function externalRoutes(app: FastifyInstance) {
     const hasAtAll = /(?:^|\s)@all\b/i.test(text || caption || '');
     const shouldMentionAll = Boolean(mentionAll) || mentions === 'all' || hasAtAll;
 
-    let resolvedMentions: string | string[] | undefined = mentions;
-    if (shouldMentionAll && to.endsWith('@g.us')) {
-      try {
-        const participants = await provider.getGroupParticipants(instance.apiToken, to);
-        resolvedMentions = participants.length > 0 ? participants : 'all';
-      } catch (err) {
-        request.log.warn({ err, to }, 'Failed to fetch group participants for mentionAll; falling back to mentionsEveryOne');
-        resolvedMentions = 'all';
-      }
-    }
+    const resolvedMentions: string | string[] | undefined = shouldMentionAll && to.endsWith('@g.us') ? 'all' : mentions;
 
     try {
       const result = resolvedMedia

@@ -265,7 +265,7 @@ export class EvolutionProvider implements WhatsAppProvider {
           ...(mimetype ? { mimetype } : {}),
           media: input.fileUrl,
           caption: input.caption,
-          ...(fileName ? { fileName } : {}),
+          ...(mediatype === 'document' && fileName ? { fileName } : {}),
           delay: input.delayMs ?? 1200,
           ...this.buildMentionsPayload(input.mentions),
         },
@@ -399,11 +399,15 @@ export class EvolutionProvider implements WhatsAppProvider {
   }
 
   async getGroupParticipants(instanceToken: string, groupJid: string): Promise<string[]> {
-    const data = await this.request<{ participants?: Array<{ id?: string }> }>(
+    const data = await this.request<{ participants?: Array<{ id?: string; phoneNumber?: string }> }>(
       `/group/participants/${encodeURIComponent(instanceToken)}?groupJid=${encodeURIComponent(groupJid)}`,
     );
     return (data.participants || [])
-      .map((p) => String(p.id || '').replace(/@.*$/, '').replace(/\D/g, ''))
+      .map((p) => {
+        const jid = String(p.phoneNumber || p.id || '').trim();
+        if (!jid) return '';
+        return jid.includes('@') ? jid : `${jid.replace(/\D/g, '')}@s.whatsapp.net`;
+      })
       .filter(Boolean);
   }
 
