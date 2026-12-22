@@ -24,7 +24,7 @@ export interface AzaPendingGroup {
   needsReply: boolean;
   urgent: boolean;
   summary: string;
-  classifiedBy: 'gemini' | 'heuristic';
+  classifiedBy: 'groq' | 'heuristic';
 }
 
 export interface AzaMonitorReport {
@@ -144,7 +144,7 @@ async function callGroqJson(prompt: string): Promise<string | null> {
   return null;
 }
 
-async function transcribeAudioWithGroq(base64: string, mimeType: string): Promise<string | null> {
+export async function transcribeAudioWithGroq(base64: string, mimeType: string): Promise<string | null> {
   const groqKey = (process.env.GROQ_API_KEY || '').trim();
   if (!groqKey) return null;
   try {
@@ -169,13 +169,12 @@ async function transcribeAudioWithGroq(base64: string, mimeType: string): Promis
   }
 }
 
-async function classifyWithGemini(
+async function classifyWithGroq(
   groupName: string,
   messages: GroupMessageItem[],
 ): Promise<{ needsReply: boolean; urgent: boolean; summary: string } | null> {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   const groqKey = (process.env.GROQ_API_KEY || '').trim();
-  if (!apiKey && !groqKey) return null;
+  if (!groqKey) return null;
 
   const lastMsgId = messages[0]?.id;
   const cacheKey = lastMsgId ? `aza_monitor:cls_v2:${lastMsgId}` : null;
@@ -209,39 +208,7 @@ async function classifyWithGemini(
     transcript,
   ].join('\n');
 
-  let rawText: string | null = null;
-  if (groqKey) {
-    rawText = await callGroqJson(prompt);
-  }
-
-  if (!rawText && apiKey) {
-    try {
-      const model = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: {
-              temperature: 0.1,
-              responseMimeType: 'application/json',
-            },
-          }),
-        },
-      );
-      if (res.ok) {
-        const data = (await res.json()) as {
-          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-        };
-        rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || null;
-      }
-    } catch {
-      rawText = null;
-    }
-  }
-
+  const rawText = await callGroqJson(prompt);
   if (!rawText) return null;
 
   try {
@@ -266,62 +233,13 @@ async function classifyWithGemini(
   }
 }
 
-export async function transcribeAudioWithGemini(base64: string, mimeType: string): Promise<string | null> {
-  const groqTranscript = await transcribeAudioWithGroq(base64, mimeType);
-  if (groqTranscript) return groqTranscript;
-
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (apiKey) {
-    try {
-      const model = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [
-              {
-                parts: [
-                  {
-                    inlineData: {
-                      mimeType: mimeType || 'audio/ogg',
-                      data: base64,
-                    },
-                  },
-                  {
-                    text: 'Transcreva fielmente este áudio do WhatsApp em português. Responda apenas com a transcrição, sem comentários.',
-                  },
-                ],
-              },
-            ],
-            generationConfig: { temperature: 0.1 },
-          }),
-        },
-      );
-
-      if (res.ok) {
-        const data = (await res.json()) as {
-          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-        };
-        const transcript = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-        if (transcript) return transcript.slice(0, 400);
-      }
-    } catch {
-      return null;
-    }
-  }
-
-  return null;
-}
-
 export async function enrichMessagesWithAudioTranscription(
   provider: EvolutionProvider,
   instanceToken: string,
   groupJid: string,
   messages: GroupMessageItem[],
 ): Promise<GroupMessageItem[]> {
-  if (!(process.env.GROQ_API_KEY || '').trim() && !(process.env.GEMINI_API_KEY || '').trim()) {
+  if (!(process.env.GROQ_API_KEY || '').trim()) {
     return messages;
   }
 
@@ -345,7 +263,7 @@ export async function enrichMessagesWithAudioTranscription(
     });
     if (!media) continue;
 
-    const transcript = await transcribeAudioWithGemini(media.base64, media.mimeType);
+    const transcript = await transcribeAudioWithGroq(media.base64, media.mimeType);
     if (transcript) {
       await redis.set(cacheKey, transcript, 'EX', 60 * 60 * 24).catch(() => {});
       msg.text = `[Áudio]: "${transcript}"`;
@@ -606,7 +524,7 @@ export async function analyzeAzaGroups(): Promise<AzaMonitorReport | null> {
             rawMessages,
           );
 
-          const aiResult = await classifyWithGemini(item.name, messages);
+          const aiResult = await classifyWithGroq(item.name, messages);
           const classification = aiResult || classifyWithHeuristic(messages);
           if (!mentionedMe && !classification.needsReply) return null;
           if (!mentionedMe && !classification.urgent && waitingMinutes < 15) return null;
@@ -621,7 +539,7 @@ export async function analyzeAzaGroups(): Promise<AzaMonitorReport | null> {
             needsReply: mentionedMe ? true : classification.needsReply,
             urgent: classification.urgent,
             summary: mentionedMe ? `[Te mencionou] ${classification.summary}` : classification.summary,
-            classifiedBy: aiResult ? 'gemini' : 'heuristic',
+            classifiedBy: aiResult ? 'groq' : 'heuristic',
           };
         } catch {
           return null;

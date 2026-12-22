@@ -58,7 +58,7 @@ interface AzaPendingGroup {
   lastMessageText: string;
   urgent: boolean;
   summary: string;
-  classifiedBy: 'gemini' | 'heuristic';
+  classifiedBy: 'groq' | 'heuristic';
 }
 
 interface AzaMonitorReport {
@@ -287,7 +287,7 @@ export default function TasksPage() {
             <h1 className="text-xl font-semibold tracking-tight text-zinc-100">Tarefas &amp; Monitor IA</h1>
             <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-400">
               <Sparkles className="h-2.5 w-2.5" />
-              Gemini · Texto &amp; Áudio
+              Groq · Texto &amp; Áudio
             </span>
           </div>
           <p className="mt-0.5 text-xs text-zinc-400">

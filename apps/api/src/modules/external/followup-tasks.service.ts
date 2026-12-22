@@ -94,10 +94,10 @@ async function generateHumanFollowup(
   task: FollowupTask,
   recentMessages: GroupMessageItem[],
 ): Promise<string> {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   const attempt = task.sentCount + 1;
+  const groqKey = (process.env.GROQ_API_KEY || '').trim();
 
-  if (apiKey) {
+  if (groqKey) {
     const transcript = recentMessages
       .slice(0, 6)
       .reverse()
@@ -125,62 +125,39 @@ async function generateHumanFollowup(
       .filter(Boolean)
       .join('\n');
 
-    try {
-      const model = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: { temperature: 0.85 },
-          }),
-        },
-      );
-      if (res.ok) {
-        const data = (await res.json()) as {
-          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-        };
-        const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-        if (text && text.length >= 8) {
-          return text.replace(/^["']|["']$/g, '').trim();
-        }
-      }
-    } catch {
-      // Fallback below
-    }
-  }
+    const candidates = Array.from(
+      new Set([
+        ...(process.env.GROQ_MODEL ? [process.env.GROQ_MODEL.trim()] : []),
+        'openai/gpt-oss-20b',
+        'openai/gpt-oss-120b',
+        'qwen/qwen3.8-27b',
+      ]),
+    );
 
-  const groqKey = (process.env.GROQ_API_KEY || '').trim();
-  if (groqKey) {
-    try {
-      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${groqKey}`,
-        },
-        body: JSON.stringify({
-          model: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile',
-          messages: [
-            {
-              role: 'user',
-              content: `Pessoa a cobrar: ${task.contactName}. Assunto: ${task.topic}. Tentativa ${attempt}. Mensagens anteriores: ${JSON.stringify(task.sentMessages)}. Escreva 1 a 2 frases curtas, naturais e educadas em português para cobrar no WhatsApp sem repetir frases anteriores. Responda apenas o texto.`,
-            },
-          ],
-          temperature: 0.85,
-        }),
-      });
-      if (res.ok) {
+    for (const model of candidates) {
+      try {
+        const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${groqKey}`,
+          },
+          body: JSON.stringify({
+            model,
+            messages: [{ role: 'user', content: prompt }],
+            temperature: 0.85,
+          }),
+        });
+        if (res.status === 404) continue;
+        if (!res.ok) break;
         const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
         const text = data.choices?.[0]?.message?.content?.trim();
         if (text && text.length >= 8) {
           return text.replace(/^["']|["']$/g, '').trim();
         }
+      } catch {
+        break;
       }
-    } catch {
-      // Fallback below
     }
   }
 

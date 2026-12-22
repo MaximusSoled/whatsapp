@@ -3,7 +3,7 @@ import { prisma } from '../../lib/prisma.js';
 import { redis } from '../../lib/redis.js';
 import { EvolutionProvider } from '../../providers/evolution.provider.js';
 import { getProvider } from '../../providers/provider.factory.js';
-import { analyzeAzaGroups, transcribeAudioWithGemini } from './aza-monitor.service.js';
+import { analyzeAzaGroups, transcribeAudioWithGroq } from './aza-monitor.service.js';
 import { fetchCrmConversationsForClient, fetchCrmSummaryForClient, fetchKinboxLeadJourney } from './crm-client.service.js';
 import { createFollowupTask, listConnectedGroups } from './followup-tasks.service.js';
 
@@ -245,19 +245,18 @@ function findWhitelistClient(query?: string) {
   );
 }
 
-async function planCommandWithGemini(
+async function planCommandWithGroq(
   userText: string,
   recentContext?: string,
   lastClientName?: string,
 ): Promise<PlannedAction> {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   const groqKey = (process.env.GROQ_API_KEY || '').trim();
-  if (!apiKey && !groqKey) {
+  if (!groqKey) {
     return {
       action: 'chat_reply',
       requiresApproval: false,
       summary: 'Chave de IA ausente',
-      replyText: 'Configure `GEMINI_API_KEY` ou `GROQ_API_KEY` para eu interpretar comandos por áudio/texto.',
+      replyText: 'Configure `GROQ_API_KEY` para eu interpretar comandos por áudio/texto.',
     };
   }
 
@@ -304,80 +303,49 @@ async function planCommandWithGemini(
     .join('\n');
 
   let raw = '';
-  if (apiKey) {
-    try {
-      const model = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: {
-              temperature: 0.1,
-              responseMimeType: 'application/json',
-            },
-          }),
-        },
-      );
-      if (res.ok) {
-        const data = (await res.json()) as {
-          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-        };
-        raw = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+  const candidates = Array.from(
+    new Set([
+      ...(process.env.GROQ_MODEL ? [process.env.GROQ_MODEL.trim()] : []),
+      'openai/gpt-oss-120b',
+      'openai/gpt-oss-20b',
+      'qwen/qwen3.8-27b',
+    ]),
+  );
+  let lastErr = '';
+  for (const groqModel of candidates) {
+    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${groqKey}`,
+      },
+      body: JSON.stringify({
+        model: groqModel,
+        messages: [{ role: 'user', content: prompt }],
+        temperature: 0.1,
+        response_format: { type: 'json_object' },
+      }),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      raw = data.choices?.[0]?.message?.content || '';
+      if (raw) break;
+    } else {
+      const errBody = await res.text().catch(() => '');
+      lastErr = `Groq HTTP ${res.status} (${groqModel}): ${errBody.slice(0, 140)}`;
+      if (res.status !== 404) {
+        throw new Error(lastErr);
       }
-    } catch {
-      raw = '';
     }
   }
-
-  if (!raw && groqKey) {
-    const candidates = Array.from(
-      new Set([
-        ...(process.env.GROQ_MODEL ? [process.env.GROQ_MODEL.trim()] : []),
-        'openai/gpt-oss-120b',
-        'openai/gpt-oss-20b',
-        'qwen/qwen3.8-27b',
-        'llama-3.3-70b-versatile',
-      ]),
-    );
-    let lastErr = '';
-    for (const groqModel of candidates) {
-      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${groqKey}`,
-        },
-        body: JSON.stringify({
-          model: groqModel,
-          messages: [{ role: 'user', content: prompt }],
-          temperature: 0.1,
-          response_format: { type: 'json_object' },
-        }),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as {
-          choices?: Array<{ message?: { content?: string } }>;
-        };
-        raw = data.choices?.[0]?.message?.content || '';
-        if (raw) break;
-      } else {
-        const errBody = await res.text().catch(() => '');
-        lastErr = `Groq HTTP ${res.status} (${groqModel}): ${errBody.slice(0, 140)}`;
-        if (res.status !== 404) {
-          throw new Error(lastErr);
-        }
-      }
-    }
-    if (!raw && lastErr) {
-      throw new Error(lastErr);
-    }
+  if (!raw && lastErr) {
+    throw new Error(lastErr);
   }
 
   if (!raw) {
-    throw new Error('Sem resposta da IA (Gemini/Groq).');
+    throw new Error('Sem resposta da IA (Groq).');
   }
   return JSON.parse(raw) as PlannedAction;
 }
@@ -809,7 +777,7 @@ async function runAgentTurn(input: {
 }): Promise<{ kind: 'final'; text: string } | { kind: 'proposal'; plan: PlannedAction }> {
   const groqKey = (process.env.GROQ_API_KEY || '').trim();
   if (!groqKey) {
-    const plan = await planCommandWithGemini(input.userText, input.recentContext, input.lastClientName);
+    const plan = await planCommandWithGroq(input.userText, input.recentContext, input.lastClientName);
     plan.params = { ...plan.params, userQuestion: input.userText };
     if (plan.requiresApproval) return { kind: 'proposal', plan };
     const text = await executePlannedAction(plan, input.replyToken);
@@ -1411,12 +1379,12 @@ export async function handleAutomationGroupCommand(input: {
       await replyInGroup(replyToken, groupJid, '❌ Não consegui baixar o áudio da Evolution API.');
       return true;
     }
-    const transcript = await transcribeAudioWithGemini(media.base64, media.mimeType);
+    const transcript = await transcribeAudioWithGroq(media.base64, media.mimeType);
     if (!transcript) {
       await replyInGroup(
         replyToken,
         groupJid,
-        '❌ Não consegui transcrever o áudio no Groq/Gemini.',
+        '❌ Não consegui transcrever o áudio no Groq.',
       );
       return true;
     }
@@ -1450,9 +1418,9 @@ export async function handleAutomationGroupCommand(input: {
       await replyInGroup(replyToken, groupJid, '❌ Não consegui baixar o último áudio do grupo.');
       return true;
     }
-    const transcript = await transcribeAudioWithGemini(media.base64, media.mimeType);
+    const transcript = await transcribeAudioWithGroq(media.base64, media.mimeType);
     if (!transcript) {
-      await replyInGroup(replyToken, groupJid, '❌ Não consegui transcrever o último áudio no Groq/Gemini.');
+      await replyInGroup(replyToken, groupJid, '❌ Não consegui transcrever o último áudio no Groq.');
       return true;
     }
     commandText = transcript;
@@ -1570,25 +1538,7 @@ export async function debugAutomationGroup() {
     });
   }
 
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  const model = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
-  let geminiProbe: unknown = null;
-  if (apiKey) {
-    try {
-      const r = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ contents: [{ parts: [{ text: 'ok' }] }] }),
-        },
-      );
-      const bodyText = await r.text();
-      geminiProbe = { status: r.status, ok: r.ok, snippet: bodyText.slice(0, 220) };
-    } catch (err) {
-      geminiProbe = { error: err instanceof Error ? err.message : String(err) };
-    }
-  }
+  const groqKey = (process.env.GROQ_API_KEY || '').trim();
 
   let audioProbe: unknown = null;
   const firstInst = instances[0];
@@ -1601,31 +1551,13 @@ export async function debugAutomationGroup() {
         remoteJid: AUTOMATION_GROUP_JID,
         fromMe: latestAudio.fromMe,
       });
-      if (media && apiKey) {
-        const r = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents: [
-                {
-                  parts: [
-                    { inlineData: { mimeType: media.mimeType, data: media.base64 } },
-                    { text: 'Transcreva este áudio em português.' },
-                  ],
-                },
-              ],
-            }),
-          },
-        );
-        const bodyText = await r.text();
+      if (media && groqKey) {
+        const transcript = await transcribeAudioWithGroq(media.base64, media.mimeType);
         audioProbe = {
           mimeType: media.mimeType,
           base64Length: media.base64.length,
-          status: r.status,
-          ok: r.ok,
-          snippet: bodyText.slice(0, 300),
+          ok: Boolean(transcript),
+          transcriptSnippet: transcript ? transcript.slice(0, 200) : null,
         };
       } else {
         audioProbe = { mediaFound: Boolean(media) };
@@ -1633,7 +1565,6 @@ export async function debugAutomationGroup() {
     }
   }
 
-  const groqKey = (process.env.GROQ_API_KEY || '').trim();
   let groqProbe: unknown = null;
   if (groqKey) {
     try {
@@ -1664,15 +1595,11 @@ export async function debugAutomationGroup() {
     : null;
 
   return {
-    hasGeminiKey: Boolean(apiKey),
-    geminiKeyPrefix: apiKey ? `${apiKey.slice(0, 6)}...` : null,
-    geminiModel: model,
     hasGroqKey: Boolean(groqKey),
     groqKeyPrefix: groqKey ? `${groqKey.slice(0, 6)}...` : null,
     hasMetaToken: Boolean((process.env.META_ACCESS_TOKEN || '').trim()),
     hasKinboxJundiaiKey: Boolean(kinboxJundiaiKey),
     nowSec: Math.floor(Date.now() / 1000),
-    geminiProbe,
     groqProbe,
     kinboxJundiaiProbe,
     audioProbe,
