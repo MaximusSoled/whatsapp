@@ -162,9 +162,13 @@ async function metaGraphPost<T>(path: string, body: Record<string, string | numb
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: form.toString(),
   });
-  const data = (await res.json()) as T & { error?: { message?: string } };
+  const data = (await res.json()) as T & {
+    error?: { message?: string; error_user_title?: string; error_user_msg?: string; code?: number; error_subcode?: number };
+  };
   if (!res.ok) {
-    throw new Error(data?.error?.message || `Meta Graph API HTTP ${res.status}`);
+    const details = [data?.error?.error_user_title, data?.error?.error_user_msg].filter(Boolean).join(': ');
+    const msg = details ? `${data?.error?.message || 'Erro Meta'} (${details})` : data?.error?.message || `Meta Graph API HTTP ${res.status}`;
+    throw new Error(msg);
   }
   return data;
 }
@@ -741,25 +745,68 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
     }
 
     case 'meta_pause_campaign': {
-      const id = plan.params?.campaignId;
-      if (!id) return '❌ ID da campanha não informado.';
+      const id = String(plan.params?.campaignId || '').trim();
+      if (!/^\d+$/.test(id)) return '❌ ID inválido no Meta Ads. Busque os dados da conta antes para pegar o ID numérico.';
       await metaGraphPost(id, { status: 'PAUSED' });
-      return `✅ Campanha *${plan.params?.campaignName || id}* pausada no Meta Ads.`;
+      return `✅ Pausado no Meta Ads: *${plan.params?.campaignName || id}* (\`${id}\`).`;
     }
 
     case 'meta_activate_campaign': {
-      const id = plan.params?.campaignId;
-      if (!id) return '❌ ID da campanha não informado.';
+      const id = String(plan.params?.campaignId || '').trim();
+      if (!/^\d+$/.test(id)) return '❌ ID inválido no Meta Ads. Busque os dados da conta antes para pegar o ID numérico.';
       await metaGraphPost(id, { status: 'ACTIVE' });
-      return `✅ Campanha *${plan.params?.campaignName || id}* ativada no Meta Ads.`;
+      return `✅ Ativado no Meta Ads: *${plan.params?.campaignName || id}* (\`${id}\`).`;
     }
 
     case 'meta_update_budget': {
-      const id = plan.params?.campaignId;
-      const cents = plan.params?.dailyBudgetCents;
-      if (!id || !cents) return '❌ ID da campanha ou valor do orçamento ausente.';
-      await metaGraphPost(id, { daily_budget: Math.round(cents) });
-      return `✅ Orçamento diário de *${plan.params?.campaignName || id}* atualizado para *R$ ${(cents / 100).toFixed(2)}*.`;
+      const id = String(plan.params?.campaignId || '').trim();
+      const cents = Math.round(Number(plan.params?.dailyBudgetCents || 0));
+      if (!/^\d+$/.test(id) || cents <= 0) {
+        return '❌ ID numérico ou valor do orçamento diário inválido.';
+      }
+
+      // Try direct update first (works for CBO campaigns and direct AdSets)
+      try {
+        await metaGraphPost(id, { daily_budget: cents });
+        return `✅ Orçamento diário de *${plan.params?.campaignName || id}* atualizado para *R$ ${(cents / 100).toFixed(2)}*.`;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        // If campaign uses ABO (budget at AdSet level), Meta returns Invalid parameter on campaign POST
+        if (!msg.toLowerCase().includes('invalid parameter')) {
+          throw err;
+        }
+      }
+
+      const adsetsRes = await metaGraphGet<{
+        data?: Array<{ id: string; name?: string; status?: string; daily_budget?: string }>;
+      }>(`${id}/adsets?fields=id,name,status,daily_budget&limit=25`).catch(() => ({ data: [] }));
+
+      const allAdsets = adsetsRes.data || [];
+      const activeAdsets = allAdsets.filter((a) => a.status === 'ACTIVE');
+      const targets = activeAdsets.length > 0 ? activeAdsets : allAdsets;
+
+      if (targets.length === 0) {
+        throw new Error('Orçamento não pôde ser alterado na campanha (sem conjuntos de anúncios encontrados).');
+      }
+
+      const totalCurrent = targets.reduce((acc, a) => acc + Number(a.daily_budget || 0), 0);
+      const updatedNames: string[] = [];
+
+      for (let i = 0; i < targets.length; i++) {
+        const adset = targets[i];
+        const share =
+          totalCurrent > 0
+            ? Math.round((Number(adset.daily_budget || 0) / totalCurrent) * cents)
+            : Math.round(cents / targets.length);
+        const adsetCents = Math.max(100, share);
+        await metaGraphPost(adset.id, { daily_budget: adsetCents });
+        updatedNames.push(`• *${adset.name || adset.id}*: R$ ${(adsetCents / 100).toFixed(2)}/dia`);
+      }
+
+      return [
+        `✅ Orçamento atualizado nos conjuntos de *${plan.params?.campaignName || id}* (campanha com orçamento por conjunto):`,
+        ...updatedNames,
+      ].join('\n');
     }
 
     default:
@@ -945,11 +992,11 @@ async function runAgentTurn(input: {
       type: 'function',
       function: {
         name: 'propose_meta_pause_campaign',
-        description: 'Propõe pausar uma campanha no Meta Ads (pede aprovação SIM/NÃO).',
+        description: 'Propõe pausar uma campanha, conjunto (adset) ou anúncio (ad) no Meta Ads pelo ID numérico (sempre busque o ID numérico em meta_get_account_data antes; pede aprovação SIM/NÃO).',
         parameters: {
           type: 'object',
           properties: {
-            campaignId: { type: 'string' },
+            campaignId: { type: 'string', description: 'ID numérico da campanha, conjunto ou anúncio no Meta Ads' },
             campaignName: { type: 'string' },
             summary: { type: 'string' },
           },
@@ -961,11 +1008,11 @@ async function runAgentTurn(input: {
       type: 'function',
       function: {
         name: 'propose_meta_activate_campaign',
-        description: 'Propõe ativar uma campanha no Meta Ads (pede aprovação SIM/NÃO).',
+        description: 'Propõe ativar uma campanha, conjunto (adset) ou anúncio (ad) no Meta Ads pelo ID numérico (pede aprovação SIM/NÃO).',
         parameters: {
           type: 'object',
           properties: {
-            campaignId: { type: 'string' },
+            campaignId: { type: 'string', description: 'ID numérico da campanha, conjunto ou anúncio no Meta Ads' },
             campaignName: { type: 'string' },
             summary: { type: 'string' },
           },
@@ -977,11 +1024,11 @@ async function runAgentTurn(input: {
       type: 'function',
       function: {
         name: 'propose_meta_update_budget',
-        description: 'Propõe alterar o orçamento diário de uma campanha no Meta Ads em centavos (pede aprovação SIM/NÃO).',
+        description: 'Propõe alterar o orçamento diário de uma campanha ou conjunto (adset) no Meta Ads em centavos pelo ID numérico (pede aprovação SIM/NÃO).',
         parameters: {
           type: 'object',
           properties: {
-            campaignId: { type: 'string' },
+            campaignId: { type: 'string', description: 'ID numérico da campanha ou conjunto (adset)' },
             campaignName: { type: 'string' },
             dailyBudgetCents: { type: 'number' },
             summary: { type: 'string' },
@@ -1095,6 +1142,19 @@ async function runAgentTurn(input: {
         };
         const mappedAction = actionMap[fnName];
         if (mappedAction) {
+          const isMetaAction = mappedAction.startsWith('meta_');
+          const cid = String(args.campaignId || '').trim();
+          if (isMetaAction && !/^\d+$/.test(cid)) {
+            messages.push({
+              role: 'tool',
+              tool_call_id: tc.id,
+              name: fnName,
+              content: JSON.stringify({
+                error: `campaignId "${cid}" não é um ID numérico válido do Meta Ads. Chame meta_get_account_data antes para obter o ID numérico exato da campanha, conjunto ou anúncio.`,
+              }),
+            });
+            continue;
+          }
           return {
             kind: 'proposal',
             plan: {
@@ -1176,7 +1236,7 @@ async function runAgentTurn(input: {
               const lead = actions.find((a) => a.action_type === 'lead' || a.action_type === 'onsite_conversion.lead_grouped');
               return Number(msg?.value || lead?.value || 0);
             };
-            const [accInfo, accInsights, campRes, adsRes, actRes] = await Promise.all([
+            const [accInfo, accInsights, campRes, adsetsRes, adsRes, actRes] = await Promise.all([
               metaGraphGet<{ id: string; name?: string; account_status?: number; balance?: string }>(
                 `${accountId}?fields=id,name,account_status,balance`,
               ).catch(() => null),
@@ -1184,7 +1244,10 @@ async function runAgentTurn(input: {
                 `${accountId}/insights?date_preset=${encodeURIComponent(datePreset)}&fields=spend,impressions,clicks,ctr,cpc,actions`,
               ).catch(() => ({ data: [] })),
               metaGraphGet<{ data?: Array<{ id: string; name?: string; status?: string; daily_budget?: string; insights?: { data?: InsightRow[] } }> }>(
-                `${accountId}/campaigns?fields=id,name,status,daily_budget,insights.date_preset(${datePreset}){spend,impressions,clicks,ctr,cpc,actions}&limit=15`,
+                `${accountId}/campaigns?fields=id,name,status,daily_budget,insights.date_preset(${datePreset}){spend,impressions,clicks,ctr,cpc,actions}&limit=25`,
+              ).catch(() => ({ data: [] })),
+              metaGraphGet<{ data?: Array<{ id: string; name?: string; status?: string; daily_budget?: string; campaign_id?: string }> }>(
+                `${accountId}/adsets?fields=id,name,status,daily_budget,campaign_id&limit=30`,
               ).catch(() => ({ data: [] })),
               metaGraphGet<{ data?: Array<{ id: string; name?: string; status?: string; creative?: { instagram_permalink_url?: string; effective_object_story_id?: string }; insights?: { data?: InsightRow[] } }> }>(
                 `${accountId}/ads?fields=id,name,status,creative{instagram_permalink_url,effective_object_story_id},insights.date_preset(${datePreset}){spend,impressions,clicks,ctr,cpc,actions}&limit=25`,
@@ -1222,7 +1285,14 @@ async function runAgentTurn(input: {
                   };
                 })
                 .sort((a, b) => b.spend - a.spend)
-                .slice(0, 6),
+                .slice(0, 20),
+              conjuntos: (adsetsRes.data || []).slice(0, 25).map((a) => ({
+                id: a.id,
+                campaignId: a.campaign_id,
+                name: a.name,
+                status: a.status,
+                orcamentoDiarioBRL: a.daily_budget ? +(Number(a.daily_budget) / 100).toFixed(2) : null,
+              })),
               anuncios: (adsRes.data || [])
                 .map((ad) => {
                   const ai = ad.insights?.data?.[0];
@@ -1430,10 +1500,11 @@ export async function handleAutomationGroupCommand(input: {
 
   const pendingRaw = await redis.get(pendingKey);
   if (pendingRaw) {
-    const isApprove = /^(sim|aprovo|aprovado|pode executar|pode mandar|confirmo|confirmado|ok|vai|manda)$/i.test(
-      normCmd,
+    const cleanReply = normCmd.replace(/[.,!?;:]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const isApprove = /^(sim|aprovo|aprovado|pode executar|sim pode executar|pode fazer|pode mandar|autorizo|confirmo|confirma|confirmado|executa|ok|vai|manda)$/i.test(
+      cleanReply,
     );
-    const isCancel = /^(nao|não|cancela|cancelar|abortar|para)$/i.test(normCmd);
+    const isCancel = /^(nao|não|cancela|cancelar|abortar|para)$/i.test(cleanReply);
 
     if (isApprove) {
       await redis.del(pendingKey);
