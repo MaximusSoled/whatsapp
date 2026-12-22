@@ -109,9 +109,10 @@ async function callGroqJson(prompt: string): Promise<string | null> {
   const candidates = Array.from(
     new Set([
       ...(process.env.GROQ_MODEL ? [process.env.GROQ_MODEL.trim()] : []),
-      'llama-3.3-70b-versatile',
-      'llama-3.1-8b-instant',
       'openai/gpt-oss-20b',
+      'openai/gpt-oss-120b',
+      'qwen/qwen3.8-27b',
+      'llama-3.3-70b-versatile',
     ]),
   );
 
@@ -177,7 +178,7 @@ async function classifyWithGemini(
   if (!apiKey && !groqKey) return null;
 
   const lastMsgId = messages[0]?.id;
-  const cacheKey = lastMsgId ? `aza_monitor:cls_v1:${lastMsgId}` : null;
+  const cacheKey = lastMsgId ? `aza_monitor:cls_v2:${lastMsgId}` : null;
   if (cacheKey) {
     const cached = await redis.get(cacheKey).catch(() => null);
     if (cached) {
@@ -192,23 +193,28 @@ async function classifyWithGemini(
   const transcript = messages
     .slice(0, 6)
     .reverse()
-    .map((m) => `${m.fromMe ? 'Equipe' : m.pushName || 'Cliente'}: ${m.text}`)
+    .map((m) => `${m.fromMe ? 'Equipe AZA' : m.pushName || 'Cliente'}: ${m.text}`)
     .join('\n');
 
   const prompt = [
-    `Você analisa um grupo de suporte/atendimento no WhatsApp chamado "${groupName}".`,
-    'A última mensagem foi enviada pelo Cliente (não pela Equipe).',
+    `Você analisa um grupo de suporte/atendimento no WhatsApp chamado "${groupName}" entre a agência AZA, o médico/dono e às vezes a secretária/recepção da clínica.`,
+    'A última mensagem não foi enviada pela Equipe AZA.',
     'Responda APENAS um JSON válido no formato: {"needsReply": boolean, "urgent": boolean, "summary": string}',
-    '- needsReply = false APENAS se for despedida, agradecimento final ("obrigado", "valeu", "ok", "👍") sem dúvida ou pendência.',
-    '- urgent = true se houver erro/sistema fora, bloqueio, pagamento/Pix travado, reclamação grave ou pedido explícito de urgência.',
-    '- summary = resumo curto em português (máx 100 caracteres) do que o cliente precisa.',
+    '- needsReply = false se for despedida, agradecimento, comemoração ("fechamos um transplante!", "vamos aprender rs", "obrigado", "valeu", "ok", "👍") ou comentário casual sem dúvida/pendência para a agência.',
+    '- Se o médico/dono estiver falando com a SECRETÁRIA ou equipe interna da clínica (ex.: pedindo relatório ou números à secretária), deixe isso explícito no summary (ex.: "Solicitou à secretária o relatório dos últimos 7 dias").',
+    '- urgent = true apenas se houver erro/sistema fora, bloqueio, pagamento/Pix travado, reclamação grave ou pedido explícito de urgência.',
+    '- summary = resumo preciso em português (máx 110 caracteres) indicando quem pediu e para quem, ou qual a dúvida real.',
     '',
     'Últimas mensagens:',
     transcript,
   ].join('\n');
 
   let rawText: string | null = null;
-  if (apiKey) {
+  if (groqKey) {
+    rawText = await callGroqJson(prompt);
+  }
+
+  if (!rawText && apiKey) {
     try {
       const model = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
       const res = await fetch(
@@ -234,10 +240,6 @@ async function classifyWithGemini(
     } catch {
       rawText = null;
     }
-  }
-
-  if (!rawText && groqKey) {
-    rawText = await callGroqJson(prompt);
   }
 
   if (!rawText) return null;
@@ -607,7 +609,7 @@ export async function analyzeAzaGroups(): Promise<AzaMonitorReport | null> {
           const aiResult = await classifyWithGemini(item.name, messages);
           const classification = aiResult || classifyWithHeuristic(messages);
           if (!mentionedMe && !classification.needsReply) return null;
-          if (!mentionedMe && !classification.urgent && waitingMinutes < 5) return null;
+          if (!mentionedMe && !classification.urgent && waitingMinutes < 15) return null;
 
           return {
             groupJid: item.groupJid,
