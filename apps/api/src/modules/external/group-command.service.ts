@@ -754,13 +754,7 @@ async function executePlannedAction(plan: PlannedAction, instanceToken: string):
       }
       if (!to) return '❌ Grupo ou número de destino não identificado.';
 
-      let mentions: string | string[] | undefined;
-      if (plan.params?.mentionAll && to.endsWith('@g.us')) {
-        const participants = await evo.getGroupParticipants(instanceToken, to).catch(() => []);
-        mentions = participants.length > 0 ? participants : 'all';
-      }
-
-      await evo.sendText(instanceToken, { to, text, mentions });
+      await evo.sendText(instanceToken, { to, text });
       return `✅ Mensagem enviada para *${targetLabel || to}*:\n"${text}"`;
     }
 

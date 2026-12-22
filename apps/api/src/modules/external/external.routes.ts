@@ -170,10 +170,7 @@ export async function externalRoutes(app: FastifyInstance) {
 
     const provider = getProvider(instance.provider);
 
-    const hasAtAll = /(?:^|\s)@all\b/i.test(text || caption || '');
-    const shouldMentionAll = Boolean(mentionAll) || mentions === 'all' || hasAtAll;
-
-    const resolvedMentions: string | string[] | undefined = shouldMentionAll && to.endsWith('@g.us') ? 'all' : mentions;
+    const resolvedMentions: string | string[] | undefined = Array.isArray(mentions) ? mentions : undefined;
 
     try {
       const result = resolvedMedia

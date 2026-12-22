@@ -184,9 +184,6 @@ export class EvolutionProvider implements WhatsAppProvider {
         ),
       };
     }
-    if (mentions === 'all') {
-      return { mentionsEveryOne: true };
-    }
     return {};
   }
 
