@@ -1065,9 +1065,26 @@ async function runAgentTurn(input: {
     ]),
   );
 
+  const compactMessages = (maxTotalChars: number) => {
+    const total = messages.reduce((sum, m) => sum + (m.content ? m.content.length : 0), 0);
+    if (total <= maxTotalChars) return;
+    const toolIndices = messages
+      .map((m, idx) => (m.role === 'tool' && m.content ? idx : -1))
+      .filter((idx) => idx >= 0);
+    if (toolIndices.length === 0) return;
+    const perToolMax = Math.max(700, Math.floor((maxTotalChars * 0.55) / toolIndices.length));
+    for (const idx of toolIndices) {
+      const c = messages[idx].content || '';
+      if (c.length > perToolMax) {
+        messages[idx].content = `${c.slice(0, perToolMax)}...[resumido]`;
+      }
+    }
+  };
+
   for (let step = 0; step < 7; step++) {
     let assistantMsg: ChatMessage | null = null;
     let lastErr = '';
+    compactMessages(13000);
 
     for (let attempt = 0; attempt < 2 && !assistantMsg; attempt++) {
       if (attempt > 0) {
@@ -1097,6 +1114,10 @@ async function runAgentTurn(input: {
         } else {
           const errBody = await res.text().catch(() => '');
           lastErr = `Groq HTTP ${res.status} (${model}): ${errBody.slice(0, 140)}`;
+          if (res.status === 413) {
+            compactMessages(7000);
+            continue;
+          }
           const isToolValidation =
             res.status === 400 &&
             (errBody.includes('Tool call validation') || errBody.includes('tool_use_failed'));
@@ -1353,7 +1374,7 @@ async function runAgentTurn(input: {
         role: 'tool',
         tool_call_id: tc.id,
         name: fnName,
-        content: JSON.stringify(toolOutput).slice(0, 4500),
+        content: JSON.stringify(toolOutput).slice(0, 2800),
       });
     }
   }
@@ -1431,9 +1452,8 @@ export async function handleAutomationGroupCommand(input: {
 
   if (messageId) {
     const seenKey = `${SEEN_KEY_PREFIX}${messageId}`;
-    const alreadySeen = await redis.get(seenKey);
-    if (alreadySeen) return false;
-    await redis.set(seenKey, '1', 'EX', 60 * 10);
+    const acquired = await redis.set(seenKey, '1', 'EX', 86400, 'NX');
+    if (!acquired) return false;
   }
 
   let commandText = trimmed;
