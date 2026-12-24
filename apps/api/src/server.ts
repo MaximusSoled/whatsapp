@@ -2,9 +2,14 @@ import 'dotenv/config';
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import cookie from '@fastify/cookie';
+import helmet from '@fastify/helmet';
 import jwt from '@fastify/jwt';
+import rateLimit from '@fastify/rate-limit';
+import { ZodError } from 'zod';
+import { validateRuntimeEnv } from './lib/env.js';
 import { prisma } from './lib/prisma.js';
 import { redis } from './lib/redis.js';
+import { closeQueues } from './queues/queues.js';
 import { authRoutes } from './modules/auth/auth.routes.js';
 import { instancesRoutes } from './modules/instances/instances.routes.js';
 import { uazapiWebhookRoutes } from './modules/webhooks/uazapi.webhook.js';
@@ -21,24 +26,90 @@ import { uploadsRoutes } from './modules/uploads/uploads.routes.js';
 import { externalRoutes } from './modules/external/external.routes.js';
 import { followupsRoutes } from './modules/external/followups.routes.js';
 
+const env = validateRuntimeEnv();
+
 const app = Fastify({
-  logger: true,
-  bodyLimit: 25 * 1024 * 1024,
+  logger: {
+    level: process.env.LOG_LEVEL || 'info',
+    redact: {
+      paths: [
+        'req.headers.authorization',
+        'req.headers["x-api-key"]',
+        'req.headers["x-webhook-secret"]',
+        'req.headers.cookie',
+      ],
+      censor: '[REDACTED]',
+    },
+  },
+  trustProxy: env.trustProxy,
+  bodyLimit: 1 * 1024 * 1024, // 1MB global default; media routes opt into 25MB explicitly
+});
+
+await app.register(helmet, {
+  contentSecurityPolicy: false,
+  crossOriginResourcePolicy: { policy: 'cross-origin' },
+});
+
+await app.register(rateLimit, {
+  max: 240,
+  timeWindow: '1 minute',
+  allowList: (req) => req.url === '/health',
 });
 
 await app.register(cors, {
-  origin: process.env.WEB_URL || 'http://localhost:3000',
+  origin: env.corsOrigins.length === 1 ? env.corsOrigins[0] : env.corsOrigins,
   credentials: true,
 });
 
 await app.register(cookie);
 
 await app.register(jwt, {
-  secret: process.env.JWT_SECRET || 'dev_secret_change_in_production',
+  secret: env.jwtSecret,
   cookie: {
     cookieName: 'wa_token',
     signed: false,
   },
+});
+
+app.setErrorHandler((err: unknown, request, reply) => {
+  if (err instanceof ZodError) {
+    return reply.code(400).send({
+      error: 'Dados de entrada inválidos.',
+      details: err.flatten(),
+    });
+  }
+
+  if (err instanceof URIError) {
+    return reply.code(400).send({ error: 'Parâmetro de URL malformado.' });
+  }
+
+  const fastifyErr = err as { statusCode?: number; code?: string; message?: string };
+
+  if (fastifyErr?.code === 'P2025') {
+    return reply.code(404).send({ error: 'Recurso não encontrado.' });
+  }
+  if (fastifyErr?.code === 'P2002') {
+    return reply.code(409).send({ error: 'Registro duplicado.' });
+  }
+  if (fastifyErr?.code === 'P2003') {
+    return reply.code(400).send({ error: 'Referência inválida.' });
+  }
+
+  const statusCode =
+    typeof fastifyErr?.statusCode === 'number' && fastifyErr.statusCode >= 400 && fastifyErr.statusCode < 600
+      ? fastifyErr.statusCode
+      : 500;
+
+  if (statusCode >= 500) {
+    request.log.error({ err }, 'Unhandled server error');
+    return reply.code(statusCode).send({
+      error: 'Erro interno no servidor.',
+    });
+  }
+
+  return reply.code(statusCode).send({
+    error: fastifyErr?.message || 'Requisição inválida.',
+  });
 });
 
 app.get('/health', async (_request, reply) => {
@@ -86,10 +157,25 @@ await app.register(uploadsRoutes);
 await app.register(externalRoutes);
 await app.register(followupsRoutes);
 
-const port = Number(process.env.PORT || 3333);
+let shuttingDown = false;
+async function gracefulShutdown(signal: string) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  app.log.info({ signal }, 'Graceful shutdown initiated');
+  try {
+    await app.close();
+  } catch (err) {
+    app.log.error({ err }, 'Error closing Fastify server');
+  }
+  await Promise.allSettled([closeQueues(), prisma.$disconnect(), redis.quit()]);
+  process.exit(0);
+}
+
+process.on('SIGTERM', () => void gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => void gracefulShutdown('SIGINT'));
 
 try {
-  await app.listen({ port, host: '0.0.0.0' });
+  await app.listen({ port: env.port, host: '0.0.0.0' });
 } catch (err) {
   app.log.error(err);
   process.exit(1);

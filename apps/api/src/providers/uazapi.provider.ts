@@ -1,3 +1,4 @@
+import { fetchWithTimeout } from '../lib/http.js';
 import type {
   ConnectResult,
   CreateGroupInput,
@@ -32,14 +33,18 @@ export class UazapiProvider implements WhatsAppProvider {
       body?: unknown;
     } = {},
   ): Promise<T> {
-    const response = await fetch(`${this.baseUrl}${path}`, {
-      method: options.method || 'GET',
-      headers: {
-        'Content-Type': 'application/json',
-        ...options.headers,
+    const response = await fetchWithTimeout(
+      `${this.baseUrl}${path}`,
+      {
+        method: options.method || 'GET',
+        headers: {
+          'Content-Type': 'application/json',
+          ...options.headers,
+        },
+        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
       },
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-    });
+      20_000,
+    );
 
     const text = await response.text();
     let data: unknown = {};

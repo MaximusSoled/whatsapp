@@ -5,6 +5,7 @@ import { EvolutionProvider } from '../../providers/evolution.provider.js';
 import { startFunnelExecution, stepFunnelExecution } from '../funnels/funnel-engine.js';
 import { extractTrackingFromMessage, trackLeadEvent } from '../leads/tracking.service.js';
 import { AUTOMATION_GROUP_JID, handleAutomationGroupCommand } from '../external/group-command.service.js';
+import { verifyWebhookSecret } from './webhook-auth.js';
 
 interface EvolutionWebhookPayload {
   event?: string;
@@ -36,18 +37,36 @@ const URL_REGEX = /(https?:\/\/|chat\.whatsapp\.com\/|wa\.me\/)/i;
 
 export async function evolutionWebhookRoutes(app: FastifyInstance) {
   app.post('/api/webhooks/evolution', async (request, reply) => {
+    if (!verifyWebhookSecret(request, reply, ['EVOLUTION_WEBHOOK_SECRET'])) {
+      return;
+    }
+
     const body = (request.body || {}) as EvolutionWebhookPayload;
     const event = (body.event || '').toLowerCase();
-    const instanceName = body.instance || '';
+    const instanceName = (body.instance || '').trim();
     const data = body.data || {};
+
+    if (!instanceName) {
+      return reply.code(200).send({ ignored: true, reason: 'missing_instance' });
+    }
+
+    const registeredInstance = await prisma.instance.findFirst({
+      where: { apiToken: instanceName, provider: 'evolution' },
+      select: { id: true, apiToken: true },
+    });
+
+    if (!registeredInstance) {
+      app.log.warn({ event, instanceName }, 'Ignoring Evolution webhook for unregistered instance');
+      return reply.code(200).send({ ignored: true, reason: 'unknown_instance' });
+    }
 
     app.log.info({ event, instanceName }, 'Received Evolution webhook');
 
     // 1. Connection status sync
-    if (instanceName && (event.includes('connection') || data.state)) {
+    if (event.includes('connection') || data.state) {
       const isConnected = data.state === 'open';
-      await prisma.instance.updateMany({
-        where: { apiToken: instanceName },
+      await prisma.instance.update({
+        where: { id: registeredInstance.id },
         data: {
           status: isConnected ? 'connected' : data.state === 'connecting' ? 'qr_pending' : 'disconnected',
           lastSeenAt: isConnected ? new Date() : undefined,

@@ -216,7 +216,12 @@ export async function cancelFunnelExecutionJobs(executionId: string) {
   }
 }
 
-export async function startFunnelExecution(funnelId: string, contactId: string, instanceId?: string) {
+export async function startFunnelExecution(
+  funnelId: string,
+  contactId: string,
+  instanceId?: string,
+  subfunnelDepth = 0,
+) {
   const funnel = await prisma.funnel.findUnique({
     where: { id: funnelId },
     include: { nodes: true, edges: true },
@@ -232,7 +237,11 @@ export async function startFunnelExecution(funnelId: string, contactId: string, 
       contactId,
       currentNodeId: startNode.id,
       status: 'running',
-      context: resolvedInstanceId ? { instanceId: resolvedInstanceId } : {},
+      context: {
+        ...(resolvedInstanceId ? { instanceId: resolvedInstanceId } : {}),
+        stepCount: 0,
+        subfunnelDepth,
+      },
     },
   });
 
@@ -261,6 +270,26 @@ export async function stepFunnelExecution(
   ) {
     return;
   }
+
+  const rawCtx = ((execution.context || {}) as Record<string, unknown>);
+  const stepCount = Number(rawCtx.stepCount || 0);
+  if (stepCount >= 100) {
+    await prisma.funnelExecution.update({
+      where: { id: execution.id },
+      data: {
+        status: 'failed',
+        context: { ...rawCtx, error: 'Limite máximo de 100 passos atingido (possível loop no funil).' },
+      },
+    });
+    return;
+  }
+
+  await prisma.funnelExecution.update({
+    where: { id: execution.id },
+    data: {
+      context: { ...rawCtx, stepCount: stepCount + 1 },
+    },
+  });
 
   const nodes = execution.funnel.nodes as unknown as FunnelNodeRecord[];
   const edges = execution.funnel.edges as unknown as FunnelEdgeRecord[];
@@ -632,28 +661,44 @@ export async function stepFunnelExecution(
   } else if (currentNode.type === 'webhook') {
     const url = String(currentNode.data.webhookUrl || '').trim();
     if (url) {
-      await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          funnelId: execution.funnelId,
-          executionId: execution.id,
-          contact: execution.contact,
-        }),
-        signal: AbortSignal.timeout(10000),
-      }).catch(() => {});
+      try {
+        const { assertSafeExternalUrl } = await import('../../lib/url-safety.js');
+        await assertSafeExternalUrl(url, { allowHttp: false });
+        await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            funnelId: execution.funnelId,
+            executionId: execution.id,
+            contact: {
+              id: execution.contact.id,
+              phone: execution.contact.phone,
+              name: execution.contact.name,
+              email: execution.contact.email,
+              tags: execution.contact.tags,
+              customFields: execution.contact.customFields,
+            },
+          }),
+          redirect: 'error',
+          signal: AbortSignal.timeout(10000),
+        });
+      } catch {
+        // Blocked unsafe URL or network timeout — fail silently without crashing funnel
+      }
     }
   } else if (currentNode.type === 'subfunnel') {
     const targetFunnelId = String(currentNode.data.targetFunnelId || '').trim();
+    const depth = Number(ctx.subfunnelDepth || 0);
     await prisma.funnelExecution.update({
       where: { id: execution.id },
       data: { status: 'completed' },
     });
-    if (targetFunnelId) {
+    if (targetFunnelId && depth < 5) {
       await startFunnelExecution(
         targetFunnelId,
         execution.contactId,
         ctx.instanceId ? String(ctx.instanceId) : undefined,
+        depth + 1,
       );
     }
     return;

@@ -4,6 +4,7 @@ import { renderMessageTemplate } from '../../lib/text-utils.js';
 import { UazapiProvider } from '../../providers/uazapi.provider.js';
 import { startFunnelExecution, stepFunnelExecution } from '../funnels/funnel-engine.js';
 import { extractTrackingFromMessage, trackLeadEvent } from '../leads/tracking.service.js';
+import { verifyWebhookSecret } from './webhook-auth.js';
 
 interface UazapiWebhookPayload {
   event?: string;
@@ -38,21 +39,39 @@ const URL_REGEX = /(https?:\/\/|chat\.whatsapp\.com\/|wa\.me\/)/i;
 
 export async function uazapiWebhookRoutes(app: FastifyInstance) {
   app.post('/api/webhooks/uazapi', async (request, reply) => {
+    if (!verifyWebhookSecret(request, reply, ['UAZAPI_WEBHOOK_SECRET'])) {
+      return;
+    }
+
     const body = (request.body || {}) as UazapiWebhookPayload;
     const eventType = (body.EventType || body.event || '').toLowerCase();
-    const token = body.token || body.instance?.token;
+    const token = (body.token || body.instance?.token || '').trim();
 
-    app.log.info({ eventType, hasToken: Boolean(token) }, 'Received Uazapi webhook');
+    if (!token) {
+      return reply.code(200).send({ ignored: true, reason: 'missing_token' });
+    }
+
+    const registeredInstance = await prisma.instance.findFirst({
+      where: { apiToken: token, provider: 'uazapi' },
+      select: { id: true },
+    });
+
+    if (!registeredInstance) {
+      app.log.warn({ eventType }, 'Ignoring Uazapi webhook for unregistered token');
+      return reply.code(200).send({ ignored: true, reason: 'unknown_instance' });
+    }
+
+    app.log.info({ eventType, instanceId: registeredInstance.id }, 'Received Uazapi webhook');
 
     // 1. Connection status sync
-    if (token && (eventType.includes('connection') || body.status || body.instance?.status)) {
+    if (eventType.includes('connection') || body.status || body.instance?.status) {
       const isConnected =
         Boolean(body.status?.connected) ||
         Boolean(body.status?.loggedIn) ||
         body.instance?.status === 'connected';
 
-      await prisma.instance.updateMany({
-        where: { apiToken: token },
+      await prisma.instance.update({
+        where: { id: registeredInstance.id },
         data: {
           status: isConnected ? 'connected' : 'disconnected',
           phoneNumber: body.instance?.owner,

@@ -247,7 +247,7 @@ export async function funnelsRoutes(app: FastifyInstance) {
 
     const idMap = new Map<string, string>();
     for (const n of existing.nodes) {
-      idMap.set(n.id, `n_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`);
+      idMap.set(n.id, crypto.randomUUID());
     }
 
     const copy = await prisma.funnel.create({
@@ -255,6 +255,10 @@ export async function funnelsRoutes(app: FastifyInstance) {
         name: `${existing.name} (Cópia)`,
         folder: existing.folder,
         campaignId: existing.campaignId,
+        instanceId: existing.instanceId,
+        productFilter: existing.productFilter,
+        priority: existing.priority,
+        webhookToken: crypto.randomBytes(32).toString('hex'),
         triggerType: existing.triggerType,
         triggerKey: existing.triggerKey,
         active: false,
@@ -288,13 +292,15 @@ export async function funnelsRoutes(app: FastifyInstance) {
       name?: string;
       instanceId?: string;
     };
-    if (!phone) return reply.code(400).send({ error: 'Informe o telefone do contato' });
+    const cleanPhone = String(phone || '').replace(/\D/g, '');
+    if (cleanPhone.length < 8 || cleanPhone.length > 20) {
+      return reply.code(400).send({ error: 'Informe um telefone válido para o contato' });
+    }
 
-    const cleanPhone = phone.replace(/\D/g, '');
     const contact = await prisma.contact.upsert({
       where: { phone: cleanPhone },
-      update: { ...(name ? { name } : {}) },
-      create: { phone: cleanPhone, name },
+      update: { ...(name ? { name: String(name).slice(0, 120) } : {}) },
+      create: { phone: cleanPhone, name: name ? String(name).slice(0, 120) : undefined },
     });
 
     const execution = await startFunnelExecution(id, contact.id, instanceId);
@@ -302,9 +308,17 @@ export async function funnelsRoutes(app: FastifyInstance) {
     return { execution };
   });
 
-  app.delete('/api/funnels/:id', async (request) => {
+  app.delete('/api/funnels/:id', async (request, reply) => {
     const { id } = request.params as { id: string };
-    await prisma.funnel.delete({ where: { id } }).catch(() => null);
+    const existing = await prisma.funnel.findUnique({
+      where: { id },
+      include: { executions: { where: { status: { in: ['running', 'waiting_delay', 'waiting_reply', 'paused'] } }, select: { id: true } } },
+    });
+    if (!existing) {
+      return reply.code(404).send({ error: 'Funil não encontrado' });
+    }
+    await Promise.all(existing.executions.map((e) => cancelFunnelExecutionJobs(e.id)));
+    await prisma.funnel.delete({ where: { id } });
     return { ok: true };
   });
 }

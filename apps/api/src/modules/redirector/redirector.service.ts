@@ -34,6 +34,10 @@ export function selectNextAvailableGroup(
   );
 }
 
+function clickHashKey(slug: string): string {
+  return `redirect_clicks:${slug}`;
+}
+
 export async function refreshRedirectCache(slug: string): Promise<CachedRedirectPayload | null> {
   const link = await prisma.redirectLink.findUnique({
     where: { slug },
@@ -49,7 +53,7 @@ export async function refreshRedirectCache(slug: string): Promise<CachedRedirect
   });
 
   if (!link || !link.active) {
-    await redis.del(`redirect:${slug}`);
+    await redis.del(`redirect:${slug}`, clickHashKey(slug));
     return null;
   }
 
@@ -70,7 +74,28 @@ export async function refreshRedirectCache(slug: string): Promise<CachedRedirect
   };
 
   await redis.set(`redirect:${slug}`, JSON.stringify(payload), 'EX', 60);
+  await redis.del(clickHashKey(slug));
   return payload;
+}
+
+export async function getAllowedRedirectUrls(slug: string): Promise<string[]> {
+  let payload: CachedRedirectPayload | null = null;
+  const cached = await redis.get(`redirect:${slug}`);
+  if (cached) {
+    try {
+      payload = JSON.parse(cached) as CachedRedirectPayload;
+    } catch {
+      payload = null;
+    }
+  }
+  if (!payload) {
+    payload = await refreshRedirectCache(slug);
+  }
+  if (!payload) return [];
+
+  const urls = payload.groups.map((g) => g.inviteUrl).filter(Boolean);
+  if (payload.fallbackUrl) urls.push(payload.fallbackUrl);
+  return urls;
 }
 
 export async function resolveRedirectTarget(slug: string): Promise<string | null> {
@@ -78,21 +103,36 @@ export async function resolveRedirectTarget(slug: string): Promise<string | null
   const cached = await redis.get(`redirect:${slug}`);
 
   if (cached) {
-    payload = JSON.parse(cached) as CachedRedirectPayload;
-  } else {
+    try {
+      payload = JSON.parse(cached) as CachedRedirectPayload;
+    } catch {
+      payload = null;
+    }
+  }
+  if (!payload) {
     payload = await refreshRedirectCache(slug);
   }
 
   if (!payload) return null;
 
-  const group = selectNextAvailableGroup(payload.groups);
+  // Apply atomic Redis click deltas so concurrent spikes never lose increments
+  const deltas = await redis.hgetall(clickHashKey(slug)).catch(() => ({} as Record<string, string>));
+  const hydratedGroups = payload.groups.map((g) => ({
+    ...g,
+    clickCount: g.clickCount + Number(deltas[g.id] || 0),
+  }));
+
+  const group = selectNextAvailableGroup(hydratedGroups);
   const targetUrl = group?.inviteUrl || payload.fallbackUrl;
   if (!targetUrl) return null;
 
   if (group) {
-    // Update in-memory/Redis click count immediately so traffic spikes rotate accurately
-    group.clickCount += 1;
-    await redis.set(`redirect:${slug}`, JSON.stringify(payload), 'EX', 60);
+    await redis
+      .multi()
+      .hincrby(clickHashKey(slug), group.id, 1)
+      .expire(clickHashKey(slug), 120)
+      .exec()
+      .catch(() => {});
   }
 
   // Track click in Postgres asynchronously without blocking the 302 redirect
