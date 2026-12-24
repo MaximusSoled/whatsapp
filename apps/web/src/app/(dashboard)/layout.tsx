@@ -34,23 +34,30 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const [liveRuns, setLiveRuns] = useState(0);
 
   useEffect(() => {
+    let active = true;
     apiFetch('/api/auth/me')
       .then(() => {
+        if (!active) return;
         setChecking(false);
-        return apiFetch<{
+        apiFetch<{
           campaigns: SidebarCampaign[];
           summary: { running: number; waitingReply: number };
-        }>('/api/analytics/dashboard');
-      })
-      .then((data) => {
-        if (data) {
-          setCampaigns(data.campaigns || []);
-          setLiveRuns((data.summary?.running || 0) + (data.summary?.waitingReply || 0));
-        }
+        }>('/api/analytics/dashboard')
+          .then((data) => {
+            if (!active || !data) return;
+            setCampaigns(data.campaigns || []);
+            setLiveRuns((data.summary?.running || 0) + (data.summary?.waitingReply || 0));
+          })
+          .catch(() => {
+            // Non-fatal: keep session alive even if sidebar metrics fail transiently
+          });
       })
       .catch(() => {
-        router.push('/login');
+        if (active) router.push('/login');
       });
+    return () => {
+      active = false;
+    };
   }, [router]);
 
   async function handleLogout() {
@@ -80,11 +87,21 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         <span className="text-sm font-semibold tracking-tight text-zinc-100">ZapLaunch</span>
         <button
           onClick={() => setSidebarOpen(!sidebarOpen)}
+          aria-label={sidebarOpen ? 'Fechar menu lateral' : 'Abrir menu lateral'}
           className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-800"
         >
           {sidebarOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
         </button>
       </div>
+
+      {/* Mobile Backdrop */}
+      {sidebarOpen && (
+        <div
+          onClick={() => setSidebarOpen(false)}
+          className="fixed inset-0 z-30 bg-black/60 backdrop-blur-xs md:hidden"
+          aria-hidden="true"
+        />
+      )}
 
       {/* Linear / Paperclip-inspired Sidebar */}
       <aside

@@ -82,7 +82,7 @@ export default function LeadsPage() {
     (cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
   const originUrl = typeof window !== 'undefined' ? window.location.origin : 'https://seudominio.com';
-  const generatedUtmLink = `${originUrl.replace(':3000', ':3333')}/g/${utmSlug}?utm_source=${encodeURIComponent(utmSource)}&utm_medium=${encodeURIComponent(utmMedium)}&utm_campaign=${encodeURIComponent(utmCampaign)}&utm_content=${encodeURIComponent(utmContent)}`;
+  const generatedUtmLink = `${originUrl.replace(':3000', ':3333')}/g/${encodeURIComponent(utmSlug)}?utm_source=${encodeURIComponent(utmSource)}&utm_medium=${encodeURIComponent(utmMedium)}&utm_campaign=${encodeURIComponent(utmCampaign)}&utm_content=${encodeURIComponent(utmContent)}`;
 
   const pixelSnippet = `<script>
 (function(){

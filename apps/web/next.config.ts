@@ -4,6 +4,8 @@ const internalApiUrl = process.env.INTERNAL_API_URL || 'http://127.0.0.1:3333';
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  output: 'standalone',
+  poweredByHeader: false,
   async rewrites() {
     return [
       {
