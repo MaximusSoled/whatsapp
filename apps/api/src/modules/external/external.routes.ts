@@ -1,10 +1,17 @@
-import crypto from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { timingSafeStringEqual } from '../../lib/crypto.js';
 import { prisma } from '../../lib/prisma.js';
+import { isValidHttpUrl } from '../../lib/url-safety.js';
 import { getProvider } from '../../providers/provider.factory.js';
 import { EvolutionProvider } from '../../providers/evolution.provider.js';
 import { analyzeAzaGroups, getAzaTeamReport, runScheduledAzaMonitor } from './aza-monitor.service.js';
+import {
+  getAzaMonitorSettings,
+  getAzaWhitelist,
+  removeAzaClient,
+  upsertAzaClient,
+} from './aza-whitelist.service.js';
 import {
   cancelFollowupTask,
   createFollowupTask,
@@ -18,13 +25,6 @@ import {
   pollAutomationGroupCommands,
 } from './group-command.service.js';
 
-function safeEqual(a: string, b: string): boolean {
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
-}
-
 async function externalAuthenticate(request: FastifyRequest, reply: FastifyReply) {
   const expectedKey = (process.env.EXTERNAL_API_KEY || '').trim();
   const headerKey = String(request.headers['x-api-key'] || '').trim();
@@ -33,7 +33,11 @@ async function externalAuthenticate(request: FastifyRequest, reply: FastifyReply
     ? authHeader.slice(7).trim()
     : '';
 
-  if (expectedKey && ((headerKey && safeEqual(headerKey, expectedKey)) || (bearerToken && safeEqual(bearerToken, expectedKey)))) {
+  if (
+    expectedKey &&
+    ((headerKey && timingSafeStringEqual(headerKey, expectedKey)) ||
+      (bearerToken && timingSafeStringEqual(bearerToken, expectedKey)))
+  ) {
     return;
   }
 
@@ -47,11 +51,13 @@ async function externalAuthenticate(request: FastifyRequest, reply: FastifyReply
   }
 }
 
+const httpUrlSchema = z.string().url().refine(isValidHttpUrl, 'Apenas URLs http:// ou https:// são permitidas');
+
 const sendMessageSchema = z.object({
   to: z.string().min(4),
   text: z.string().min(1).optional(),
-  mediaUrl: z.string().url().optional(),
-  imageUrl: z.string().url().optional(),
+  mediaUrl: httpUrlSchema.optional(),
+  imageUrl: httpUrlSchema.optional(),
   imageBase64: z.string().min(16).optional(),
   mediaBase64: z.string().min(16).optional(),
   mediaType: z.enum(['image', 'video', 'audio', 'ptt', 'document']).default('image'),
@@ -132,7 +138,10 @@ export async function externalRoutes(app: FastifyInstance) {
     }
   });
 
-  app.post('/api/external/send-message', async (request, reply) => {
+  app.post(
+    '/api/external/send-message',
+    { bodyLimit: 25 * 1024 * 1024 },
+    async (request, reply) => {
     const parsed = sendMessageSchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.code(400).send({ error: parsed.error.flatten() });
@@ -349,9 +358,48 @@ export async function externalRoutes(app: FastifyInstance) {
         messages,
       };
     } catch (err) {
+      request.log.error({ err }, 'Failed to fetch external WhatsApp messages');
       return reply.code(502).send({
-        error: err instanceof Error ? err.message : 'Erro ao buscar mensagens do WhatsApp',
+        error: 'Erro ao buscar mensagens do WhatsApp',
       });
     }
+  });
+
+  app.get('/api/external/aza-whitelist', async () => {
+    const [clients, settings] = await Promise.all([
+      getAzaWhitelist(true),
+      getAzaMonitorSettings(),
+    ]);
+    return { ok: true, count: clients.length, clients, settings };
+  });
+
+  app.post('/api/external/aza-whitelist', async (request, reply) => {
+    const schema = z.object({
+      groupJid: z.string().min(5).max(120),
+      name: z.string().min(1).max(120),
+      groupName: z.string().max(160).optional(),
+      adAccountId: z.string().max(64).optional(),
+      crm: z.enum(['Kinbox', 'Rise Ops']).optional(),
+      crmEnvVar: z.string().max(80).optional(),
+      active: z.boolean().optional(),
+    });
+    const parsed = schema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error.flatten() });
+    }
+    const client = await upsertAzaClient(parsed.data);
+    return reply.code(201).send({ ok: true, client });
+  });
+
+  app.delete('/api/external/aza-whitelist/:groupJid', async (request, reply) => {
+    let groupJid: string;
+    try {
+      groupJid = decodeURIComponent((request.params as { groupJid: string }).groupJid);
+    } catch {
+      return reply.code(400).send({ error: 'groupJid malformado' });
+    }
+    const removed = await removeAzaClient(groupJid);
+    if (!removed) return reply.code(404).send({ error: 'Grupo não encontrado na Whitelist' });
+    return { ok: true };
   });
 }

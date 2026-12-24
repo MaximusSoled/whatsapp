@@ -1,3 +1,4 @@
+import { fetchWithTimeout } from '../lib/http.js';
 import type {
   ConnectResult,
   CreateGroupInput,
@@ -25,18 +26,22 @@ export class MetaCloudProvider implements WhatsAppProvider {
 
   private async request<T>(accessToken: string, body: unknown): Promise<T> {
     const url = `https://graph.facebook.com/${this.apiVersion}/${this.phoneNumberId}/messages`;
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
+    const response = await fetchWithTimeout(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
       },
-      body: JSON.stringify(body),
-    });
+      20_000,
+    );
 
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
-      throw new Error(`Meta Cloud API HTTP ${response.status}: ${JSON.stringify(data)}`);
+      throw new Error(`Meta Cloud API HTTP ${response.status}: ${JSON.stringify(data).slice(0, 300)}`);
     }
     return data as T;
   }

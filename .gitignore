@@ -1,29 +1,31 @@
-
-
-# Environment & Secrets (AIOX)
+# Environment & Secrets
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 *.key
 *.pem
 
-# Dependencies (AIOX)
+# Dependencies
 node_modules/
-node_modules
 
-# Build & Logs (AIOX)
+# Build, TypeScript Cache & Logs
 dist/
 build/
+*.tsbuildinfo
 *.log
 logs/
 
-# IDE & OS (AIOX)
+# Runtime Uploads
+apps/api/uploads/*
+!apps/api/uploads/.gitkeep
+
+# IDE & OS
 .DS_Store
 Thumbs.db
 .idea/
 *.swp
 
-# AIOX Local (AIOX)
+# Local Tooling
 .aiox-core/local/
 .claude/settings.local.json
 .aiox/install-log.txt

@@ -521,7 +521,13 @@ export default function FunnelEditorPage() {
     nodeId: string,
     history: Array<{ from: 'bot' | 'user'; text: string }>,
     reply?: string,
+    depth = 0,
   ) {
+    if (depth >= 40) {
+      setSimMessages([...history, { from: 'bot', text: '⚠️ Loop detectado no fluxo (limite de 40 passos atingido).' }]);
+      setSimNodeId(null);
+      return;
+    }
     const current = nodes.find((n) => n.id === nodeId);
     if (!current) {
       setSimMessages([...history, { from: 'bot', text: '✅ Fim do fluxo.' }]);
@@ -618,7 +624,7 @@ export default function FunnelEditorPage() {
       nextEdge = outgoing.find((e) => e.sourceHandle === (matched ? 'true' : 'false')) || outgoing[0];
     }
 
-    advanceSimulator(nextEdge.target, nextHistory, reply);
+    advanceSimulator(nextEdge.target, nextHistory, reply, depth + 1);
   }
 
   function sendSimReply(e: React.FormEvent) {

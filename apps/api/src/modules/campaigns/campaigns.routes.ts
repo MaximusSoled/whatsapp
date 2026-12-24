@@ -1,11 +1,15 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma } from '../../lib/prisma.js';
+import { sanitizeCsvCell } from '../../lib/text-utils.js';
+import { isValidHttpUrl } from '../../lib/url-safety.js';
 import { authenticate } from '../auth/auth.guard.js';
 import { groupOpsQueue } from '../../queues/queues.js';
 import { refreshRedirectCache } from '../redirector/redirector.service.js';
 import { getProvider } from '../../providers/provider.factory.js';
 import { EvolutionProvider } from '../../providers/evolution.provider.js';
+
+const httpUrlSchema = z.string().url().refine(isValidHttpUrl, 'Apenas URLs http:// ou https:// são permitidas');
 
 const createCampaignSchema = z.object({
   name: z.string().min(2).max(100),
@@ -13,7 +17,7 @@ const createCampaignSchema = z.object({
   maxMembersPerGroup: z.number().int().min(10).max(1024).default(1000),
   maxClicksPerGroup: z.number().int().min(10).max(10000).default(1800),
   slug: z.string().min(2).max(60).regex(/^[a-z0-9-]+$/i).optional(),
-  fallbackUrl: z.string().url().optional(),
+  fallbackUrl: httpUrlSchema.optional(),
   welcomeMessage: z.string().optional(),
   goodbyeMessage: z.string().optional(),
   antiSpamEnabled: z.boolean().default(false),
@@ -34,7 +38,7 @@ const batchCreateGroupsSchema = z.object({
   count: z.number().int().min(1).max(100),
   startIndex: z.number().int().min(1).default(1),
   description: z.string().max(512).optional(),
-  photoUrl: z.string().url().optional(),
+  photoUrl: httpUrlSchema.optional(),
   announceOnlyAdmins: z.boolean().default(true),
   participants: z.array(z.string()).default([]),
 });
@@ -42,6 +46,17 @@ const batchCreateGroupsSchema = z.object({
 const batchActionSchema = z.object({
   action: z.enum(['open', 'close', 'rename', 'description', 'photo']),
   value: z.string().optional(),
+});
+
+const removeDuplicateSchema = z.object({
+  phone: z.string().min(5).max(40),
+  groupJid: z.string().min(5).max(120),
+});
+
+const updateListsSchema = z.object({
+  whitelistPhones: z.array(z.string().max(40)).max(500).optional(),
+  blacklistPhones: z.array(z.string().max(40)).max(500).optional(),
+  antiSpamEnabled: z.boolean().optional(),
 });
 
 export async function campaignsRoutes(app: FastifyInstance) {
@@ -370,7 +385,7 @@ export async function campaignsRoutes(app: FastifyInstance) {
       for (const phone of phones) {
         if (!seen.has(phone)) {
           seen.add(phone);
-          rows.push(`${phone},"${group.name.replace(/"/g, '""')}"`);
+          rows.push(`${sanitizeCsvCell(phone)},${sanitizeCsvCell(group.name)}`);
         }
       }
     }
@@ -412,14 +427,22 @@ export async function campaignsRoutes(app: FastifyInstance) {
 
   app.post('/api/campaigns/:id/duplicates/remove', async (request, reply) => {
     const { id } = request.params as { id: string };
-    const { phone, groupJid } = (request.body || {}) as { phone?: string; groupJid?: string };
-    if (!phone || !groupJid) return reply.code(400).send({ error: 'phone e groupJid obrigatórios' });
+    const parsed = removeDuplicateSchema.safeParse(request.body || {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'phone e groupJid obrigatórios' });
+    }
+    const { phone, groupJid } = parsed.data;
 
     const campaign = await prisma.campaign.findUnique({
       where: { id },
-      include: { instance: true },
+      include: { instance: true, groups: { select: { groupJid: true } } },
     });
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
+
+    const ownsGroup = campaign.groups.some((g) => g.groupJid === groupJid);
+    if (!ownsGroup) {
+      return reply.code(403).send({ error: 'Este grupo não pertence à campanha informada' });
+    }
 
     const provider = getProvider(campaign.instance.provider);
     await provider.removeGroupParticipant(campaign.instance.apiToken, groupJid, phone);
@@ -428,11 +451,11 @@ export async function campaignsRoutes(app: FastifyInstance) {
 
   app.patch('/api/campaigns/:id/lists', async (request, reply) => {
     const { id } = request.params as { id: string };
-    const { whitelistPhones, blacklistPhones, antiSpamEnabled } = (request.body || {}) as {
-      whitelistPhones?: string[];
-      blacklistPhones?: string[];
-      antiSpamEnabled?: boolean;
-    };
+    const parsed = updateListsSchema.safeParse(request.body || {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error.flatten() });
+    }
+    const { whitelistPhones, blacklistPhones, antiSpamEnabled } = parsed.data;
     const updated = await prisma.campaign.update({
       where: { id },
       data: {

@@ -1,6 +1,7 @@
 'use client';
 
 import { Handle, Position, type NodeProps } from '@xyflow/react';
+import { sanitizeImageUrl } from '@/lib/format';
 import {
   Zap,
   Mic,
@@ -128,12 +129,14 @@ function WhatsAppImageBubble({
   fileName?: string;
   caption?: string;
 }) {
+  const safeUrl = sanitizeImageUrl(fileUrl);
   return (
     <div className="ml-3 overflow-hidden rounded-lg rounded-tr-none bg-[#005c4b] p-1 text-[#e9edef] shadow-sm">
-      {fileUrl ? (
+      {safeUrl ? (
         <img
-          src={fileUrl}
+          src={safeUrl}
           alt={fileName || 'Imagem'}
+          referrerPolicy="no-referrer"
           className="h-28 w-full rounded-md object-cover"
         />
       ) : (

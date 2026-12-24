@@ -1,16 +1,21 @@
 import 'dotenv/config';
 import { Worker } from 'bullmq';
 import { prisma } from '../lib/prisma.js';
-import { redis } from '../lib/redis.js';
+import { createBullMqConnection, redis } from '../lib/redis.js';
 import { getProvider } from '../providers/provider.factory.js';
 import { refreshRedirectCache } from '../modules/redirector/redirector.service.js';
-import { blastQueue } from './queues.js';
+import { blastQueue, closeQueues } from './queues.js';
 import { formatMenuFallbackText, stepFunnelExecution } from '../modules/funnels/funnel-engine.js';
 import { runScheduledAzaMonitor } from '../modules/external/aza-monitor.service.js';
 import { processFollowupTasks } from '../modules/external/followup-tasks.service.js';
 import { pollAutomationGroupCommands } from '../modules/external/group-command.service.js';
 
-const connection = redis as never;
+const workerConnections = [
+  createBullMqConnection(),
+  createBullMqConnection(),
+  createBullMqConnection(),
+  createBullMqConnection(),
+];
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -119,7 +124,7 @@ export const groupOpsWorker = new Worker(
       }
     }
   },
-  { connection },
+  { connection: workerConnections[0] as never },
 );
 
 // 2. Meteoric Launch Scheduler Worker
@@ -204,7 +209,11 @@ export const schedulerWorker = new Worker(
         });
         const { schedulerQueue } = await import('./queues.js');
         const delay = Math.max(1000, nextDate.getTime() - Date.now());
-        await schedulerQueue.add('execute-scheduled', { scheduledActionId: nextAction.id }, { delay });
+        await schedulerQueue.add(
+          'execute-scheduled',
+          { scheduledActionId: nextAction.id },
+          { delay, jobId: `sched_${nextAction.id}` },
+        );
       }
     } catch (err) {
       await prisma.scheduledAction.update({
@@ -216,7 +225,7 @@ export const schedulerWorker = new Worker(
       });
     }
   },
-  { connection },
+  { connection: workerConnections[1] as never },
 );
 
 // 3. Anti-Ban 1x1 Broadcast Worker
@@ -238,8 +247,23 @@ export const blastWorker = new Worker(
       return;
     }
 
+    // Prevent concurrent workers from sending the same broadcast item twice
+    const itemLock = await redis.set(`lock:blast_item:${nextItem.id}`, '1', 'EX', 120, 'NX').catch(() => 'OK');
+    if (!itemLock) return;
+
     try {
       if (!nextItem.instance) throw new Error('Nenhuma instância atribuída');
+
+      // Enforce per-instance dailyLimit (anti-ban protection)
+      const dayKey = new Date().toISOString().slice(0, 10);
+      const dailyKey = `instance_daily:${nextItem.instance.id}:${dayKey}`;
+      const currentCount = Number((await redis.get(dailyKey).catch(() => '0')) || '0');
+      if (nextItem.instance.dailyLimit > 0 && currentCount >= nextItem.instance.dailyLimit) {
+        await prisma.broadcast.update({ where: { id: broadcastId }, data: { status: 'paused' } });
+        console.warn(`[Blast] Instance ${nextItem.instance.name} reached dailyLimit (${nextItem.instance.dailyLimit}); broadcast paused.`);
+        return;
+      }
+
       const provider = getProvider(nextItem.instance.provider);
       const payload = broadcast.messagePayload as Record<string, unknown>;
       const { renderMessageTemplate } = await import('../lib/text-utils.js');
@@ -281,6 +305,8 @@ export const blastWorker = new Worker(
         });
       }
 
+      await redis.multi().incr(dailyKey).expire(dailyKey, 60 * 60 * 36).exec().catch(() => {});
+
       await prisma.broadcastItem.update({
         where: { id: nextItem.id },
         data: { status: 'sent', sentAt: new Date() },
@@ -301,7 +327,7 @@ export const blastWorker = new Worker(
     const jitter = Math.floor(Math.random() * (max - min + 1)) + min;
     await blastQueue.add('process-broadcast', { broadcastId }, { delay: jitter });
   },
-  { connection },
+  { connection: workerConnections[2] as never },
 );
 
 // 4. Funnel Engine Worker
@@ -314,57 +340,107 @@ export const funnelWorker = new Worker(
     };
     await stepFunnelExecution(executionId, undefined, timeoutCheckNodeId);
   },
-  { connection },
+  { connection: workerConnections[3] as never },
 );
+
+const allWorkers = [groupOpsWorker, schedulerWorker, blastWorker, funnelWorker];
+for (const w of allWorkers) {
+  w.on('error', (err) => {
+    console.error(`[Worker:${w.name}] Error:`, err.message);
+  });
+  w.on('failed', (job, err) => {
+    console.error(`[Worker:${w.name}] Job ${job?.id ?? 'unknown'} failed:`, err.message);
+  });
+}
 
 console.log('BullMQ workers started: group-ops, scheduler, blast-1x1, funnel-engine');
 
+async function withDistributedLock(lockKey: string, ttlMs: number, fn: () => Promise<void>) {
+  const acquired = await redis.set(lockKey, '1', 'PX', ttlMs, 'NX').catch(() => null);
+  if (!acquired) return;
+  try {
+    await fn();
+  } finally {
+    await redis.del(lockKey).catch(() => {});
+  }
+}
+
+const timers: Array<ReturnType<typeof setInterval> | ReturnType<typeof setTimeout>> = [];
+
 // 5. AZA Group AI Monitor (runs every 10 min; enforces 40m business / 3h off-hours / immediate urgent)
 const AZA_MONITOR_INTERVAL_MS = 10 * 60 * 1000;
-const executeAzaMonitor = async () => {
-  try {
-    const res = await runScheduledAzaMonitor(false);
-    if ((res as { sent?: boolean }).sent) {
-      console.log('[AZA Monitor] Alert sent:', JSON.stringify({
-        urgentCount: (res as { urgentCount?: number }).urgentCount,
-        normalSent: (res as { normalSent?: boolean }).normalSent,
-      }));
+const executeAzaMonitor = () =>
+  void withDistributedLock('lock:worker:aza_monitor', 8 * 60 * 1000, async () => {
+    try {
+      const res = await runScheduledAzaMonitor(false);
+      if ((res as { sent?: boolean }).sent) {
+        console.log(
+          '[AZA Monitor] Alert sent:',
+          JSON.stringify({
+            urgentCount: (res as { urgentCount?: number }).urgentCount,
+            normalSent: (res as { normalSent?: boolean }).normalSent,
+          }),
+        );
+      }
+    } catch (err) {
+      console.error('[AZA Monitor] Failed:', err);
     }
-  } catch (err) {
-    console.error('[AZA Monitor] Failed:', err);
-  }
-};
+  });
 
-setTimeout(executeAzaMonitor, 30_000);
-setInterval(executeAzaMonitor, AZA_MONITOR_INTERVAL_MS);
+timers.push(setTimeout(executeAzaMonitor, 30_000));
+timers.push(setInterval(executeAzaMonitor, AZA_MONITOR_INTERVAL_MS));
 
 // 6. Flexible AI Follow-up Tasks (checks every 3 min for replies & sends natural follow-ups)
 const FOLLOWUP_CHECK_INTERVAL_MS = 3 * 60 * 1000;
-const executeFollowupCheck = async () => {
-  try {
-    const res = await processFollowupTasks();
-    if (res.answered > 0 || res.sent > 0) {
-      console.log('[Followup Tasks]', JSON.stringify(res));
+const executeFollowupCheck = () =>
+  void withDistributedLock('lock:worker:followups', 2 * 60 * 1000, async () => {
+    try {
+      const res = await processFollowupTasks();
+      if (res.answered > 0 || res.sent > 0) {
+        console.log('[Followup Tasks]', JSON.stringify(res));
+      }
+    } catch (err) {
+      console.error('[Followup Tasks] Failed:', err);
     }
-  } catch (err) {
-    console.error('[Followup Tasks] Failed:', err);
-  }
-};
+  });
 
-setTimeout(executeFollowupCheck, 20_000);
-setInterval(executeFollowupCheck, FOLLOWUP_CHECK_INTERVAL_MS);
+timers.push(setTimeout(executeFollowupCheck, 20_000));
+timers.push(setInterval(executeFollowupCheck, FOLLOWUP_CHECK_INTERVAL_MS));
 
 // 7. Automation Group Audio/Text Command Poller (every 15s, backup for Evolution webhook)
-const executeGroupCommandPoll = async () => {
-  try {
-    await pollAutomationGroupCommands();
-  } catch (err) {
-    console.error('[Group Command Poller] Failed:', err);
-  }
-};
+const executeGroupCommandPoll = () =>
+  void withDistributedLock('lock:worker:group_cmd_poll', 45_000, async () => {
+    try {
+      await pollAutomationGroupCommands();
+    } catch (err) {
+      console.error('[Group Command Poller] Failed:', err);
+    }
+  });
 
-setTimeout(executeGroupCommandPoll, 10_000);
-setInterval(executeGroupCommandPoll, 15_000);
+timers.push(setTimeout(executeGroupCommandPoll, 10_000));
+timers.push(setInterval(executeGroupCommandPoll, 15_000));
+
+let shuttingDown = false;
+async function gracefulShutdown(signal: string) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[Worker] Received ${signal}, shutting down gracefully...`);
+  for (const t of timers) {
+    clearInterval(t);
+    clearTimeout(t);
+  }
+  await Promise.allSettled([
+    ...allWorkers.map((w) => w.close()),
+    closeQueues(),
+    ...workerConnections.map((c) => c.quit()),
+    prisma.$disconnect(),
+    redis.quit(),
+  ]);
+  process.exit(0);
+}
+
+process.on('SIGTERM', () => void gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => void gracefulShutdown('SIGINT'));
 
 
 

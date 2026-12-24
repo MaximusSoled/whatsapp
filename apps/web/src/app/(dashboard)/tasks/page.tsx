@@ -15,12 +15,14 @@ import {
   RefreshCw,
   Search,
   Send,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Users,
   X,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
+import { AzaWhitelistManager } from '@/components/tasks/AzaWhitelistManager';
 
 interface WhatsAppGroupOption {
   groupJid: string;
@@ -102,7 +104,7 @@ export default function TasksPage() {
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  const [activeTab, setActiveTab] = useState<'followups' | 'aza'>('followups');
+  const [activeTab, setActiveTab] = useState<'followups' | 'aza' | 'whitelist'>('followups');
   const [taskFilter, setTaskFilter] = useState<'all' | 'active' | 'answered'>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -119,7 +121,7 @@ export default function TasksPage() {
   const [startHour, setStartHour] = useState(8);
   const [endHour, setEndHour] = useState(21);
   const [maxFollowups, setMaxFollowups] = useState(6);
-  const [alertGroupName, setAlertGroupName] = useState('TESTE AUTOMACAO');
+  const [alertGroupName, setAlertGroupName] = useState('');
 
   async function loadTasksAndGroups() {
     try {
@@ -129,6 +131,11 @@ export default function TasksPage() {
       ]);
       setTasks(tasksRes.tasks || []);
       setGroups(groupsRes.groups || []);
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao carregar tarefas de follow-up.',
+      });
     } finally {
       setLoading(false);
     }
@@ -139,6 +146,9 @@ export default function TasksPage() {
     try {
       const data = await apiFetch<AzaMonitorReport>('/api/aza-monitor');
       setMonitor(data);
+      if (data.alertGroupName) {
+        setAlertGroupName((prev) => prev || data.alertGroupName || '');
+      }
     } catch (err) {
       setFeedback({
         type: 'err',
@@ -210,7 +220,7 @@ export default function TasksPage() {
           groupNameMatch: matchText,
           groupJid: chosenGroup?.groupJid,
           topic: topic.trim(),
-          alertGroupName: alertGroupName.trim() || 'TESTE AUTOMACAO',
+          alertGroupName: alertGroupName.trim() || monitor?.alertGroupName || undefined,
           intervalMinutes: Number(intervalMinutes),
           firstFollowupMinutes: Number(firstFollowupMinutes),
           startHour: Number(startHour),
@@ -249,13 +259,22 @@ export default function TasksPage() {
   }
 
   async function handleToggle(id: string) {
-    await apiFetch(`/api/followups/${id}`, { method: 'PATCH' });
-    await loadTasksAndGroups();
+    try {
+      await apiFetch(`/api/followups/${id}`, { method: 'PATCH' });
+      await loadTasksAndGroups();
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Erro ao alterar status da tarefa.' });
+    }
   }
 
   async function handleDelete(id: string) {
-    await apiFetch(`/api/followups/${id}`, { method: 'DELETE' });
-    await loadTasksAndGroups();
+    if (!window.confirm('Deseja excluir esta tarefa de follow-up?')) return;
+    try {
+      await apiFetch(`/api/followups/${id}`, { method: 'DELETE' });
+      await loadTasksAndGroups();
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Erro ao excluir tarefa.' });
+    }
   }
 
   async function handleNotifyAzaNow() {
@@ -385,7 +404,7 @@ export default function TasksPage() {
             )}
           </div>
           <p className="mt-0.5 text-[11px] text-zinc-500">
-            Alerta em {monitor?.alertGroupName || 'TESTE AUTOMACAO'}
+            Alerta em {monitor?.alertGroupName || 'grupo configurado'}
           </p>
         </div>
       </div>
@@ -415,6 +434,17 @@ export default function TasksPage() {
                 {monitor.pendingGroups.length}
               </span>
             )}
+          </button>
+          <button
+            onClick={() => setActiveTab('whitelist')}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
+              activeTab === 'whitelist'
+                ? 'bg-zinc-800 text-zinc-100'
+                : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+            Grupos &amp; Whitelist
           </button>
         </div>
 
@@ -446,7 +476,7 @@ export default function TasksPage() {
               ))}
             </div>
           </div>
-        ) : (
+        ) : activeTab === 'aza' ? (
           <div className="flex items-center gap-2">
             <button
               onClick={loadMonitor}
@@ -465,11 +495,17 @@ export default function TasksPage() {
               Enviar Resumo no Grupo
             </button>
           </div>
-        )}
+        ) : null}
       </div>
 
       {/* Tab Content */}
-      {activeTab === 'followups' ? (
+      {activeTab === 'whitelist' ? (
+        <AzaWhitelistManager
+          connectedGroups={groups}
+          onFeedback={setFeedback}
+          onChanged={() => void loadMonitor()}
+        />
+      ) : activeTab === 'followups' ? (
         loading ? (
           <div className="rounded-2xl border border-zinc-800/80 bg-[#111114] p-8 text-center text-xs text-zinc-500">
             Carregando tarefas...
@@ -484,15 +520,10 @@ export default function TasksPage() {
             </h3>
             <p className="mt-1 max-w-md text-xs text-zinc-500">
               Crie uma tarefa para a IA cobrar alguém no grupo de forma natural, parar sozinha quando
-              responder e te avisar na hora em <span className="text-zinc-300">TESTE AUTOMACAO</span>.
+              responder e te avisar na hora no grupo de alertas configurado.
             </p>
             <button
-              onClick={() =>
-                openNewTaskModal({
-                  contact: 'Sara Renata',
-                  topic: 'pagamento da conta de anúncio que está travado',
-                })
-              }
+              onClick={() => openNewTaskModal()}
               className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -502,7 +533,10 @@ export default function TasksPage() {
         ) : (
           <div className="grid gap-3 md:grid-cols-2">
             {filteredTasks.map((task) => {
-              const progressPct = Math.min(100, Math.round((task.sentCount / task.maxFollowups) * 100));
+              const progressPct =
+                task.maxFollowups > 0
+                  ? Math.min(100, Math.round((task.sentCount / task.maxFollowups) * 100))
+                  : 0;
               return (
                 <div
                   key={task.id}

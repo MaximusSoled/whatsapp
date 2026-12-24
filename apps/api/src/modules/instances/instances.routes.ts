@@ -215,15 +215,23 @@ export async function instancesRoutes(app: FastifyInstance) {
       return reply.code(404).send({ error: 'Instância não encontrada' });
     }
 
+    let decodedJid: string;
+    try {
+      decodedJid = decodeURIComponent(groupJid);
+    } catch {
+      return reply.code(400).send({ error: 'groupJid malformado' });
+    }
+
     try {
       const phones = await getProvider(instance.provider).getGroupParticipants(
         instance.apiToken,
-        decodeURIComponent(groupJid),
+        decodedJid,
       );
       return { phones };
     } catch (err) {
+      request.log.error({ err, instanceId: id }, 'Failed to fetch group participants');
       return reply.code(502).send({
-        error: err instanceof Error ? err.message : 'Erro ao buscar participantes do grupo',
+        error: 'Erro ao buscar participantes do grupo',
       });
     }
   });

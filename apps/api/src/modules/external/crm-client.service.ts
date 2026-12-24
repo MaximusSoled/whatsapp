@@ -73,12 +73,17 @@ function parseArrayPayload(data: unknown): Array<Record<string, unknown>> {
 }
 
 async function fetchJsonWithBearer(url: string, token: string): Promise<{ ok: boolean; status: number; data: unknown }> {
-  const res = await fetch(url, {
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
+  const { fetchWithTimeout } = await import('../../lib/http.js');
+  const res = await fetchWithTimeout(
+    url,
+    {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
     },
-  });
+    20_000,
+  );
   const text = await res.text().catch(() => '');
   let parsed: unknown = null;
   try {

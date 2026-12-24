@@ -1,3 +1,4 @@
+import { fetchWithTimeout } from '../lib/http.js';
 import type {
   ConnectResult,
   CreateGroupInput,
@@ -24,20 +25,24 @@ export class EvolutionProvider implements WhatsAppProvider {
 
   private async request<T>(
     path: string,
-    options: { method?: string; body?: unknown } = {},
+    options: { method?: string; body?: unknown; timeoutMs?: number } = {},
   ): Promise<T> {
-    const res = await fetch(`${this.baseUrl}${path}`, {
-      method: options.method || 'GET',
-      headers: {
-        'Content-Type': 'application/json',
-        apikey: this.apiKey,
+    const res = await fetchWithTimeout(
+      `${this.baseUrl}${path}`,
+      {
+        method: options.method || 'GET',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: this.apiKey,
+        },
+        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
       },
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-    });
+      options.timeoutMs ?? 25_000,
+    );
 
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
-      throw new Error(`Evolution API ${res.status} on ${path}: ${errText}`);
+      throw new Error(`Evolution API ${res.status} on ${path}: ${errText.slice(0, 300)}`);
     }
 
     return (await res.json()) as T;
@@ -57,6 +62,7 @@ export class EvolutionProvider implements WhatsAppProvider {
     const webhookUrl = process.env.APP_PUBLIC_URL
       ? `${process.env.APP_PUBLIC_URL.replace(/\/$/, '')}/api/webhooks/evolution`
       : undefined;
+    const webhookSecret = (process.env.EVOLUTION_WEBHOOK_SECRET || '').trim();
 
     const data = await this.request<{
       instance?: { instanceName?: string; instanceId?: string };
@@ -73,6 +79,7 @@ export class EvolutionProvider implements WhatsAppProvider {
                 url: webhookUrl,
                 byEvents: false,
                 base64: false,
+                ...(webhookSecret ? { headers: { 'x-webhook-secret': webhookSecret } } : {}),
                 events: [
                   'CONNECTION_UPDATE',
                   'MESSAGES_UPSERT',

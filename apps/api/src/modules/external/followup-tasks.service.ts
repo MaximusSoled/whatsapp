@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import { normalizeText } from '../../lib/crypto.js';
+import { callGroqCompletion } from '../../lib/groq-client.js';
 import { prisma } from '../../lib/prisma.js';
 import { redis } from '../../lib/redis.js';
 import { EvolutionProvider } from '../../providers/evolution.provider.js';
@@ -8,7 +10,8 @@ import {
   type GroupMessageItem,
 } from './aza-monitor.service.js';
 
-const REDIS_KEY = 'zaplaunch:followup_tasks';
+const LEGACY_REDIS_KEY = 'zaplaunch:followup_tasks';
+const TASKS_HASH_KEY = 'zaplaunch:followup_tasks:hash';
 
 export interface FollowupTask {
   id: string;
@@ -46,13 +49,6 @@ export interface CreateFollowupInput {
   maxFollowups?: number;
 }
 
-function normalizeText(value: string): string {
-  return value
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toUpperCase();
-}
-
 function getBrazilHour(now = new Date()): number {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone: 'America/Sao_Paulo',
@@ -62,19 +58,59 @@ function getBrazilHour(now = new Date()): number {
   return Number(parts.find((p) => p.type === 'hour')?.value || '0');
 }
 
-async function loadTasks(): Promise<FollowupTask[]> {
-  const raw = await redis.get(REDIS_KEY);
-  if (!raw) return [];
+async function migrateLegacyTasksIfNeeded(): Promise<void> {
+  const count = await redis.hlen(TASKS_HASH_KEY).catch(() => 0);
+  if (count > 0) return;
+
+  const raw = await redis.get(LEGACY_REDIS_KEY).catch(() => null);
+  if (!raw) return;
   try {
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      const pipeline = redis.multi();
+      for (const task of parsed as FollowupTask[]) {
+        if (task?.id) {
+          pipeline.hset(TASKS_HASH_KEY, task.id, JSON.stringify(task));
+        }
+      }
+      await pipeline.exec();
+    }
   } catch {
-    return [];
+    // Ignore corrupt legacy data
   }
 }
 
+async function loadTasks(): Promise<FollowupTask[]> {
+  await migrateLegacyTasksIfNeeded();
+  const entries = await redis.hgetall(TASKS_HASH_KEY).catch(() => ({} as Record<string, string>));
+  const tasks: FollowupTask[] = [];
+  for (const val of Object.values(entries)) {
+    try {
+      tasks.push(JSON.parse(val) as FollowupTask);
+    } catch {
+      // Ignore corrupt item
+    }
+  }
+  return tasks.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+}
+
+async function saveSingleTask(task: FollowupTask): Promise<void> {
+  await redis.hset(TASKS_HASH_KEY, task.id, JSON.stringify(task));
+}
+
 async function saveTasks(tasks: FollowupTask[]): Promise<void> {
-  await redis.set(REDIS_KEY, JSON.stringify(tasks));
+  const pipeline = redis.multi();
+  const existingIds = new Set(await redis.hkeys(TASKS_HASH_KEY).catch(() => [] as string[]));
+  const nextIds = new Set(tasks.map((t) => t.id));
+  for (const oldId of existingIds) {
+    if (!nextIds.has(oldId)) {
+      pipeline.hdel(TASKS_HASH_KEY, oldId);
+    }
+  }
+  for (const task of tasks) {
+    pipeline.hset(TASKS_HASH_KEY, task.id, JSON.stringify(task));
+  }
+  await pipeline.exec();
 }
 
 async function getConnectedEvolution() {
@@ -95,78 +131,45 @@ async function generateHumanFollowup(
   recentMessages: GroupMessageItem[],
 ): Promise<string> {
   const attempt = task.sentCount + 1;
-  const groqKey = (process.env.GROQ_API_KEY || '').trim();
+  const transcript = recentMessages
+    .slice(0, 6)
+    .reverse()
+    .map((m) => `${m.fromMe ? 'Eu' : m.pushName || 'Cliente'}: ${m.text}`)
+    .join('\n');
 
-  if (groqKey) {
-    const transcript = recentMessages
-      .slice(0, 6)
-      .reverse()
-      .map((m) => `${m.fromMe ? 'Eu' : m.pushName || 'Cliente'}: ${m.text}`)
-      .join('\n');
+  const prompt = [
+    'Você é um gestor/atendente brasileiro mandando um follow-up curto e natural no WhatsApp de grupo.',
+    `Pessoa a cobrar: ${task.contactName}`,
+    `Assunto: ${task.topic}`,
+    `Tentativa de follow-up nº ${attempt}.`,
+    task.sentMessages.length > 0
+      ? `Mensagens já enviadas antes (NÃO repita a mesma frase): ${JSON.stringify(task.sentMessages)}`
+      : '',
+    '',
+    'Regras:',
+    '- Seja leve, educado, direto e humano (nada robótico, nada formal demais, sem "prezado", sem textão).',
+    '- Máximo 1 a 2 frases curtas.',
+    '- Pode variar o tom naturalmente entre as tentativas (ex: check-in rápido, lembrando sem pressa, perguntando se travou em algo).',
+    '- Responda APENAS o texto exato da mensagem, sem aspas.',
+    '',
+    'Últimas mensagens do grupo:',
+    transcript || '(sem histórico recente)',
+  ]
+    .filter(Boolean)
+    .join('\n');
 
-    const prompt = [
-      'Você é um gestor/atendente brasileiro mandando um follow-up curto e natural no WhatsApp de grupo.',
-      `Pessoa a cobrar: ${task.contactName}`,
-      `Assunto: ${task.topic}`,
-      `Tentativa de follow-up nº ${attempt}.`,
-      task.sentMessages.length > 0
-        ? `Mensagens já enviadas antes (NÃO repita a mesma frase): ${JSON.stringify(task.sentMessages)}`
-        : '',
-      '',
-      'Regras:',
-      '- Seja leve, educado, direto e humano (nada robótico, nada formal demais, sem "prezado", sem textão).',
-      '- Máximo 1 a 2 frases curtas.',
-      '- Pode variar o tom naturalmente entre as tentativas (ex: check-in rápido, lembrando sem pressa, perguntando se travou em algo).',
-      '- Responda APENAS o texto exato da mensagem, sem aspas.',
-      '',
-      'Últimas mensagens do grupo:',
-      transcript || '(sem histórico recente)',
-    ]
-      .filter(Boolean)
-      .join('\n');
-
-    const candidates = Array.from(
-      new Set([
-        ...(process.env.GROQ_MODEL ? [process.env.GROQ_MODEL.trim()] : []),
-        'openai/gpt-oss-20b',
-        'openai/gpt-oss-120b',
-        'qwen/qwen3.8-27b',
-      ]),
-    );
-
-    for (const model of candidates) {
-      try {
-        const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${groqKey}`,
-          },
-          body: JSON.stringify({
-            model,
-            messages: [{ role: 'user', content: prompt }],
-            temperature: 0.85,
-          }),
-        });
-        if (res.status === 404) continue;
-        if (!res.ok) break;
-        const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-        const text = data.choices?.[0]?.message?.content?.trim();
-        if (text && text.length >= 8) {
-          return text.replace(/^["']|["']$/g, '').trim();
-        }
-      } catch {
-        break;
-      }
-    }
+  const aiText = await callGroqCompletion({ prompt, temperature: 0.85 });
+  if (aiText && aiText.length >= 8) {
+    return aiText.replace(/^["']|["']$/g, '').trim();
   }
 
   const firstName = task.contactName.split(' ')[0] || task.contactName;
+  const topicSnippet = task.topic.trim().slice(0, 90);
   const fallbacks = [
-    `Oi ${firstName}, conseguiu dar uma olhada naquele pagamento da conta de anúncio?`,
-    `${firstName}, passando só pra ver se destravou o pagamento por aí ou se precisa de alguma ajuda minha 🙂`,
-    `E aí ${firstName}, alguma novidade sobre a conta de anúncio? Assim que resolver me dá um oi pra gente seguir`,
-    `Oi ${firstName}! Só lembrando daquela pendência da conta de anúncio pra não atrasar as campanhas por aí`,
+    `Oi ${firstName}, conseguiu dar uma olhada sobre ${topicSnippet}?`,
+    `${firstName}, passando só pra ver se deu tudo certo com ${topicSnippet} ou se precisa de alguma ajuda minha 🙂`,
+    `E aí ${firstName}, alguma novidade sobre ${topicSnippet}? Assim que puder me dá um retorno pra gente seguir`,
+    `Oi ${firstName}! Só lembrando daquela pendência (${topicSnippet}) pra não atrasar por aí`,
   ];
   return fallbacks[(attempt - 1) % fallbacks.length];
 }
@@ -349,7 +352,7 @@ export async function processFollowupTasks(): Promise<{
       task.answeredAt = new Date().toISOString();
       task.replySender = newReply.pushName || task.contactName;
       task.replyText = newReply.text.slice(0, 300);
-      dirty = true;
+      await saveSingleTask(task);
       answeredCount++;
 
       const alertGroup = allGroups.find((g) => matchesGroupAlert(g.name, task.alertGroupName));
@@ -375,7 +378,7 @@ export async function processFollowupTasks(): Promise<{
 
     if (task.sentCount >= task.maxFollowups) {
       task.status = 'completed';
-      dirty = true;
+      await saveSingleTask(task);
       continue;
     }
 
@@ -390,13 +393,9 @@ export async function processFollowupTasks(): Promise<{
       // Add +/- 15 min jitter so timing feels natural
       const jitterMs = (Math.floor(Math.random() * 31) - 15) * 60 * 1000;
       task.nextFollowupAt = Date.now() + Math.max(20 * 60 * 1000, task.intervalMinutes * 60 * 1000 + jitterMs);
-      dirty = true;
+      await saveSingleTask(task);
       sentCount++;
     }
-  }
-
-  if (dirty) {
-    await saveTasks(tasks);
   }
 
   return { checked: activeTasks.length, answered: answeredCount, sent: sentCount };

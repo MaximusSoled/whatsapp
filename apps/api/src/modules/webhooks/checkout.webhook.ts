@@ -1,11 +1,14 @@
 import type { FastifyInstance } from 'fastify';
+import type { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
+import { isValidHttpUrl } from '../../lib/url-safety.js';
 import { startFunnelExecution } from '../funnels/funnel-engine.js';
 import {
   extractTrackingParams,
   trackLeadEvent,
   type TrackingParams,
 } from '../leads/tracking.service.js';
+import { verifyWebhookSecret } from './webhook-auth.js';
 
 type CheckoutEventType =
   | 'abandoned_cart'
@@ -25,6 +28,12 @@ interface NormalizedCheckoutEvent {
   boletoUrl?: string;
   checkoutUrl?: string;
   tracking?: TrackingParams;
+}
+
+function safeOptionalHttpUrl(raw: unknown): string | undefined {
+  const s = String(raw || '').trim();
+  if (!s) return undefined;
+  return isValidHttpUrl(s) ? s : undefined;
 }
 
 export function normalizeCheckoutPayload(
@@ -90,14 +99,40 @@ export function normalizeCheckoutPayload(
     productName,
     amountCents,
     pixCode: String(payment.pix_qrcode || payment.pix_code || data.pix_copia_cola || '') || undefined,
-    boletoUrl: String(payment.billet_url || payment.boleto_url || data.link_boleto || '') || undefined,
-    checkoutUrl: String(data.checkout_url || payment.checkout_url || '') || undefined,
+    boletoUrl: safeOptionalHttpUrl(payment.billet_url || payment.boleto_url || data.link_boleto),
+    checkoutUrl: safeOptionalHttpUrl(data.checkout_url || payment.checkout_url),
     tracking,
   };
 }
 
+function mergeMetadata(
+  existing: unknown,
+  patch: Record<string, unknown>,
+): Prisma.InputJsonValue {
+  const base =
+    existing && typeof existing === 'object' && !Array.isArray(existing)
+      ? { ...(existing as Record<string, unknown>) }
+      : {};
+  for (const [k, v] of Object.entries(patch)) {
+    if (v !== undefined) {
+      base[k] = v;
+    }
+  }
+  return base as Prisma.InputJsonValue;
+}
+
 export async function checkoutWebhookRoutes(app: FastifyInstance) {
   app.post('/api/webhooks/checkout/:provider', async (request, reply) => {
+    if (
+      !verifyWebhookSecret(request, reply, [
+        'CHECKOUT_WEBHOOK_SECRET',
+        'HOTMART_HOTTOK',
+        'KIWIFY_WEBHOOK_SECRET',
+      ])
+    ) {
+      return;
+    }
+
     const { provider } = request.params as { provider: string };
     const body = (request.body || {}) as Record<string, unknown>;
     const normalized = normalizeCheckoutPayload(provider, body);
@@ -106,31 +141,32 @@ export async function checkoutWebhookRoutes(app: FastifyInstance) {
       return reply.code(200).send({ ignored: true, reason: 'missing_phone' });
     }
 
+    const existingContact = await prisma.contact.findUnique({
+      where: { phone: normalized.phone },
+      select: { metadata: true },
+    });
+
+    const nextMetadata = mergeMetadata(existingContact?.metadata, {
+      lastProvider: provider,
+      produto: normalized.productName,
+      pix_copia_cola: normalized.pixCode,
+      link_boleto: normalized.boletoUrl,
+      checkout_url: normalized.checkoutUrl,
+    });
+
     const contact = await prisma.contact.upsert({
       where: { phone: normalized.phone },
       update: {
         ...(normalized.name ? { name: normalized.name } : {}),
         ...(normalized.email ? { email: normalized.email } : {}),
-        metadata: {
-          lastProvider: provider,
-          produto: normalized.productName,
-          pix_copia_cola: normalized.pixCode,
-          link_boleto: normalized.boletoUrl,
-          checkout_url: normalized.checkoutUrl,
-        },
+        metadata: nextMetadata,
       },
       create: {
         phone: normalized.phone,
         name: normalized.name,
         email: normalized.email,
         origin: `checkout_${provider}`,
-        metadata: {
-          lastProvider: provider,
-          produto: normalized.productName,
-          pix_copia_cola: normalized.pixCode,
-          link_boleto: normalized.boletoUrl,
-          checkout_url: normalized.checkoutUrl,
-        },
+        metadata: nextMetadata,
       },
     });
 
@@ -226,30 +262,32 @@ export async function checkoutWebhookRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'Telefone/WhatsApp não encontrado no payload' });
     }
 
+    const existingContact = await prisma.contact.findUnique({
+      where: { phone: rawPhone },
+      select: { metadata: true },
+    });
+
+    const nextMetadata = mergeMetadata(existingContact?.metadata, {
+      produto: normalized.productName || (body.produto ? String(body.produto) : undefined),
+      pix_copia_cola: normalized.pixCode || (body.pix_copia_cola ? String(body.pix_copia_cola) : undefined),
+      link_boleto: normalized.boletoUrl || safeOptionalHttpUrl(body.link_boleto),
+      checkout_url: normalized.checkoutUrl || safeOptionalHttpUrl(body.checkout_url || body.checkoutUrl),
+    });
+
     const contact = await prisma.contact.upsert({
       where: { phone: rawPhone },
       update: {
         ...(normalized.name ? { name: normalized.name } : {}),
         ...(normalized.email ? { email: normalized.email } : {}),
         lastEventAt: new Date(),
-        metadata: {
-          produto: normalized.productName || body.produto || undefined,
-          pix_copia_cola: normalized.pixCode || body.pix_copia_cola || undefined,
-          link_boleto: normalized.boletoUrl || body.link_boleto || undefined,
-          checkout_url: normalized.checkoutUrl || body.checkout_url || undefined,
-        },
+        metadata: nextMetadata,
       },
       create: {
         phone: rawPhone,
         name: normalized.name || (body.nome ? String(body.nome) : undefined),
         email: normalized.email,
         origin: 'funnel_webhook',
-        metadata: {
-          produto: normalized.productName || body.produto || undefined,
-          pix_copia_cola: normalized.pixCode || body.pix_copia_cola || undefined,
-          link_boleto: normalized.boletoUrl || body.link_boleto || undefined,
-          checkout_url: normalized.checkoutUrl || body.checkoutUrl || undefined,
-        },
+        metadata: nextMetadata,
       },
     });
 
