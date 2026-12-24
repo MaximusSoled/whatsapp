@@ -21,12 +21,23 @@ const trackEventSchema = z
   })
   .passthrough();
 
+const CRM_STAGE_LABELS: Record<string, string> = {
+  new: 'Novo Lead',
+  in_funnel: 'Em Funil 1x1',
+  pending_pay: 'PIX / Boleto',
+  abandoned: 'Carrinho Abandonado',
+  buyer: 'Comprador',
+};
+
+const crmStageEnum = z.enum(['new', 'in_funnel', 'pending_pay', 'abandoned', 'buyer']);
+
 const updateLeadSchema = z.object({
-  name: z.string().max(120).optional(),
-  email: z.string().email().max(254).optional().or(z.literal('')),
+  name: z.string().max(120).nullable().optional(),
+  email: z.string().email().max(254).or(z.literal('')).nullable().optional(),
   origin: z.string().max(80).optional(),
   tags: z.array(z.string().max(60)).max(50).optional(),
   customFields: z.record(z.unknown()).optional(),
+  stage: crmStageEnum.optional(),
 });
 
 const createNoteSchema = z.object({
@@ -188,6 +199,20 @@ export async function leadsRoutes(app: FastifyInstance) {
     const existing = await prisma.contact.findUnique({ where: { id } });
     if (!existing) return reply.code(404).send({ error: 'Lead não encontrado' });
 
+    const existingCustomFields =
+      existing.customFields && typeof existing.customFields === 'object' && !Array.isArray(existing.customFields)
+        ? (existing.customFields as Record<string, unknown>)
+        : {};
+
+    const nextCustomFields: Record<string, unknown> | undefined =
+      body.customFields !== undefined || body.stage !== undefined
+        ? {
+            ...existingCustomFields,
+            ...(body.customFields || {}),
+            ...(body.stage !== undefined ? { crmStage: body.stage } : {}),
+          }
+        : undefined;
+
     const lead = await prisma.contact.update({
       where: { id },
       data: {
@@ -195,11 +220,27 @@ export async function leadsRoutes(app: FastifyInstance) {
         ...(body.email !== undefined ? { email: body.email || null } : {}),
         ...(body.origin !== undefined ? { origin: body.origin } : {}),
         ...(body.tags !== undefined ? { tags: body.tags } : {}),
-        ...(body.customFields !== undefined
-          ? { customFields: body.customFields as Prisma.InputJsonValue }
+        ...(nextCustomFields !== undefined
+          ? { customFields: nextCustomFields as Prisma.InputJsonValue }
           : {}),
       },
+      include: {
+        _count: { select: { events: true, funnelExecutions: true } },
+      },
     });
+
+    if (body.stage !== undefined && existingCustomFields.crmStage !== body.stage) {
+      await trackLeadEvent({
+        contactId: id,
+        eventType: 'stage_changed',
+        title: `Movido no Kanban para ${CRM_STAGE_LABELS[body.stage] || body.stage}`,
+        origin: 'crm_kanban',
+        metadata: {
+          fromStage: existingCustomFields.crmStage ?? null,
+          toStage: body.stage,
+        },
+      }).catch(() => {});
+    }
 
     return { lead };
   });

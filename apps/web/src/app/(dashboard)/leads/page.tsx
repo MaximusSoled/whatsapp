@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   Search,
@@ -14,8 +14,13 @@ import {
   Copy,
   Check,
   X,
+  GripVertical,
+  Sparkles,
+  Activity,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
+
+type CrmStage = 'new' | 'in_funnel' | 'pending_pay' | 'abandoned' | 'buyer';
 
 interface LeadRow {
   id: string;
@@ -30,6 +35,7 @@ interface LeadRow {
   gclid?: string | null;
   ltvCents: number;
   tags: string[];
+  customFields?: Record<string, unknown> | null;
   lastEventAt?: string | null;
   createdAt: string;
   _count: { events: number; funnelExecutions: number };
@@ -46,12 +52,119 @@ interface LeadsResponse {
   utmSources: string[];
 }
 
+interface KanbanColumn {
+  id: CrmStage;
+  title: string;
+  barClass: string;
+  dotClass: string;
+  badgeClass: string;
+  dropRingClass: string;
+  dropBgClass: string;
+}
+
+const KANBAN_COLUMNS: readonly KanbanColumn[] = [
+  {
+    id: 'new',
+    title: 'Novo Lead',
+    barClass: 'bg-sky-500',
+    dotClass: 'bg-sky-400',
+    badgeClass: 'text-sky-300 bg-sky-500/15 border-sky-500/25',
+    dropRingClass: 'border-sky-500/70 ring-1 ring-sky-500/40',
+    dropBgClass: 'bg-sky-500/[0.04]',
+  },
+  {
+    id: 'in_funnel',
+    title: 'Em Funil 1x1',
+    barClass: 'bg-violet-500',
+    dotClass: 'bg-violet-400',
+    badgeClass: 'text-violet-300 bg-violet-500/15 border-violet-500/25',
+    dropRingClass: 'border-violet-500/70 ring-1 ring-violet-500/40',
+    dropBgClass: 'bg-violet-500/[0.04]',
+  },
+  {
+    id: 'pending_pay',
+    title: 'PIX / Boleto',
+    barClass: 'bg-amber-500',
+    dotClass: 'bg-amber-400',
+    badgeClass: 'text-amber-300 bg-amber-500/15 border-amber-500/25',
+    dropRingClass: 'border-amber-500/70 ring-1 ring-amber-500/40',
+    dropBgClass: 'bg-amber-500/[0.04]',
+  },
+  {
+    id: 'abandoned',
+    title: 'Carrinho Abandonado',
+    barClass: 'bg-rose-500',
+    dotClass: 'bg-rose-400',
+    badgeClass: 'text-rose-300 bg-rose-500/15 border-rose-500/25',
+    dropRingClass: 'border-rose-500/70 ring-1 ring-rose-500/40',
+    dropBgClass: 'bg-rose-500/[0.04]',
+  },
+  {
+    id: 'buyer',
+    title: 'Comprador',
+    barClass: 'bg-emerald-500',
+    dotClass: 'bg-emerald-400',
+    badgeClass: 'text-emerald-300 bg-emerald-500/15 border-emerald-500/25',
+    dropRingClass: 'border-emerald-500/70 ring-1 ring-emerald-500/40',
+    dropBgClass: 'bg-emerald-500/[0.04]',
+  },
+] as const;
+
+const VALID_STAGES = new Set<CrmStage>(['new', 'in_funnel', 'pending_pay', 'abandoned', 'buyer']);
+
+function resolveLeadStage(lead: LeadRow): CrmStage {
+  const manualStage =
+    lead.customFields && typeof lead.customFields === 'object'
+      ? (lead.customFields.crmStage as string | undefined)
+      : undefined;
+
+  if (manualStage && VALID_STAGES.has(manualStage as CrmStage)) {
+    return manualStage as CrmStage;
+  }
+
+  const orig = (lead.origin || '').toLowerCase();
+  const tagsStr = lead.tags.join(' ').toLowerCase();
+  if (lead.ltvCents > 0 || tagsStr.includes('comprador') || orig.includes('approved')) {
+    return 'buyer';
+  }
+  if (orig.includes('abandoned') || tagsStr.includes('carrinho')) {
+    return 'abandoned';
+  }
+  if (orig.includes('pix') || orig.includes('boleto') || tagsStr.includes('pix')) {
+    return 'pending_pay';
+  }
+  if (lead._count.funnelExecutions > 0) {
+    return 'in_funnel';
+  }
+  return 'new';
+}
+
+function getInitials(name?: string | null, phone?: string): string {
+  const clean = (name || '').trim();
+  if (clean) {
+    const parts = clean.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+    }
+    return clean.slice(0, 2).toUpperCase();
+  }
+  return (phone || 'LD').slice(-2).toUpperCase();
+}
+
 export default function LeadsPage() {
   const [data, setData] = useState<LeadsResponse | null>(null);
   const [search, setSearch] = useState('');
   const [utmFilter, setUtmFilter] = useState('');
   const [viewMode, setViewMode] = useState<'table' | 'kanban'>('kanban');
   const [showTrackingModal, setShowTrackingModal] = useState(false);
+
+  // Drag & Drop state
+  const [draggingLeadId, setDraggingLeadId] = useState<string | null>(null);
+  const [dragOverColumn, setDragOverColumn] = useState<CrmStage | null>(null);
+  const [savingLeadId, setSavingLeadId] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const dragEndedAtRef = useRef<number>(0);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // UTM Builder state
   const [utmSlug, setUtmSlug] = useState('vip-abril');
@@ -60,6 +173,12 @@ export default function LeadsPage() {
   const [utmCampaign, setUtmCampaign] = useState('lancamento_abril');
   const [utmContent, setUtmContent] = useState('criativo_01');
   const [copied, setCopied] = useState<'link' | 'pixel' | null>(null);
+
+  function showToast(type: 'ok' | 'err', text: string) {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToast({ type, text });
+    toastTimerRef.current = setTimeout(() => setToast(null), 3200);
+  }
 
   async function loadLeads(q = search, source = utmFilter) {
     const params = new URLSearchParams();
@@ -71,11 +190,72 @@ export default function LeadsPage() {
 
   useEffect(() => {
     loadLeads('', '').catch(() => {});
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
   }, []);
 
   function handleFilterSubmit(e: React.FormEvent) {
     e.preventDefault();
     loadLeads(search, utmFilter).catch(() => {});
+  }
+
+  async function moveLeadToStage(leadId: string, targetStage: CrmStage) {
+    if (!data) return;
+    const targetLead = data.leads.find((l) => l.id === leadId);
+    if (!targetLead) return;
+
+    const currentStage = resolveLeadStage(targetLead);
+    if (currentStage === targetStage) return;
+
+    const previousLeads = data.leads;
+    const stageMeta = KANBAN_COLUMNS.find((c) => c.id === targetStage);
+
+    // Optimistic UI update
+    setData({
+      ...data,
+      leads: data.leads.map((l) =>
+        l.id === leadId
+          ? {
+              ...l,
+              customFields: {
+                ...(l.customFields && typeof l.customFields === 'object' ? l.customFields : {}),
+                crmStage: targetStage,
+              },
+            }
+          : l,
+      ),
+    });
+
+    setSavingLeadId(leadId);
+    try {
+      const res = await apiFetch<{ lead: LeadRow }>(`/api/leads/${leadId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ stage: targetStage }),
+      });
+
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              leads: prev.leads.map((l) => (l.id === leadId ? { ...l, ...res.lead } : l)),
+            }
+          : prev,
+      );
+      showToast(
+        'ok',
+        `${targetLead.name || targetLead.phone} movido para "${stageMeta?.title || targetStage}".`,
+      );
+    } catch (err) {
+      // Rollback on failure
+      setData((prev) => (prev ? { ...prev, leads: previousLeads } : prev));
+      showToast(
+        'err',
+        err instanceof Error ? err.message : 'Não foi possível atualizar a etapa do lead.',
+      );
+    } finally {
+      setSavingLeadId(null);
+    }
   }
 
   const formatBRL = (cents: number) =>
@@ -119,6 +299,20 @@ export default function LeadsPage() {
   const leads = data?.leads || [];
   const summary = data?.summary;
 
+  const leadsByStage = useMemo(() => {
+    const grouped: Record<CrmStage, LeadRow[]> = {
+      new: [],
+      in_funnel: [],
+      pending_pay: [],
+      abandoned: [],
+      buyer: [],
+    };
+    for (const lead of leads) {
+      grouped[resolveLeadStage(lead)].push(lead);
+    }
+    return grouped;
+  }, [leads]);
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -132,12 +326,35 @@ export default function LeadsPage() {
 
         <button
           onClick={() => setShowTrackingModal(true)}
-          className="flex items-center gap-2 rounded-lg border border-zinc-800 bg-[#111113] px-3.5 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-900"
+          className="flex items-center gap-2 rounded-lg border border-zinc-800 bg-[#111113] px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:border-zinc-700 hover:bg-zinc-900"
         >
           <Radar className="h-3.5 w-3.5 text-emerald-400" />
           Gerador UTM &amp; Pixel
         </button>
       </div>
+
+      {/* Feedback Toast */}
+      {toast && (
+        <div
+          className={`flex items-center justify-between rounded-xl border px-4 py-2.5 text-xs ${
+            toast.type === 'ok'
+              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+              : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            <Sparkles className="h-3.5 w-3.5 shrink-0" />
+            {toast.text}
+          </span>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            className="text-current/70 hover:text-current"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Summary KPIs */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -146,7 +363,7 @@ export default function LeadsPage() {
             <span>Total de Leads</span>
             <UserCheck className="h-4 w-4 text-zinc-500" />
           </div>
-          <p className="mt-2 text-2xl font-semibold tracking-tight text-zinc-100">
+          <p className="mt-2 text-2xl font-semibold tabular-nums tracking-tight text-zinc-100">
             {summary?.totalLeads ?? 0}
           </p>
         </div>
@@ -156,7 +373,7 @@ export default function LeadsPage() {
             <span>Rastreados (UTM / Ad)</span>
             <Link2 className="h-4 w-4 text-sky-400" />
           </div>
-          <p className="mt-2 text-2xl font-semibold tracking-tight text-zinc-100">
+          <p className="mt-2 text-2xl font-semibold tabular-nums tracking-tight text-zinc-100">
             {summary?.trackedUtmCount ?? 0}
           </p>
         </div>
@@ -166,7 +383,7 @@ export default function LeadsPage() {
             <span>Compradores</span>
             <Tag className="h-4 w-4 text-emerald-400" />
           </div>
-          <p className="mt-2 text-2xl font-semibold tracking-tight text-zinc-100">
+          <p className="mt-2 text-2xl font-semibold tabular-nums tracking-tight text-zinc-100">
             {summary?.buyersCount ?? 0}
           </p>
         </div>
@@ -176,7 +393,7 @@ export default function LeadsPage() {
             <span>LTV Rastreado</span>
             <DollarSign className="h-4 w-4 text-emerald-400" />
           </div>
-          <p className="mt-2 text-2xl font-semibold tracking-tight text-emerald-400">
+          <p className="mt-2 text-2xl font-semibold tabular-nums tracking-tight text-emerald-400">
             {formatBRL(summary?.totalLtvCents ?? 0)}
           </p>
         </div>
@@ -216,7 +433,7 @@ export default function LeadsPage() {
 
         <button
           type="submit"
-          className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
+          className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400"
         >
           Filtrar
         </button>
@@ -248,88 +465,200 @@ export default function LeadsPage() {
       </form>
 
       {viewMode === 'kanban' ? (
-        <div className="grid gap-4 md:grid-cols-3 xl:grid-cols-5">
-          {(
-            [
-              { id: 'new', title: 'Novo Lead', accent: 'border-t-sky-500', badge: 'text-sky-400 bg-sky-500/10' },
-              { id: 'in_funnel', title: 'Em Funil 1x1', accent: 'border-t-violet-500', badge: 'text-violet-400 bg-violet-500/10' },
-              { id: 'pending_pay', title: 'PIX / Boleto', accent: 'border-t-amber-500', badge: 'text-amber-400 bg-amber-500/10' },
-              { id: 'abandoned', title: 'Carrinho Abandonado', accent: 'border-t-rose-500', badge: 'text-rose-400 bg-rose-500/10' },
-              { id: 'buyer', title: 'Comprador', accent: 'border-t-emerald-500', badge: 'text-emerald-400 bg-emerald-500/10' },
-            ] as const
-          ).map((col) => {
-            const colLeads = leads.filter((l) => {
-              const orig = (l.origin || '').toLowerCase();
-              const tagsStr = l.tags.join(' ').toLowerCase();
-              if (l.ltvCents > 0 || tagsStr.includes('comprador') || orig.includes('approved')) {
-                return col.id === 'buyer';
-              }
-              if (orig.includes('abandoned') || tagsStr.includes('carrinho')) {
-                return col.id === 'abandoned';
-              }
-              if (orig.includes('pix') || orig.includes('boleto') || tagsStr.includes('pix')) {
-                return col.id === 'pending_pay';
-              }
-              if (l._count.funnelExecutions > 0) {
-                return col.id === 'in_funnel';
-              }
-              return col.id === 'new';
-            });
+        <div className="space-y-3">
+          <div className="flex items-center justify-between text-[11px] text-zinc-500">
+            <span className="inline-flex items-center gap-1.5">
+              <GripVertical className="h-3.5 w-3.5 text-zinc-600" />
+              Arraste os cards entre as colunas para mover leads no pipeline.
+            </span>
+            <span className="hidden sm:inline text-zinc-600">
+              Clique em qualquer card para abrir a ficha 360°
+            </span>
+          </div>
 
-            return (
-              <div
-                key={col.id}
-                className={`flex flex-col rounded-xl border border-zinc-800/80 border-t-2 ${col.accent} bg-[#111113] p-3`}
-              >
-                <div className="mb-3 flex items-center justify-between">
-                  <span className="text-xs font-semibold text-zinc-200">{col.title}</span>
-                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${col.badge}`}>
-                    {colLeads.length}
-                  </span>
-                </div>
-                <div className="max-h-[460px] space-y-2 overflow-y-auto pr-1">
-                  {colLeads.length === 0 ? (
-                    <p className="py-6 text-center text-[11px] text-zinc-600">Vazio</p>
-                  ) : (
-                    colLeads.map((lead) => (
-                      <Link
-                        key={lead.id}
-                        href={`/leads/${lead.id}`}
-                        className="block rounded-lg border border-zinc-800 bg-zinc-950 p-3 transition hover:border-zinc-700"
+          <div className="flex gap-4 overflow-x-auto pb-4">
+            {KANBAN_COLUMNS.map((col) => {
+              const colLeads = leadsByStage[col.id];
+              const colLtvCents = colLeads.reduce((acc, l) => acc + (l.ltvCents || 0), 0);
+              const isDropTarget = dragOverColumn === col.id && draggingLeadId !== null;
+
+              return (
+                <section
+                  key={col.id}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    if (dragOverColumn !== col.id) setDragOverColumn(col.id);
+                  }}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                      if (dragOverColumn === col.id) setDragOverColumn(null);
+                    }
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const droppedId = e.dataTransfer.getData('text/plain') || draggingLeadId;
+                    setDragOverColumn(null);
+                    setDraggingLeadId(null);
+                    if (droppedId) {
+                      void moveLeadToStage(droppedId, col.id);
+                    }
+                  }}
+                  className={`flex h-[calc(100vh-340px)] min-h-[480px] max-h-[680px] w-[280px] min-w-[280px] shrink-0 flex-col overflow-hidden rounded-2xl border transition-all 2xl:flex-1 2xl:min-w-[256px] ${
+                    isDropTarget
+                      ? `${col.dropRingClass} ${col.dropBgClass}`
+                      : 'border-zinc-800/80 bg-[#111114]'
+                  }`}
+                >
+                  {/* Clean flat top accent bar (clipped cleanly by overflow-hidden) */}
+                  <div className={`h-[2px] w-full shrink-0 ${col.barClass}`} />
+
+                  {/* Column Header */}
+                  <div className="flex shrink-0 items-center justify-between gap-2 border-b border-zinc-800/70 px-3.5 py-3">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className={`h-2 w-2 shrink-0 rounded-full ${col.dotClass}`} />
+                      <h2 className="truncate text-xs font-semibold text-zinc-100">{col.title}</h2>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {colLtvCents > 0 && (
+                        <span className="text-[10px] font-medium tabular-nums text-emerald-400">
+                          {formatBRL(colLtvCents)}
+                        </span>
+                      )}
+                      <span
+                        className={`inline-flex min-w-[22px] items-center justify-center rounded-full border px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${col.badgeClass}`}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate text-xs font-medium text-zinc-100">
-                            {lead.name || lead.phone}
-                          </span>
-                          {lead.ltvCents > 0 && (
-                            <span className="shrink-0 text-[10px] font-semibold text-emerald-400">
-                              {formatBRL(lead.ltvCents)}
-                            </span>
-                          )}
-                        </div>
-                        <p className="mt-0.5 font-mono text-[10px] text-zinc-500">{lead.phone}</p>
-                        <div className="mt-2 flex flex-wrap gap-1">
-                          {lead.utmSource && (
-                            <span className="rounded bg-sky-500/10 px-1.5 py-0.5 text-[9px] text-sky-400">
-                              {lead.utmSource}
-                            </span>
-                          )}
-                          {lead.tags.slice(0, 2).map((t) => (
-                            <span
-                              key={t}
-                              className="rounded bg-zinc-900 px-1.5 py-0.5 text-[9px] text-zinc-400"
-                            >
-                              {t}
-                            </span>
-                          ))}
-                        </div>
-                      </Link>
-                    ))
-                  )}
-                </div>
-              </div>
-            );
-          })}
+                        {colLeads.length}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Scrollable Column Body */}
+                  <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
+                    {isDropTarget && (
+                      <div className="rounded-xl border border-dashed border-zinc-600 bg-zinc-900/70 px-3 py-2.5 text-center text-[11px] font-medium text-zinc-300">
+                        Soltar em {col.title}
+                      </div>
+                    )}
+
+                    {colLeads.length === 0 && !isDropTarget ? (
+                      <div className="flex h-32 flex-col items-center justify-center rounded-xl border border-dashed border-zinc-800/80 bg-zinc-950/30 px-4 text-center">
+                        <p className="text-[11px] font-medium text-zinc-600">Sem leads nesta etapa</p>
+                        <p className="mt-0.5 text-[10px] text-zinc-700">Arraste um card para cá</p>
+                      </div>
+                    ) : (
+                      colLeads.map((lead) => {
+                        const isDragging = draggingLeadId === lead.id;
+                        const isSaving = savingLeadId === lead.id;
+
+                        return (
+                          <div
+                            key={lead.id}
+                            draggable
+                            onDragStart={(e) => {
+                              setDraggingLeadId(lead.id);
+                              e.dataTransfer.effectAllowed = 'move';
+                              e.dataTransfer.setData('text/plain', lead.id);
+                            }}
+                            onDragEnd={() => {
+                              dragEndedAtRef.current = Date.now();
+                              setDraggingLeadId(null);
+                              setDragOverColumn(null);
+                            }}
+                            className={`group relative rounded-xl border bg-[#0b0b0d] p-3.5 transition-all select-none cursor-grab active:cursor-grabbing ${
+                              isDragging
+                                ? 'scale-[0.98] border-emerald-500/40 opacity-40'
+                                : 'border-zinc-800/90 hover:border-zinc-700 hover:bg-[#0f0f12] hover:shadow-lg hover:shadow-black/30'
+                            } ${isSaving ? 'opacity-70' : ''}`}
+                          >
+                            <div className="flex items-start gap-2.5">
+                              {/* Avatar */}
+                              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 text-[11px] font-semibold text-zinc-300">
+                                {getInitials(lead.name, lead.phone)}
+                              </div>
+
+                              {/* Title + Phone */}
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-start justify-between gap-1.5">
+                                  <Link
+                                    href={`/leads/${lead.id}`}
+                                    draggable={false}
+                                    onClick={(e) => {
+                                      if (Date.now() - dragEndedAtRef.current < 250) {
+                                        e.preventDefault();
+                                      }
+                                    }}
+                                    className="line-clamp-2 text-xs font-semibold leading-snug text-zinc-100 transition hover:text-emerald-400"
+                                  >
+                                    {lead.name || lead.phone}
+                                  </Link>
+                                  <GripVertical className="mt-0.5 h-3.5 w-3.5 shrink-0 text-zinc-700 transition group-hover:text-zinc-400" />
+                                </div>
+                                <p className="mt-0.5 truncate font-mono text-[10px] text-zinc-500">
+                                  {lead.phone}
+                                </p>
+                              </div>
+                            </div>
+
+                            {/* Metadata Row: LTV + Events + Quick Link */}
+                            <div className="mt-3 flex items-center justify-between gap-2 border-t border-zinc-800/60 pt-2.5">
+                              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                                {lead.ltvCents > 0 && (
+                                  <span className="rounded-md border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-emerald-400">
+                                    {formatBRL(lead.ltvCents)}
+                                  </span>
+                                )}
+                                {lead.utmSource && (
+                                  <span className="max-w-[110px] truncate rounded-md bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-400">
+                                    {lead.utmSource}
+                                  </span>
+                                )}
+                                {lead._count.events > 0 && (
+                                  <span className="inline-flex items-center gap-1 rounded-md bg-zinc-900 px-1.5 py-0.5 text-[10px] text-zinc-400">
+                                    <Activity className="h-2.5 w-2.5 text-zinc-500" />
+                                    {lead._count.events}
+                                  </span>
+                                )}
+                              </div>
+
+                              <Link
+                                href={`/leads/${lead.id}`}
+                                draggable={false}
+                                title="Abrir ficha 360°"
+                                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-transparent px-1.5 py-0.5 text-[10px] font-medium text-zinc-500 transition hover:border-zinc-800 hover:bg-zinc-900 hover:text-zinc-200"
+                              >
+                                Ficha
+                                <ExternalLink className="h-2.5 w-2.5" />
+                              </Link>
+                            </div>
+
+                            {/* Tags */}
+                            {lead.tags.length > 0 && (
+                              <div className="mt-2 flex flex-wrap gap-1">
+                                {lead.tags.slice(0, 3).map((t) => (
+                                  <span
+                                    key={t}
+                                    className="rounded-md border border-zinc-800/80 bg-zinc-900/70 px-1.5 py-0.5 text-[9px] text-zinc-400"
+                                  >
+                                    {t}
+                                  </span>
+                                ))}
+                                {lead.tags.length > 3 && (
+                                  <span className="px-1 py-0.5 text-[9px] text-zinc-500">
+                                    +{lead.tags.length - 3}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </section>
+              );
+            })}
+          </div>
         </div>
       ) : (
         /* Leads Table */
@@ -338,6 +667,7 @@ export default function LeadsPage() {
             <thead className="border-b border-zinc-800/80 bg-zinc-950/60 text-[11px] uppercase tracking-wider text-zinc-500">
               <tr>
                 <th className="px-4 py-3 font-medium">Lead</th>
+                <th className="px-4 py-3 font-medium">Etapa</th>
                 <th className="px-4 py-3 font-medium">Origem / UTM</th>
                 <th className="px-4 py-3 font-medium">Tags</th>
                 <th className="px-4 py-3 font-medium">Eventos</th>
@@ -348,86 +678,107 @@ export default function LeadsPage() {
             <tbody className="divide-y divide-zinc-800/60">
               {leads.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-10 text-center text-xs text-zinc-500">
+                  <td colSpan={7} className="px-4 py-10 text-center text-xs text-zinc-500">
                     Nenhum lead encontrado ainda. Cliques em links com UTM, entradas em grupos, mensagens 1x1 e webhooks de checkout criam leads automaticamente.
                   </td>
                 </tr>
               ) : (
-                leads.map((lead) => (
-                  <tr key={lead.id} className="hover:bg-zinc-900/40">
-                    <td className="px-4 py-3">
-                      <div className="flex items-center gap-3">
-                        <div className="flex h-8 w-8 items-center justify-center rounded-full border border-zinc-800 bg-zinc-900 text-xs font-semibold text-zinc-300">
-                          {(lead.name || lead.phone).slice(0, 2).toUpperCase()}
+                leads.map((lead) => {
+                  const stageId = resolveLeadStage(lead);
+                  const stageInfo = KANBAN_COLUMNS.find((c) => c.id === stageId);
+                  return (
+                    <tr key={lead.id} className="hover:bg-zinc-900/40">
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-3">
+                          <div className="flex h-8 w-8 items-center justify-center rounded-full border border-zinc-800 bg-zinc-900 text-xs font-semibold text-zinc-300">
+                            {getInitials(lead.name, lead.phone)}
+                          </div>
+                          <div>
+                            <p className="text-xs font-medium text-zinc-100">
+                              {lead.name || 'Lead sem nome'}
+                            </p>
+                            <p className="font-mono text-[11px] text-zinc-500">{lead.phone}</p>
+                          </div>
                         </div>
-                        <div>
-                          <p className="text-xs font-medium text-zinc-100">
-                            {lead.name || 'Lead sem nome'}
-                          </p>
-                          <p className="font-mono text-[11px] text-zinc-500">{lead.phone}</p>
+                      </td>
+
+                      <td className="px-4 py-3">
+                        <select
+                          value={stageId}
+                          onChange={(e) => void moveLeadToStage(lead.id, e.target.value as CrmStage)}
+                          disabled={savingLeadId === lead.id}
+                          className={`rounded-md border px-2 py-1 text-[11px] font-medium bg-zinc-950 focus:outline-none ${
+                            stageInfo?.badgeClass || 'border-zinc-800 text-zinc-300'
+                          }`}
+                        >
+                          {KANBAN_COLUMNS.map((c) => (
+                            <option key={c.id} value={c.id} className="bg-zinc-950 text-zinc-100">
+                              {c.title}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+
+                      <td className="px-4 py-3">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {lead.utmSource ? (
+                            <span className="rounded border border-sky-500/20 bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-400">
+                              {lead.utmSource}
+                              {lead.utmCampaign ? ` / ${lead.utmCampaign}` : ''}
+                            </span>
+                          ) : (
+                            <span className="rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 text-[11px] text-zinc-400">
+                              {lead.origin || 'direto'}
+                            </span>
+                          )}
+                          {lead.fbclid && (
+                            <span className="rounded bg-indigo-500/10 px-1.5 py-0.5 text-[10px] text-indigo-400">
+                              fbclid
+                            </span>
+                          )}
+                          {lead.gclid && (
+                            <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-400">
+                              gclid
+                            </span>
+                          )}
                         </div>
-                      </div>
-                    </td>
+                      </td>
 
-                    <td className="px-4 py-3">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {lead.utmSource ? (
-                          <span className="rounded border border-sky-500/20 bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-400">
-                            {lead.utmSource}
-                            {lead.utmCampaign ? ` / ${lead.utmCampaign}` : ''}
-                          </span>
-                        ) : (
-                          <span className="rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 text-[11px] text-zinc-400">
-                            {lead.origin || 'direto'}
-                          </span>
-                        )}
-                        {lead.fbclid && (
-                          <span className="rounded bg-indigo-500/10 px-1.5 py-0.5 text-[10px] text-indigo-400">
-                            fbclid
-                          </span>
-                        )}
-                        {lead.gclid && (
-                          <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-400">
-                            gclid
-                          </span>
-                        )}
-                      </div>
-                    </td>
+                      <td className="px-4 py-3">
+                        <div className="flex flex-wrap gap-1">
+                          {lead.tags.slice(0, 3).map((tag) => (
+                            <span
+                              key={tag}
+                              className="rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 text-[10px] text-zinc-300"
+                            >
+                              {tag}
+                            </span>
+                          ))}
+                          {lead.tags.length > 3 && (
+                            <span className="text-[10px] text-zinc-500">+{lead.tags.length - 3}</span>
+                          )}
+                        </div>
+                      </td>
 
-                    <td className="px-4 py-3">
-                      <div className="flex flex-wrap gap-1">
-                        {lead.tags.slice(0, 3).map((tag) => (
-                          <span
-                            key={tag}
-                            className="rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 text-[10px] text-zinc-300"
-                          >
-                            {tag}
-                          </span>
-                        ))}
-                        {lead.tags.length > 3 && (
-                          <span className="text-[10px] text-zinc-500">+{lead.tags.length - 3}</span>
-                        )}
-                      </div>
-                    </td>
+                      <td className="px-4 py-3 text-xs text-zinc-400">
+                        {lead._count.events} passos
+                      </td>
 
-                    <td className="px-4 py-3 text-xs text-zinc-400">
-                      {lead._count.events} passos
-                    </td>
+                      <td className="px-4 py-3 text-xs font-medium text-emerald-400">
+                        {lead.ltvCents > 0 ? formatBRL(lead.ltvCents) : '—'}
+                      </td>
 
-                    <td className="px-4 py-3 text-xs font-medium text-emerald-400">
-                      {lead.ltvCents > 0 ? formatBRL(lead.ltvCents) : '—'}
-                    </td>
-
-                    <td className="px-4 py-3 text-right">
-                      <Link
-                        href={`/leads/${lead.id}`}
-                        className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:bg-zinc-700"
-                      >
-                        Ver Ficha <ExternalLink className="h-3 w-3" />
-                      </Link>
-                    </td>
-                  </tr>
-                ))
+                      <td className="px-4 py-3 text-right">
+                        <Link
+                          href={`/leads/${lead.id}`}
+                          className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:bg-zinc-700"
+                        >
+                          Ver Ficha <ExternalLink className="h-3 w-3" />
+                        </Link>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
