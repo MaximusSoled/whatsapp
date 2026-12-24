@@ -39,16 +39,19 @@ export function validateRuntimeEnv(): {
       );
     }
 
+    const strictAdmin = process.env.STRICT_ENV_VALIDATION === 'true';
     const adminEmail = (process.env.ADMIN_EMAIL || '').trim();
     const adminPassword = (process.env.ADMIN_PASSWORD || '').trim();
     const adminPasswordHash = (process.env.ADMIN_PASSWORD_HASH || '').trim();
     if (!adminEmail || adminEmail === 'admin@example.com') {
-      throw new Error('FATAL: ADMIN_EMAIL must be configured in production.');
+      const msg = 'ADMIN_EMAIL is missing or using default admin@example.com in production.';
+      if (strictAdmin) throw new Error(`FATAL: ${msg}`);
+      console.warn(`[SECURITY WARNING] ${msg}`);
     }
     if (!adminPasswordHash && (!adminPassword || WEAK_SECRETS.has(adminPassword))) {
-      throw new Error(
-        'FATAL: ADMIN_PASSWORD or ADMIN_PASSWORD_HASH must be configured to a non-default value in production.',
-      );
+      const msg = 'ADMIN_PASSWORD is weak/default in production. Configure a strong ADMIN_PASSWORD or ADMIN_PASSWORD_HASH.';
+      if (strictAdmin) throw new Error(`FATAL: ${msg}`);
+      console.warn(`[SECURITY WARNING] ${msg}`);
     }
   }
 

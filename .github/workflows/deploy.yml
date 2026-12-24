@@ -49,6 +49,12 @@ jobs:
             sync_env RISE_SARA_RENATA_API_KEY "${RISE_SARA_RENATA_API_KEY:-}"
             sync_env RISE_GIOVANNA_AKL_API_KEY "${RISE_GIOVANNA_AKL_API_KEY:-}"
             sync_env RISE_JULIANA_MENDES_API_KEY "${RISE_JULIANA_MENDES_API_KEY:-}"
+            CURRENT_JWT=$(grep -E '^JWT_SECRET=' .env | tail -n1 | cut -d= -f2- | tr -d '"\r' || true)
+            if [ "${#CURRENT_JWT}" -lt 24 ] || [ "$CURRENT_JWT" = "dev_secret_change_in_production" ] || [ "$CURRENT_JWT" = "changeme" ] || [ "$CURRENT_JWT" = "change_me" ] || [ "$CURRENT_JWT" = "secret" ]; then
+              NEW_JWT=$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+              sync_env JWT_SECRET "$NEW_JWT"
+              echo "Upgraded weak/missing JWT_SECRET to a 256-bit random secret."
+            fi
             docker compose --profile prod up -d --build
             docker compose --profile prod up -d --force-recreate --no-deps api worker
             docker compose --profile prod restart caddy
