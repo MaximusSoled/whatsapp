@@ -1,4 +1,16 @@
+(security_headers) {
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Permissions-Policy "camera=(), geolocation=(), payment=(), microphone=(self)"
+        -Server
+    }
+}
+
 zap.fluxohub.tech {
+    import security_headers
     handle /api/* {
         reverse_proxy api:3333
     }
@@ -11,10 +23,11 @@ zap.fluxohub.tech {
 }
 
 api.fluxohub.tech {
+    import security_headers
     reverse_proxy api:3333
 }
 
 capture.fluxohub.tech {
+    import security_headers
     reverse_proxy visual_board_capture:7860
 }
-
