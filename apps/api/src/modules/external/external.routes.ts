@@ -11,7 +11,12 @@ import {
   listFollowupTasks,
   processFollowupTasks,
 } from './followup-tasks.service.js';
-import { debugAutomationGroup, pollAutomationGroupCommands } from './group-command.service.js';
+import {
+  AUTOMATION_GROUP_JID,
+  debugAutomationGroup,
+  markAutomationMessageAsBot,
+  pollAutomationGroupCommands,
+} from './group-command.service.js';
 
 function safeEqual(a: string, b: string): boolean {
   const bufA = Buffer.from(a);
@@ -188,6 +193,10 @@ export async function externalRoutes(app: FastifyInstance) {
             text: text!,
             mentions: resolvedMentions,
           });
+
+      if (to === AUTOMATION_GROUP_JID) {
+        await markAutomationMessageAsBot(result.messageId, caption ?? text);
+      }
 
       return {
         ok: true,

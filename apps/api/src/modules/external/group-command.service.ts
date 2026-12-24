@@ -131,6 +131,16 @@ async function replyInGroup(instanceToken: string, groupJid: string, text: strin
   }
 }
 
+export async function markAutomationMessageAsBot(messageId?: string | null, text?: string | null): Promise<void> {
+  if (messageId) {
+    await redis.set(`${SEEN_KEY_PREFIX}${messageId}`, '1', 'EX', 86400).catch(() => {});
+  }
+  const clean = (text || '').trim();
+  if (clean) {
+    await redis.set(`${BOT_TEXT_KEY_PREFIX}${botTextHash(clean)}`, '1', 'EX', 3600).catch(() => {});
+  }
+}
+
 async function metaGraphGet<T>(path: string): Promise<T> {
   const token = (process.env.META_ACCESS_TOKEN || '').trim();
   if (!token) {
