@@ -1,5 +1,10 @@
 import { prisma } from '../../lib/prisma.js';
 import { redis } from '../../lib/redis.js';
+import {
+  parseAutoProvisionConfig,
+  requestAutoProvisionIfNeeded,
+  shouldTriggerAutoProvision,
+} from '../campaigns/auto-provision.service.js';
 
 export interface CachedGroupSlot {
   id: string;
@@ -16,6 +21,9 @@ export interface CachedRedirectPayload {
   linkId: string;
   campaignId: string;
   fallbackUrl: string | null;
+  autoProvisionEnabled?: boolean;
+  bufferThresholdPct?: number;
+  maxAutoGroups?: number;
   groups: CachedGroupSlot[];
 }
 
@@ -57,10 +65,15 @@ export async function refreshRedirectCache(slug: string): Promise<CachedRedirect
     return null;
   }
 
+  const autoCfg = parseAutoProvisionConfig(link.campaign.autoProvisionConfig);
+
   const payload: CachedRedirectPayload = {
     linkId: link.id,
     campaignId: link.campaignId,
     fallbackUrl: link.fallbackUrl,
+    autoProvisionEnabled: autoCfg.enabled,
+    bufferThresholdPct: autoCfg.bufferThresholdPct,
+    maxAutoGroups: autoCfg.maxAutoGroups,
     groups: link.campaign.groups.map((g) => ({
       id: g.id,
       inviteUrl: g.inviteUrl,
@@ -78,42 +91,47 @@ export async function refreshRedirectCache(slug: string): Promise<CachedRedirect
   return payload;
 }
 
-export async function getAllowedRedirectUrls(slug: string): Promise<string[]> {
-  let payload: CachedRedirectPayload | null = null;
+async function loadRedirectPayload(slug: string): Promise<CachedRedirectPayload | null> {
   const cached = await redis.get(`redirect:${slug}`);
   if (cached) {
     try {
-      payload = JSON.parse(cached) as CachedRedirectPayload;
+      return JSON.parse(cached) as CachedRedirectPayload;
     } catch {
-      payload = null;
+      // fall through to DB refresh
     }
   }
-  if (!payload) {
-    payload = await refreshRedirectCache(slug);
-  }
+  return refreshRedirectCache(slug);
+}
+
+/**
+ * Only returns URLs for NON-FULL available groups (plus fallbackUrl) so a
+ * 30-day sticky cookie never sends a returning lead into a group that filled up.
+ */
+export async function getAllowedRedirectUrls(slug: string): Promise<string[]> {
+  const payload = await loadRedirectPayload(slug);
   if (!payload) return [];
 
-  const urls = payload.groups.map((g) => g.inviteUrl).filter(Boolean);
+  const deltas = await redis.hgetall(clickHashKey(slug)).catch(() => ({} as Record<string, string>));
+  const urls = payload.groups
+    .filter((g) => {
+      const effectiveClicks = g.clickCount + Number(deltas[g.id] || 0);
+      return !g.isFull && g.memberCount < g.maxMembers && effectiveClicks < g.maxClicks && Boolean(g.inviteUrl);
+    })
+    .map((g) => g.inviteUrl);
+
   if (payload.fallbackUrl) urls.push(payload.fallbackUrl);
   return urls;
 }
 
-export async function resolveRedirectTarget(slug: string): Promise<string | null> {
-  let payload: CachedRedirectPayload | null = null;
-  const cached = await redis.get(`redirect:${slug}`);
+export interface RedirectResolution {
+  targetUrl: string | null;
+  campaignId: string | null;
+  provisioning: boolean;
+}
 
-  if (cached) {
-    try {
-      payload = JSON.parse(cached) as CachedRedirectPayload;
-    } catch {
-      payload = null;
-    }
-  }
-  if (!payload) {
-    payload = await refreshRedirectCache(slug);
-  }
-
-  if (!payload) return null;
+export async function resolveRedirectTarget(slug: string): Promise<RedirectResolution> {
+  const payload = await loadRedirectPayload(slug);
+  if (!payload) return { targetUrl: null, campaignId: null, provisioning: false };
 
   // Apply atomic Redis click deltas so concurrent spikes never lose increments
   const deltas = await redis.hgetall(clickHashKey(slug)).catch(() => ({} as Record<string, string>));
@@ -123,8 +141,7 @@ export async function resolveRedirectTarget(slug: string): Promise<string | null
   }));
 
   const group = selectNextAvailableGroup(hydratedGroups);
-  const targetUrl = group?.inviteUrl || payload.fallbackUrl;
-  if (!targetUrl) return null;
+  const targetUrl = group?.inviteUrl || payload.fallbackUrl || null;
 
   if (group) {
     await redis
@@ -133,6 +150,27 @@ export async function resolveRedirectTarget(slug: string): Promise<string | null
       .expire(clickHashKey(slug), 120)
       .exec()
       .catch(() => {});
+  }
+
+  // Proactive auto-scale check (80% buffer) — fire-and-forget so 302 redirect stays sub-10ms
+  const autoEnabled = payload.autoProvisionEnabled !== false;
+  const maxAutoGroups = payload.maxAutoGroups ?? 50;
+  const bufferPct = payload.bufferThresholdPct ?? 80;
+  const maxMembers = hydratedGroups[0]?.maxMembers ?? 1000;
+  const maxClicks = hydratedGroups[0]?.maxClicks ?? 1800;
+
+  const projectedGroups = group
+    ? hydratedGroups.map((g) => (g.id === group.id ? { ...g, clickCount: g.clickCount + 1 } : g))
+    : hydratedGroups;
+
+  const shouldProvision = shouldTriggerAutoProvision(projectedGroups, maxMembers, maxClicks, {
+    enabled: autoEnabled,
+    bufferThresholdPct: bufferPct,
+    maxAutoGroups,
+  });
+
+  if (shouldProvision) {
+    void requestAutoProvisionIfNeeded(payload.campaignId, 'click').catch(() => {});
   }
 
   // Track click in Postgres asynchronously without blocking the 302 redirect
@@ -153,5 +191,10 @@ export async function resolveRedirectTarget(slug: string): Promise<string | null
     }
   })();
 
-  return targetUrl;
+  const provisioning = !targetUrl && autoEnabled && hydratedGroups.length < maxAutoGroups;
+  return {
+    targetUrl,
+    campaignId: payload.campaignId,
+    provisioning,
+  };
 }

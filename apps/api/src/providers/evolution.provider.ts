@@ -408,9 +408,9 @@ export class EvolutionProvider implements WhatsAppProvider {
     );
     return (data.participants || [])
       .map((p) => {
-        const jid = String(p.phoneNumber || p.id || '').trim();
-        if (!jid) return '';
-        return jid.includes('@') ? jid : `${jid.replace(/\D/g, '')}@s.whatsapp.net`;
+        const raw = String(p.phoneNumber || p.id || '').trim();
+        if (!raw) return '';
+        return raw.replace(/@.*$/, '').replace(/\D/g, '');
       })
       .filter(Boolean);
   }
@@ -427,6 +427,27 @@ export class EvolutionProvider implements WhatsAppProvider {
         body: {
           action: 'remove',
           participants: [phone.replace(/\D/g, '')],
+        },
+      },
+    );
+  }
+
+  async promoteGroupParticipants(
+    instanceToken: string,
+    groupJid: string,
+    participants: string[],
+  ): Promise<void> {
+    const clean = Array.from(
+      new Set(participants.map((p) => p.replace(/@.*$/, '').replace(/\D/g, '')).filter((p) => p.length >= 10)),
+    );
+    if (clean.length === 0) return;
+    await this.request(
+      `/group/updateParticipant/${encodeURIComponent(instanceToken)}?groupJid=${encodeURIComponent(groupJid)}`,
+      {
+        method: 'POST',
+        body: {
+          action: 'promote',
+          participants: clean,
         },
       },
     );

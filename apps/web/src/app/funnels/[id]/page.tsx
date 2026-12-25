@@ -21,6 +21,7 @@ import '@xyflow/react/dist/style.css';
 import {
   ArrowLeft,
   Save,
+  Copy,
   Play,
   Plus,
   Trash2,
@@ -326,8 +327,39 @@ export default function FunnelEditorPage() {
     };
 
     const anchorNode = nodes.find((n) => n.id === selectedNodeId) || nodes[nodes.length - 1];
+    let chosenSourceHandle: string | null = null;
+    let outgoingIndex = 0;
+
+    if (anchorNode) {
+      const existingOut = edges.filter((e) => e.source === anchorNode.id);
+      outgoingIndex = existingOut.length;
+      const usedHandles = new Set(existingOut.map((e) => e.sourceHandle || ''));
+      const candidates: string[] = [];
+
+      if (anchorNode.data.nodeType === 'condition') {
+        candidates.push('true', 'false');
+      } else if (anchorNode.data.nodeType === 'randomizer') {
+        candidates.push('path_a', 'path_b');
+      } else if (anchorNode.data.nodeType === 'wait_reply') {
+        candidates.push('replied', 'timeout');
+      } else if (anchorNode.data.nodeType === 'menu' || anchorNode.data.nodeType === 'content') {
+        const ch = Array.isArray(anchorNode.data.choices) ? anchorNode.data.choices : [];
+        if (ch.length > 0) {
+          ch.forEach((_c, idx) => candidates.push(`choice_${idx}`));
+          candidates.push('timeout');
+        } else if (anchorNode.data.waitForReply) {
+          candidates.push('replied', 'timeout');
+        }
+      }
+
+      if (candidates.length > 0) {
+        const unused = candidates.find((h) => !usedHandles.has(h));
+        chosenSourceHandle = unused || candidates[0];
+      }
+    }
+
     const pos = anchorNode
-      ? { x: anchorNode.position.x + 350, y: anchorNode.position.y }
+      ? { x: anchorNode.position.x + 350, y: anchorNode.position.y + outgoingIndex * 180 }
       : { x: 80 + nodes.length * 320, y: 140 };
 
     setNodes((nds) => [
@@ -347,7 +379,7 @@ export default function FunnelEditorPage() {
             id: `e_${anchorNode.id}_${nid}`,
             source: anchorNode.id,
             target: nid,
-            sourceHandle: null,
+            sourceHandle: chosenSourceHandle,
             style: { stroke: '#71717a', strokeWidth: 2 },
           },
           eds,
@@ -369,6 +401,29 @@ export default function FunnelEditorPage() {
     setNodes((nds) =>
       nds.map((n) => (n.id === selectedNodeId ? { ...n, data: { ...n.data, [key]: value } } : n)),
     );
+  }
+
+  function duplicateSelectedNode() {
+    if (!selectedNode || selectedNode.data.nodeType === 'start') return;
+    const newId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `n_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const clonedData: CustomNodeData = JSON.parse(JSON.stringify(selectedNode.data));
+    clonedData.label = `${clonedData.label} (Cópia)`;
+    setNodes((nds) => [
+      ...nds,
+      {
+        id: newId,
+        type: 'custom',
+        position: { x: selectedNode.position.x + 60, y: selectedNode.position.y + 60 },
+        data: clonedData,
+      },
+    ]);
+    setIsDirty(true);
+    setSelectedNodeId(newId);
+    setRightTab('inspector');
+    setInspectorOpen(true);
   }
 
   function deleteSelectedNode() {
@@ -897,14 +952,24 @@ export default function FunnelEditorPage() {
               </div>
 
               {rightTab === 'inspector' && selectedNode && selectedNode.data.nodeType !== 'start' && (
-                <button
-                  type="button"
-                  onClick={deleteSelectedNode}
-                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-rose-400 hover:bg-rose-500/10"
-                  title="Excluir bloco"
-                >
-                  <Trash2 className="h-3.5 w-3.5" /> Excluir
-                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={duplicateSelectedNode}
+                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                    title="Duplicar bloco"
+                  >
+                    <Copy className="h-3.5 w-3.5" /> Duplicar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={deleteSelectedNode}
+                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-rose-400 hover:bg-rose-500/10"
+                    title="Excluir bloco"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" /> Excluir
+                  </button>
+                </div>
               )}
             </div>
 
@@ -948,6 +1013,7 @@ export default function FunnelEditorPage() {
                     />
                   ) : (
                     <FunnelBlockInspector
+                      key={selectedNode.id}
                       nodeId={selectedNode.id}
                       data={selectedNode.data}
                       campaigns={campaigns}

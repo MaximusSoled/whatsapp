@@ -261,9 +261,9 @@ export async function schedulerRoutes(app: FastifyInstance) {
       ? report.results.filter((r) => !r.ok && r.groupId).map((r) => r.groupId)
       : [];
 
-    const { executionReport: _oldReport, ...cleanPayload } = prevPayload;
+    const { executionReport: _oldReport, retryGroupIds: _oldRetry, ...cleanPayload } = prevPayload;
     const nextPayload =
-      failedIds.length > 0 ? { ...cleanPayload, targetGroupIds: failedIds } : cleanPayload;
+      failedIds.length > 0 ? { ...cleanPayload, retryGroupIds: failedIds } : cleanPayload;
 
     const schedule = await prisma.scheduledAction.update({
       where: { id },

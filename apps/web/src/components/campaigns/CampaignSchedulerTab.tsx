@@ -21,7 +21,6 @@ import {
   Repeat,
   RotateCcw,
   Send,
-  Sparkles,
   Trash2,
   Unlock,
   Video,
@@ -41,7 +40,6 @@ interface CampaignSchedulerTabProps {
 }
 
 type MsgType = 'text' | 'image' | 'video' | 'ptt' | 'document' | 'poll';
-type LaunchType = 'free_cpls' | 'paid_immersion' | 'meteoric';
 
 const MEDIA_TYPES: Array<{ id: MsgType; label: string; icon: typeof FileText }> = [
   { id: 'text', label: 'Texto', icon: FileText },
@@ -123,23 +121,6 @@ export function CampaignSchedulerTab({
   );
   const [recurrenceRule, setRecurrenceRule] = useState<'none' | 'daily' | 'weekdays'>('none');
   const [submitting, setSubmitting] = useState(false);
-
-  // Playbook modal state (3 real launch types)
-  const [playbookOpen, setPlaybookOpen] = useState(false);
-  const [launchType, setLaunchType] = useState<LaunchType>('free_cpls');
-  const [pbLaunchAt, setPbLaunchAt] = useState(() =>
-    toLocalDatetimeInput(new Date(Date.now() + 3 * 24 * 60 * 60 * 1000)),
-  );
-  const [pbCloseAt, setPbCloseAt] = useState(() =>
-    toLocalDatetimeInput(new Date(Date.now() + 6 * 24 * 60 * 60 * 1000)),
-  );
-  const [pbProductName, setPbProductName] = useState(campaign.name);
-  const [pbClassUrl, setPbClassUrl] = useState('');
-  const [pbOfferUrl, setPbOfferUrl] = useState('https://');
-  const [pbOpenPrefix, setPbOpenPrefix] = useState(`🟢 CARRINHO ABERTO | {{campanha}} #{{numero}}`);
-  const [pbWarmup, setPbWarmup] = useState(true);
-  const [pbMeta, setPbMeta] = useState(true);
-  const [pbGenerating, setPbGenerating] = useState(false);
 
   function openNewMessage(prefill?: { title?: string; text?: string; type?: 'send_message' | 'open_group' | 'close_group' }) {
     setEditingId(null);
@@ -261,6 +242,13 @@ export function CampaignSchedulerTab({
         return;
       }
     }
+    if (sendMode === 'schedule' || editingId) {
+      const parsedDate = new Date(scheduledFor);
+      if (!scheduledFor || Number.isNaN(parsedDate.getTime())) {
+        onFeedback({ type: 'err', text: 'Informe uma data e hora válidas para agendar.' });
+        return;
+      }
+    }
 
     const payload = {
       title: title.trim() || undefined,
@@ -321,41 +309,6 @@ export function CampaignSchedulerTab({
       onFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Erro ao salvar ação.' });
     } finally {
       setSubmitting(false);
-    }
-  }
-
-  async function handleGeneratePlaybook(e: React.FormEvent) {
-    e.preventDefault();
-    setPbGenerating(true);
-    try {
-      const res = await apiFetch<{ created: number; skippedPast: number }>(
-        `/api/campaigns/${campaign.id}/playbook`,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            launchType,
-            launchAt: new Date(pbLaunchAt).toISOString(),
-            closeAt: pbCloseAt ? new Date(pbCloseAt).toISOString() : undefined,
-            productName: pbProductName.trim(),
-            classUrl: pbClassUrl.trim() || undefined,
-            offerUrl: pbOfferUrl.trim(),
-            openGroupPrefix: pbOpenPrefix.trim() || undefined,
-            includeWarmup: pbWarmup,
-            includeMetaChanges: pbMeta,
-            speed,
-          }),
-        },
-      );
-      setPlaybookOpen(false);
-      onFeedback({
-        type: 'ok',
-        text: `Cronograma gerado: ${res.created} etapa(s) agendada(s)${res.skippedPast > 0 ? ` (${res.skippedPast} ignorada(s) no passado)` : ''}.`,
-      });
-      await onUpdated();
-    } catch (err) {
-      onFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Erro ao gerar cronograma.' });
-    } finally {
-      setPbGenerating(false);
     }
   }
 
@@ -425,7 +378,10 @@ export function CampaignSchedulerTab({
 
         <div className="flex gap-2 overflow-x-auto pb-1">
           {PHASE_STRIP.map((phase, idx) => {
-            const isConfigured = phase.phaseTag && scheduledPhaseTags.has(phase.phaseTag);
+            const existingPhase = phase.phaseTag
+              ? campaign.scheduledActions.find((s) => s.payload?.phaseTag === phase.phaseTag)
+              : undefined;
+            const isConfigured = Boolean(existingPhase || (phase.phaseTag && scheduledPhaseTags.has(phase.phaseTag)));
             const isCapture = phase.key === 'captacao';
             return (
               <button
@@ -439,11 +395,14 @@ export function CampaignSchedulerTab({
                     });
                     return;
                   }
-                  onOpenIdentityDrawer({ phaseTag: phase.phaseTag });
+                  onOpenIdentityDrawer({
+                    phaseTag: phase.phaseTag,
+                    editing: existingPhase || null,
+                  });
                 }}
                 className={`flex min-w-[148px] shrink-0 flex-col rounded-xl border px-3 py-2.5 text-left transition ${
                   isConfigured
-                    ? 'border-emerald-500/40 bg-emerald-500/10'
+                    ? 'border-emerald-500/40 bg-emerald-500/10 hover:border-emerald-400/60'
                     : isCapture
                       ? 'border-zinc-800 bg-zinc-950/70'
                       : 'border-zinc-800 bg-zinc-950 hover:border-zinc-600'
@@ -453,7 +412,7 @@ export function CampaignSchedulerTab({
                   <span className="font-mono text-[10px] text-zinc-500">0{idx + 1}</span>
                   {isConfigured ? (
                     <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[9.5px] font-medium text-emerald-300">
-                      Programada
+                      Editar
                     </span>
                   ) : isCapture ? (
                     <span className="rounded-full bg-zinc-800 px-1.5 py-0.5 text-[9.5px] text-zinc-400">
@@ -498,17 +457,6 @@ export function CampaignSchedulerTab({
             <ClipboardList className="h-3.5 w-3.5 text-emerald-400" />
             Enviar Pesquisa
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              setPbProductName(campaign.name);
-              setPlaybookOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500/20"
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            Montar Cronograma
-          </button>
         </div>
 
         <div className="flex flex-wrap gap-1 rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-[11px]">
@@ -552,19 +500,16 @@ export function CampaignSchedulerTab({
               Sua linha do tempo está limpa
             </h3>
             <p className="mt-1 max-w-md text-xs text-zinc-500">
-              Adicione uma mensagem, programe uma virada de fase (capa + título + descrição) ou gere o cronograma completo de Lançamento Gratuito, Imersão Paga ou Meteórico.
+              Monte seu lançamento livremente: agende mensagens, viradas de fase (capa + título + descrição) ou envie o link da pesquisa para os grupos.
             </p>
             <div className="mt-4 flex flex-wrap justify-center gap-2">
               <button
                 type="button"
-                onClick={() => {
-                  setPbProductName(campaign.name);
-                  setPlaybookOpen(true);
-                }}
+                onClick={() => openNewMessage()}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
               >
-                <Sparkles className="h-3.5 w-3.5" />
-                Montar Cronograma Automático
+                <Plus className="h-3.5 w-3.5" />
+                Agendar Mensagem
               </button>
               <button
                 type="button"
@@ -715,10 +660,22 @@ export function CampaignSchedulerTab({
                                     onClick={() =>
                                       setExpandedReportId(expandedReportId === item.id ? null : item.id)
                                     }
-                                    className="font-medium text-sky-400 hover:underline"
+                                    className="inline-flex flex-wrap items-center gap-1.5 font-medium text-sky-400 hover:underline"
                                   >
-                                    {report.delivered}/{report.total} entregues
-                                    {report.failed > 0 ? ` · ${report.failed} falha(s)` : ''} · ver relatório
+                                    {report.partial && (
+                                      <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-amber-300 no-underline">
+                                        Parcial
+                                      </span>
+                                    )}
+                                    <span>
+                                      {report.delivered}/{report.total} entregues
+                                      {report.failed > 0 ? ` · ${report.failed} falha(s)` : ''}
+                                      {report.usedInstanceName &&
+                                      report.usedInstanceName !== campaign.instance.name
+                                        ? ` · enviado via reserva ${report.usedInstanceName}`
+                                        : ''}{' '}
+                                      · ver relatório
+                                    </span>
                                   </button>
                                 )}
                               </div>
@@ -831,6 +788,7 @@ export function CampaignSchedulerTab({
             </div>
 
             <form
+              id="scheduler-composer-form"
               onSubmit={handleSubmitComposer}
               className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto lg:grid-cols-12"
             >
@@ -1104,196 +1062,15 @@ export function CampaignSchedulerTab({
                 Cancelar
               </button>
               <button
-                type="button"
+                type="submit"
+                form="scheduler-composer-form"
                 disabled={submitting}
-                onClick={(e) => void handleSubmitComposer(e as unknown as React.FormEvent)}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
               >
                 <Send className="h-3.5 w-3.5" />
                 {submitting ? 'Enviando...' : sendMode === 'now' ? 'Disparar Agora' : 'Agendar na Linha do Tempo'}
               </button>
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* 3-Mode Launch Playbook Modal */}
-      {playbookOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#111114] shadow-2xl">
-            <div className="flex shrink-0 items-center justify-between border-b border-zinc-800/80 px-5 py-4">
-              <div>
-                <h3 className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
-                  <Sparkles className="h-4 w-4 text-emerald-400" />
-                  Montar Cronograma Automático
-                </h3>
-                <p className="text-[11px] text-zinc-400">
-                  Escolha o formato real do seu lançamento. Você pode editar ou excluir qualquer etapa depois.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPlaybookOpen(false)}
-                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleGeneratePlaybook} className="flex-1 space-y-4 overflow-y-auto p-5">
-              {/* 3 Playbook Modes */}
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                {(
-                  [
-                    {
-                      id: 'free_cpls',
-                      title: 'Lançamento Gratuito',
-                      desc: 'Aulas / CPLs + virada AO VIVO + Carrinho Aberto + Fechamento',
-                    },
-                    {
-                      id: 'paid_immersion',
-                      title: 'Imersão / Pago',
-                      desc: 'Dias ao vivo de entrega + transição para pitch e oferta',
-                    },
-                    {
-                      id: 'meteoric',
-                      title: 'Meteórico Rápido',
-                      desc: 'Aquecimento curto + abertura de carrinho + urgência',
-                    },
-                  ] as const
-                ).map((mode) => (
-                  <button
-                    key={mode.id}
-                    type="button"
-                    onClick={() => setLaunchType(mode.id)}
-                    className={`rounded-xl border p-3 text-left transition ${
-                      launchType === mode.id
-                        ? 'border-emerald-500/60 bg-emerald-500/10'
-                        : 'border-zinc-800 bg-zinc-950 hover:border-zinc-700'
-                    }`}
-                  >
-                    <p className="text-xs font-semibold text-zinc-100">{mode.title}</p>
-                    <p className="mt-1 text-[10.5px] leading-snug text-zinc-400">{mode.desc}</p>
-                  </button>
-                ))}
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-300">
-                    {launchType === 'meteoric' ? 'Abertura do carrinho' : 'Data/hora da Aula 1 (ou Abertura)'}
-                  </label>
-                  <input
-                    type="datetime-local"
-                    required
-                    value={pbLaunchAt}
-                    onChange={(e) => setPbLaunchAt(e.target.value)}
-                    className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-300">
-                    Encerramento (opcional)
-                  </label>
-                  <input
-                    type="datetime-local"
-                    value={pbCloseAt}
-                    onChange={(e) => setPbCloseAt(e.target.value)}
-                    className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-300">Nome do produto/evento</label>
-                  <input
-                    type="text"
-                    required
-                    value={pbProductName}
-                    onChange={(e) => setPbProductName(e.target.value)}
-                    className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-300">Link oficial da oferta</label>
-                  <input
-                    type="url"
-                    required
-                    value={pbOfferUrl}
-                    onChange={(e) => setPbOfferUrl(e.target.value)}
-                    placeholder="https://seucheckout.com/oferta"
-                    className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
-                  />
-                </div>
-              </div>
-
-              {launchType !== 'meteoric' && (
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-300">
-                    Link da aula / transmissão ao vivo (opcional)
-                  </label>
-                  <input
-                    type="url"
-                    value={pbClassUrl}
-                    onChange={(e) => setPbClassUrl(e.target.value)}
-                    placeholder="https://youtube.com/live/..."
-                    className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
-                  />
-                </div>
-              )}
-
-              <div>
-                <label className="mb-1 block text-xs font-medium text-zinc-300">
-                  Template do nome na abertura de carrinho
-                </label>
-                <input
-                  type="text"
-                  value={pbOpenPrefix}
-                  onChange={(e) => setPbOpenPrefix(e.target.value)}
-                  className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
-                />
-              </div>
-
-              <div className="space-y-2">
-                <label className="flex cursor-pointer items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-xs">
-                  <span className="text-zinc-200">Incluir mensagens de aquecimento e lembretes</span>
-                  <input
-                    type="checkbox"
-                    checked={pbWarmup}
-                    onChange={(e) => setPbWarmup(e.target.checked)}
-                    className="h-4 w-4 accent-emerald-500"
-                  />
-                </label>
-                <label className="flex cursor-pointer items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-xs">
-                  <span className="text-zinc-200">Incluir viradas automáticas de nome/descrição/permissão dos grupos</span>
-                  <input
-                    type="checkbox"
-                    checked={pbMeta}
-                    onChange={(e) => setPbMeta(e.target.checked)}
-                    className="h-4 w-4 accent-emerald-500"
-                  />
-                </label>
-              </div>
-
-              <div className="flex justify-end gap-2 border-t border-zinc-800/80 pt-3">
-                <button
-                  type="button"
-                  onClick={() => setPlaybookOpen(false)}
-                  className="rounded-lg border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-xs text-zinc-300"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={pbGenerating}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  {pbGenerating ? 'Gerando...' : 'Gerar Etapas na Linha do Tempo'}
-                </button>
-              </div>
-            </form>
           </div>
         </div>
       )}

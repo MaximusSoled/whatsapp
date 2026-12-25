@@ -1,5 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
+import { findContactByBrPhone, normalizeBrPhone } from '../../lib/phone-utils.js';
+import { applyLeadScoreDelta, EVENT_SCORE_DELTAS } from './lead-scoring.service.js';
 
 export interface TrackingParams {
   utmSource?: string;
@@ -96,10 +98,10 @@ export async function trackLeadEvent(input: TrackEventInput) {
   const t = input.tracking || {};
   let contactId = input.contactId;
 
-  const cleanPhone = input.phone ? input.phone.replace(/\D/g, '') : undefined;
+  const cleanPhone = input.phone ? normalizeBrPhone(input.phone) : undefined;
 
   if (!contactId && cleanPhone) {
-    const existing = await prisma.contact.findUnique({ where: { phone: cleanPhone } });
+    const existing = await findContactByBrPhone(cleanPhone);
 
     if (existing) {
       const updated = await prisma.contact.update({
@@ -207,7 +209,48 @@ export async function trackLeadEvent(input: TrackEventInput) {
     }
   }
 
-  return prisma.leadEvent.create({
+  // Propagate campaignId into metadata so campaign analytics never miss 1x1 or checkout events
+  let enrichedMetadata: Record<string, unknown> = input.metadata ? { ...input.metadata } : {};
+  if (
+    contactId &&
+    !enrichedMetadata.campaignId &&
+    ['message_received', 'purchase_approved', 'purchase', 'pix_pending', 'abandoned_cart', 'funnel_completed'].includes(
+      input.eventType,
+    )
+  ) {
+    try {
+      if (t.utmCampaign) {
+        const matchedLink = await prisma.redirectLink.findUnique({
+          where: { slug: t.utmCampaign.toLowerCase() },
+          select: { campaignId: true },
+        });
+        if (matchedLink) enrichedMetadata.campaignId = matchedLink.campaignId;
+      }
+      if (!enrichedMetadata.campaignId) {
+        const recentCampaignEvent = await prisma.leadEvent.findFirst({
+          where: {
+            contactId,
+            eventType: { in: ['group_join', 'survey_completed', 'link_click'] },
+          },
+          orderBy: { createdAt: 'desc' },
+          select: { metadata: true },
+        });
+        const meta =
+          recentCampaignEvent?.metadata &&
+          typeof recentCampaignEvent.metadata === 'object' &&
+          !Array.isArray(recentCampaignEvent.metadata)
+            ? (recentCampaignEvent.metadata as Record<string, unknown>)
+            : null;
+        if (typeof meta?.campaignId === 'string') {
+          enrichedMetadata.campaignId = meta.campaignId;
+        }
+      }
+    } catch {
+      // non-fatal
+    }
+  }
+
+  const createdEvent = await prisma.leadEvent.create({
     data: {
       contactId: contactId || null,
       sessionId: input.sessionId || null,
@@ -222,7 +265,27 @@ export async function trackLeadEvent(input: TrackEventInput) {
       fbclid: t.fbclid || null,
       gclid: t.gclid || null,
       url: input.url || t.landingUrl || null,
-      metadata: (input.metadata as Prisma.InputJsonValue) || undefined,
+      metadata: Object.keys(enrichedMetadata).length > 0 ? (enrichedMetadata as Prisma.InputJsonValue) : undefined,
     },
   });
+
+  // Update dynamic Lead Score 360° automatically for meaningful lifecycle events
+  const scoreDelta = EVENT_SCORE_DELTAS[input.eventType];
+  if (contactId && scoreDelta) {
+    const bucket = ['purchase_approved', 'purchase_refunded', 'pix_pending', 'boleto_pending', 'abandoned_cart'].includes(
+      input.eventType,
+    )
+      ? 'purchase'
+      : 'engagement';
+    void applyLeadScoreDelta(contactId, scoreDelta, {
+      eventType: input.eventType,
+      bucket,
+      onScoreCrossed: async (newScore) => {
+        const { triggerFunnelsByEvent } = await import('../funnels/funnel-engine.js');
+        await triggerFunnelsByEvent('lead_score_threshold', contactId!, String(newScore));
+      },
+    }).catch(() => {});
+  }
+
+  return createdEvent;
 }

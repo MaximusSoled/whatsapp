@@ -2,7 +2,10 @@ import { z } from 'zod';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
 import { isValidHttpUrl } from '../../lib/url-safety.js';
+import { buildBrPhoneVariants, normalizeBrPhone } from '../../lib/phone-utils.js';
 import { triggerFunnelsByEvent } from '../funnels/funnel-engine.js';
+
+export { buildBrPhoneVariants, normalizeBrPhone };
 
 export const surveyOptionSchema = z.object({
   id: z.string().min(1).max(64),
@@ -34,6 +37,7 @@ export const surveyConfigSchema = z.object({
     .refine(isValidHttpUrl, 'Use um link http:// ou https:// válido')
     .optional()
     .or(z.literal('')),
+  webhookSecret: z.string().trim().max(120).optional().or(z.literal('')),
   hotThreshold: z.number().int().min(1).max(1000).default(70),
   warmThreshold: z.number().int().min(1).max(1000).default(40),
   questions: z.array(surveyQuestionSchema).min(1).max(20),
@@ -123,41 +127,6 @@ export function slugifySurveyBase(name: string): string {
     .replace(/^-|-$/g, '')
     .slice(0, 42);
   return base || 'pesquisa-lancamento';
-}
-
-export function normalizeBrPhone(raw: string): string {
-  const digits = String(raw || '').replace(/\D/g, '');
-  if (!digits) return '';
-  if (digits.length === 10 || digits.length === 11) {
-    return `55${digits}`;
-  }
-  return digits;
-}
-
-/**
- * Generates matching variants for Brazilian mobile numbers (with and without the 9th digit)
- * so survey responses automatically link to WhatsApp group contacts regardless of formatting.
- */
-export function buildBrPhoneVariants(raw: string): string[] {
-  const normalized = normalizeBrPhone(raw);
-  if (!normalized) return [];
-  const variants = new Set<string>([normalized]);
-
-  if (normalized.startsWith('55')) {
-    const ddd = normalized.slice(2, 4);
-    const rest = normalized.slice(4);
-    if (rest.length === 9 && rest.startsWith('9')) {
-      variants.add(`55${ddd}${rest.slice(1)}`);
-      variants.add(`${ddd}${rest}`);
-      variants.add(`${ddd}${rest.slice(1)}`);
-    } else if (rest.length === 8) {
-      variants.add(`55${ddd}9${rest}`);
-      variants.add(`${ddd}${rest}`);
-      variants.add(`${ddd}9${rest}`);
-    }
-  }
-
-  return Array.from(variants);
 }
 
 export function resolveTemperature(
@@ -427,12 +396,24 @@ export async function processSurveySubmission(params: {
     (t) => !(existing?.tags || []).some((prev) => prev.toLowerCase() === t.toLowerCase()),
   );
 
+  const prevBreakdown =
+    existingCustomFields.scoreBreakdown && typeof existingCustomFields.scoreBreakdown === 'object'
+      ? (existingCustomFields.scoreBreakdown as Record<string, unknown>)
+      : {};
+  const nextBreakdown = {
+    survey: result.surveyScore,
+    engagement: Number(prevBreakdown.engagement || engagementBonus),
+    purchase: Number(prevBreakdown.purchase || (existing?.ltvCents ? 50 : 0)),
+    manual: Number(prevBreakdown.manual || 0),
+  };
+
   const nextCustomFields: Record<string, unknown> = {
     ...existingCustomFields,
     leadScore: totalLeadScore,
     surveyScore: result.surveyScore,
     surveyMaxScore: result.maxPossibleScore,
     leadTemperature: result.temperature,
+    scoreBreakdown: nextBreakdown,
     surveyCompletedAt: new Date().toISOString(),
     surveyCampaignId: campaign.id,
     surveyCampaignName: campaign.name,
@@ -444,7 +425,7 @@ export async function processSurveySubmission(params: {
     ? await prisma.contact.update({
         where: { id: existing.id },
         data: {
-          ...(name?.trim() && !existing.name ? { name: name.trim() } : name?.trim() ? { name: name.trim() } : {}),
+          ...(name?.trim() ? { name: name.trim() } : {}),
           ...(email?.trim() ? { email: email.trim() } : {}),
           ...(utm?.utmSource && !existing.utmSource ? { utmSource: utm.utmSource } : {}),
           ...(utm?.utmMedium && !existing.utmMedium ? { utmMedium: utm.utmMedium } : {}),
@@ -496,6 +477,9 @@ export async function processSurveySubmission(params: {
       } as unknown as Prisma.InputJsonValue,
     },
   });
+
+  // Always fire dedicated survey_completed funnels (even on re-submission or 2nd launch!)
+  await triggerFunnelsByEvent('survey_completed', contact.id, result.temperature).catch(() => {});
 
   // Allow 1x1 funnels triggered by tag_added (e.g. "lead-quente") to fire automatically
   for (const tag of addedTags) {

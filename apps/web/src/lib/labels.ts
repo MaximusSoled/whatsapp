@@ -4,6 +4,7 @@ export const EXECUTION_STATUS_LABELS: Record<string, string> = {
   waiting_reply: 'Aguardando resposta',
   waiting_delay: 'Próximo envio agendado',
   paused: 'Pausado',
+  canceled: 'Cancelado',
   failed: 'Falhou',
 };
 
@@ -31,6 +32,9 @@ export const LEAD_EVENT_LABELS: Record<string, string> = {
   message_received: 'Enviou mensagem',
   funnel_started: 'Iniciou funil',
   funnel_completed: 'Concluiu funil',
+  broadcast_sent: 'Disparo enviado',
+  spam_removed: 'Removido pelo anti-spam',
+  tag_added: 'Tag adicionada',
   stage_changed: 'Mudou de etapa',
   note_added: 'Nota interna',
   purchase_approved: 'Compra aprovada',

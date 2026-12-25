@@ -1,11 +1,16 @@
 import type { FastifyInstance } from 'fastify';
 import { prisma } from '../../lib/prisma.js';
 import { renderMessageTemplate } from '../../lib/text-utils.js';
+import { findContactByBrPhone, matchesKeywordList, normalizeBrPhone } from '../../lib/phone-utils.js';
 import { EvolutionProvider } from '../../providers/evolution.provider.js';
 import { startFunnelExecution, stepFunnelExecution } from '../funnels/funnel-engine.js';
 import { extractTrackingFromMessage, trackLeadEvent } from '../leads/tracking.service.js';
 import { AUTOMATION_GROUP_JID, handleAutomationGroupCommand } from '../external/group-command.service.js';
 import { refreshRedirectCache } from '../redirector/redirector.service.js';
+import {
+  collectAllCampaignAdminPhones,
+  requestAutoProvisionIfNeeded,
+} from '../campaigns/auto-provision.service.js';
 import { verifyWebhookSecret } from './webhook-auth.js';
 
 interface EvolutionWebhookPayload {
@@ -105,55 +110,65 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
         const candidateFunnels = await prisma.funnel.findMany({
           where: { active: true, triggerType: targetTrigger },
         });
+        // Scope: only fire group funnels for registered campaign groups (unless funnel explicitly targets this groupJid)
         const matchingFunnels = candidateFunnels.filter(
           (f) =>
             f.triggerKey === groupJid ||
             (dbGroup && f.campaignId === dbGroup.campaignId) ||
-            (!f.campaignId && !f.triggerKey),
+            (dbGroup && !f.campaignId && !f.triggerKey),
         );
 
         for (const phone of validPhones) {
-          if (isJoin && dbGroup?.campaign.blacklistPhones.includes(phone)) {
-            await evolution.removeGroupParticipant(instanceName, dbGroup.groupJid, phone).catch(() => {});
+          const normPhone = normalizeBrPhone(phone);
+          if (isJoin && dbGroup?.campaign.blacklistPhones.map((p) => normalizeBrPhone(p)).includes(normPhone)) {
+            await evolution.removeGroupParticipant(instanceName, dbGroup.groupJid, normPhone).catch(() => {});
+            await trackLeadEvent({
+              phone: normPhone,
+              eventType: 'spam_removed',
+              title: `Removido pela Guardiã (Blacklist) de ${dbGroup.name}`,
+              origin: 'guardian_anti_spam',
+              metadata: { groupJid, campaignId: dbGroup.campaignId, reason: 'blacklist' },
+            }).catch(() => {});
             continue;
           }
 
           deltaMembers += isJoin ? 1 : -1;
 
-          await trackLeadEvent({
-            phone,
-            eventType: targetTrigger,
-            title: isJoin
-              ? `Entrou no grupo ${dbGroup?.name || groupJid}`
-              : `Saiu do grupo ${dbGroup?.name || groupJid}`,
-            origin: 'whatsapp_group',
-            metadata: {
-              groupJid,
-              groupName: dbGroup?.name || groupJid,
-              campaignId: dbGroup?.campaignId || null,
-            },
-          }).catch(() => {});
-
           if (dbGroup) {
-            if (isJoin && dbGroup.campaign.welcomeMessage) {
+            await trackLeadEvent({
+              phone: normPhone,
+              eventType: targetTrigger,
+              title: isJoin
+                ? `Entrou no grupo ${dbGroup.name}`
+                : `Saiu do grupo ${dbGroup.name}`,
+              origin: 'whatsapp_group',
+              metadata: {
+                groupJid,
+                groupName: dbGroup.name,
+                campaignId: dbGroup.campaignId,
+              },
+            }).catch(() => {});
+
+            // Suppress plain welcome/goodbye message when a 1x1 funnel is already linked to avoid double-send
+            const hasLinkedFunnel = matchingFunnels.length > 0;
+            if (!hasLinkedFunnel && isJoin && dbGroup.campaign.welcomeMessage) {
               const text = renderMessageTemplate(dbGroup.campaign.welcomeMessage, {
                 grupo: dbGroup.name,
               });
-              await evolution.sendText(instanceName, { to: phone, text, delayMs: 2500 }).catch(() => {});
-            } else if (isLeave && dbGroup.campaign.goodbyeMessage) {
+              await evolution.sendText(instanceName, { to: normPhone, text, delayMs: 2500 }).catch(() => {});
+            } else if (!hasLinkedFunnel && isLeave && dbGroup.campaign.goodbyeMessage) {
               const text = renderMessageTemplate(dbGroup.campaign.goodbyeMessage, {
                 grupo: dbGroup.name,
               });
-              await evolution.sendText(instanceName, { to: phone, text, delayMs: 2500 }).catch(() => {});
+              await evolution.sendText(instanceName, { to: normPhone, text, delayMs: 2500 }).catch(() => {});
             }
           }
 
           if (matchingFunnels.length > 0) {
-            const contact = await prisma.contact.upsert({
-              where: { phone },
-              update: {},
-              create: { phone },
-            });
+            const existing = await findContactByBrPhone(normPhone);
+            const contact =
+              existing ||
+              (await prisma.contact.create({ data: { phone: normPhone, origin: 'whatsapp_group' } }));
             for (const f of matchingFunnels) {
               await startFunnelExecution(f.id, contact.id, inst?.id).catch(() => {});
             }
@@ -171,6 +186,9 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
             .catch(() => {});
           for (const link of dbGroup.campaign.redirectLinks) {
             await refreshRedirectCache(link.slug).catch(() => {});
+          }
+          if (isJoin) {
+            void requestAutoProvisionIfNeeded(dbGroup.campaignId, 'member_join').catch(() => {});
           }
         }
       }
@@ -214,49 +232,69 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
       }
 
       if (!data.key.fromMe && isGroup && instanceName) {
-        const senderPhone = (data.key.participant || '').replace(/@.*$/, '').replace(/\D/g, '');
+        const senderPhone = normalizeBrPhone(data.key.participant || '');
         if (senderPhone) {
           const dbGroup = await prisma.whatsappGroup.findFirst({
             where: { groupJid: remoteJid },
-            include: { campaign: true },
+            include: {
+              campaign: { include: { instance: { select: { id: true, phoneNumber: true } } } },
+            },
           });
           if (dbGroup && dbGroup.campaign.antiSpamEnabled) {
-            const isWhitelisted = dbGroup.campaign.whitelistPhones.includes(senderPhone);
-            const isBlacklisted = dbGroup.campaign.blacklistPhones.includes(senderPhone);
+            const adminPhones = await collectAllCampaignAdminPhones(dbGroup.campaign);
+            const whitelistSet = new Set([
+              ...dbGroup.campaign.whitelistPhones.map((p) => normalizeBrPhone(p)),
+              ...adminPhones,
+            ]);
+            const isWhitelisted = whitelistSet.has(senderPhone);
+            const isBlacklisted = dbGroup.campaign.blacklistPhones
+              .map((p) => normalizeBrPhone(p))
+              .includes(senderPhone);
             const hasLink = URL_REGEX.test(text);
             if (!isWhitelisted && (isBlacklisted || hasLink || dbGroup.isClosed)) {
               await evolution.removeGroupParticipant(instanceName, remoteJid, senderPhone).catch(() => {});
+              await trackLeadEvent({
+                phone: senderPhone,
+                eventType: 'spam_removed',
+                title: `Removido pela Guardiã de ${dbGroup.name}`,
+                origin: 'guardian_anti_spam',
+                metadata: {
+                  groupJid: remoteJid,
+                  campaignId: dbGroup.campaignId,
+                  reason: isBlacklisted ? 'blacklist' : hasLink ? 'spam_link' : 'closed_group',
+                },
+              }).catch(() => {});
             }
           }
         }
       } else if (!data.key.fromMe && !isGroup && (text || hasMedia)) {
-        const phone = remoteJid.replace(/@.*$/, '').replace(/\D/g, '');
+        const phone = normalizeBrPhone(remoteJid);
         if (phone) {
-          const existingContact = await prisma.contact.findUnique({
-            where: { phone },
-            select: { id: true },
-          });
+          const existingContact = await findContactByBrPhone(phone);
           const isNewContact = !existingContact;
           const msgTracking = text ? extractTrackingFromMessage(text) : {};
-          const contact = await prisma.contact.upsert({
-            where: { phone },
-            update: {
-              ...(data.pushName ? { name: data.pushName } : {}),
-              lastEventAt: new Date(),
-              ...(msgTracking.utmSource ? { utmSource: msgTracking.utmSource } : {}),
-              ...(msgTracking.utmMedium ? { utmMedium: msgTracking.utmMedium } : {}),
-              ...(msgTracking.utmCampaign ? { utmCampaign: msgTracking.utmCampaign } : {}),
-            },
-            create: {
-              phone,
-              name: data.pushName,
-              origin: msgTracking.utmSource ? 'whatsapp_utm_msg' : 'whatsapp_direct',
-              utmSource: msgTracking.utmSource,
-              utmMedium: msgTracking.utmMedium,
-              utmCampaign: msgTracking.utmCampaign,
-              lastEventAt: new Date(),
-            },
-          });
+          const contact = existingContact
+            ? await prisma.contact.update({
+                where: { id: existingContact.id },
+                data: {
+                  ...(data.pushName && !existingContact.name ? { name: data.pushName } : {}),
+                  lastEventAt: new Date(),
+                  ...(msgTracking.utmSource && !existingContact.utmSource ? { utmSource: msgTracking.utmSource } : {}),
+                  ...(msgTracking.utmMedium && !existingContact.utmMedium ? { utmMedium: msgTracking.utmMedium } : {}),
+                  ...(msgTracking.utmCampaign && !existingContact.utmCampaign ? { utmCampaign: msgTracking.utmCampaign } : {}),
+                },
+              })
+            : await prisma.contact.create({
+                data: {
+                  phone,
+                  name: data.pushName,
+                  origin: msgTracking.utmSource ? 'whatsapp_utm_msg' : 'whatsapp_direct',
+                  utmSource: msgTracking.utmSource,
+                  utmMedium: msgTracking.utmMedium,
+                  utmCampaign: msgTracking.utmCampaign,
+                  lastEventAt: new Date(),
+                },
+              });
 
           const eventPreview = text || '[mídia recebida]';
           await trackLeadEvent({
@@ -284,13 +322,10 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
               orderBy: [{ priority: 'asc' }, { updatedAt: 'desc' }],
             });
 
-            // Hierarquia estrita BotConversa: 1) Palavra-chave -> 2) Boas-vindas -> 3) Mídia -> 4) Resposta padrão
+            // Hierarquia estrita: 1) Palavra-chave (suporta lista separada por vírgula) -> 2) Boas-vindas -> 3) Mídia -> 4) Resposta padrão
             let matched = text
               ? candidateFunnels.find(
-                  (f) =>
-                    f.triggerType === 'keyword' &&
-                    Boolean(f.triggerKey?.trim()) &&
-                    text.toLowerCase().includes(f.triggerKey!.trim().toLowerCase()),
+                  (f) => f.triggerType === 'keyword' && matchesKeywordList(text, f.triggerKey),
                 )
               : undefined;
 
@@ -313,12 +348,6 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
                 ? await prisma.instance.findFirst({ where: { apiToken: instanceName } })
                 : null;
               await startFunnelExecution(matched.id, contact.id, inst?.id);
-              await trackLeadEvent({
-                contactId: contact.id,
-                eventType: 'funnel_started',
-                title: `Funil iniciado (${matched.triggerType}): ${matched.name}`,
-                metadata: { funnelId: matched.id, triggerType: matched.triggerType, keyword: matched.triggerKey },
-              }).catch(() => {});
             }
           }
         }

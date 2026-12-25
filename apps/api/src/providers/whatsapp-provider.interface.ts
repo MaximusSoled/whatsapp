@@ -75,4 +75,9 @@ export interface WhatsAppProvider {
   setGroupAnnounce(instanceToken: string, groupJid: string, announceOnlyAdmins: boolean): Promise<void>;
   getGroupParticipants(instanceToken: string, groupJid: string): Promise<string[]>;
   removeGroupParticipant(instanceToken: string, groupJid: string, phone: string): Promise<void>;
+  promoteGroupParticipants?(
+    instanceToken: string,
+    groupJid: string,
+    participants: string[],
+  ): Promise<void>;
 }

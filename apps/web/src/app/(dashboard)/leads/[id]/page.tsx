@@ -27,9 +27,11 @@ import {
   Flame,
   Snowflake,
   Thermometer,
+  Send,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import { formatExecutionStatus, formatLeadEventType } from '@/lib/labels';
+import { KANBAN_COLUMNS, resolveLeadStage } from '@/lib/lead-stage';
 
 interface LeadEventItem {
   id: string;
@@ -65,6 +67,15 @@ interface PurchaseRecord {
   updatedAt: string;
 }
 
+interface BroadcastHistoryItem {
+  id: string;
+  status: string;
+  sentAt?: string | null;
+  errorMessage?: string | null;
+  createdAt: string;
+  broadcast?: { id: string; name: string } | null;
+}
+
 interface LeadDetail {
   id: string;
   phone: string;
@@ -89,6 +100,7 @@ interface LeadDetail {
   createdAt: string;
   lastEventAt?: string | null;
   events: LeadEventItem[];
+  broadcastItems?: BroadcastHistoryItem[];
   funnelExecutions: {
     id: string;
     status: string;
@@ -101,14 +113,6 @@ interface FunnelOption {
   id: string;
   name: string;
 }
-
-const STAGE_OPTIONS = [
-  { id: 'new', label: 'Novo Lead' },
-  { id: 'in_funnel', label: 'Em Funil 1x1' },
-  { id: 'pending_pay', label: 'PIX / Boleto' },
-  { id: 'abandoned', label: 'Carrinho Abandonado' },
-  { id: 'buyer', label: 'Comprador' },
-] as const;
 
 function getPurchaseBadgeClass(eventType: string): string {
   switch (eventType) {
@@ -137,6 +141,7 @@ export default function LeadProfilePage() {
   const [showAllTracking, setShowAllTracking] = useState(false);
   const [editingEmail, setEditingEmail] = useState('');
   const [editingStage, setEditingStage] = useState('new');
+  const [stageDirty, setStageDirty] = useState(false);
   const [msg, setMsg] = useState('');
 
   async function loadLead() {
@@ -147,13 +152,8 @@ export default function LeadProfilePage() {
     setFunnels(res.availableFunnels || []);
     setEditingName(res.lead.name || '');
     setEditingEmail(res.lead.email || '');
-    const stageVal =
-      res.lead.customFields && typeof res.lead.customFields.crmStage === 'string'
-        ? res.lead.customFields.crmStage
-        : res.lead.ltvCents > 0
-          ? 'buyer'
-          : 'new';
-    setEditingStage(stageVal);
+    setEditingStage(resolveLeadStage(res.lead));
+    setStageDirty(false);
     if (!selectedFunnelId && res.availableFunnels?.length) {
       setSelectedFunnelId(res.availableFunnels[0].id);
     }
@@ -170,9 +170,10 @@ export default function LeadProfilePage() {
       body: JSON.stringify({
         name: editingName.trim() || null,
         email: editingEmail.trim() || null,
-        stage: editingStage,
+        ...(stageDirty ? { stage: editingStage } : {}),
       }),
     });
+    setStageDirty(false);
     setMsg('Dados da ficha atualizados!');
     setTimeout(() => setMsg(''), 2500);
     await loadLead();
@@ -286,27 +287,38 @@ export default function LeadProfilePage() {
           </div>
         </div>
 
-        {funnels.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              value={selectedFunnelId}
-              onChange={(e) => setSelectedFunnelId(e.target.value)}
-              className="rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-200 focus:border-zinc-700 focus:outline-none"
-            >
-              {funnels.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.name}
-                </option>
-              ))}
-            </select>
-            <button
-              onClick={handleTriggerFunnel}
-              className="flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
-            >
-              <Play className="h-3.5 w-3.5" /> Disparar Funil
-            </button>
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <a
+            href={`https://wa.me/${lead.phone.replace(/\D/g, '')}`}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+          >
+            <MessageSquare className="h-3.5 w-3.5 text-emerald-400" />
+            Abrir no WhatsApp
+          </a>
+          {funnels.length > 0 && (
+            <>
+              <select
+                value={selectedFunnelId}
+                onChange={(e) => setSelectedFunnelId(e.target.value)}
+                className="rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-200 focus:border-zinc-700 focus:outline-none"
+              >
+                {funnels.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                onClick={handleTriggerFunnel}
+                className="flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
+              >
+                <Play className="h-3.5 w-3.5" /> Disparar Funil
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       {msg && (
@@ -353,10 +365,13 @@ export default function LeadProfilePage() {
               <label className="text-[11px] text-zinc-500">Etapa no Kanban CRM</label>
               <select
                 value={editingStage}
-                onChange={(e) => setEditingStage(e.target.value)}
+                onChange={(e) => {
+                  setEditingStage(e.target.value);
+                  setStageDirty(true);
+                }}
                 className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100"
               >
-                {STAGE_OPTIONS.map((st) => (
+                {KANBAN_COLUMNS.map((st) => (
                   <option key={st.id} value={st.id}>
                     {st.label}
                   </option>
@@ -429,8 +444,8 @@ export default function LeadProfilePage() {
               ['utm_term', lead.utmTerm],
               ['fbclid / Meta', lead.fbclid],
               ['gclid / Google', lead.gclid],
-              ['Referrer', lead.referrer],
-              ['Landing URL', lead.landingUrl],
+              ['Referência', lead.referrer],
+              ['Página de entrada', lead.landingUrl],
             ];
             const filledEntries = trackingEntries.filter(([, val]) => Boolean(val && String(val).trim()));
             const visibleEntries = showAllTracking ? trackingEntries : filledEntries;
@@ -474,6 +489,43 @@ export default function LeadProfilePage() {
               </div>
             );
           })()}
+
+          {/* Disparos 1x1 recebidos */}
+          {lead.broadcastItems && lead.broadcastItems.length > 0 && (
+            <div className="space-y-2.5 rounded-xl border border-zinc-800/80 bg-[#111113] p-5">
+              <h2 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                <Send className="h-3.5 w-3.5 text-emerald-400" /> Disparos 1x1 ({lead.broadcastItems.length})
+              </h2>
+              <div className="space-y-2">
+                {lead.broadcastItems.map((bi) => (
+                  <div
+                    key={bi.id}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-zinc-800/80 bg-zinc-950 px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-medium text-zinc-200">
+                        {bi.broadcast?.name || 'Disparo 1x1'}
+                      </p>
+                      <p className="text-[10px] text-zinc-500">
+                        {new Date(bi.sentAt || bi.createdAt).toLocaleString('pt-BR')}
+                      </p>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                        bi.status === 'sent'
+                          ? 'bg-emerald-500/15 text-emerald-400'
+                          : bi.status === 'failed'
+                            ? 'bg-rose-500/15 text-rose-400'
+                            : 'bg-zinc-800 text-zinc-300'
+                      }`}
+                    >
+                      {bi.status === 'sent' ? 'Enviado' : bi.status === 'failed' ? 'Falhou' : 'Na fila'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Funis Executados */}
           <div className="space-y-2.5 rounded-xl border border-zinc-800/80 bg-[#111113] p-5">

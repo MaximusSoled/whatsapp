@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Check,
   ClipboardList,
   Copy,
@@ -108,6 +110,15 @@ export function SurveyBuilderDrawer({
     });
   }
 
+  function moveQuestion(idx: number, dir: -1 | 1) {
+    if (!config) return;
+    const nextIdx = idx + dir;
+    if (nextIdx < 0 || nextIdx >= config.questions.length) return;
+    const copy = [...config.questions];
+    [copy[idx], copy[nextIdx]] = [copy[nextIdx], copy[idx]];
+    setConfig({ ...config, questions: copy });
+  }
+
   async function handleSave() {
     if (!config) return;
     setSaving(true);
@@ -200,6 +211,20 @@ export function SurveyBuilderDrawer({
                     {copiedKey === 'wh' ? 'Copiado' : 'Copiar'}
                   </button>
                 </div>
+              </div>
+
+              <div className="rounded-xl border border-zinc-800 bg-[#111114] p-4 space-y-2.5">
+                <p className="text-xs font-semibold text-zinc-100">Segredo do Webhook (opcional)</p>
+                <p className="text-[11px] text-zinc-400">
+                  Se preenchido, o webhook exigirá o header <code className="font-mono text-zinc-300">x-webhook-secret</code> ou o parâmetro <code className="font-mono text-zinc-300">?secret=</code> com este valor.
+                </p>
+                <input
+                  type="text"
+                  value={config.webhookSecret || ''}
+                  onChange={(e) => setConfig({ ...config, webhookSecret: e.target.value })}
+                  placeholder="Ex: meu-segredo-123 (deixe vazio para aceitar sem token)"
+                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-600"
+                />
               </div>
 
               <div className="rounded-xl border border-zinc-800 bg-[#111114] p-4 space-y-2">
@@ -316,6 +341,26 @@ export function SurveyBuilderDrawer({
                       className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600"
                     />
                   </div>
+                  <div className="sm:col-span-2">
+                    <label className="mb-1 block text-[11px] text-zinc-400">Título da página de obrigado</label>
+                    <input
+                      type="text"
+                      value={config.thankYouTitle}
+                      onChange={(e) => setConfig({ ...config, thankYouTitle: e.target.value })}
+                      placeholder="Resposta confirmada!"
+                      className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="mb-1 block text-[11px] text-zinc-400">Mensagem de obrigado</label>
+                    <textarea
+                      rows={2}
+                      value={config.thankYouMessage}
+                      onChange={(e) => setConfig({ ...config, thankYouMessage: e.target.value })}
+                      placeholder="Obrigado por responder! Fique atento(a) ao grupo no WhatsApp."
+                      className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -375,6 +420,26 @@ export function SurveyBuilderDrawer({
                     className="space-y-3 rounded-xl border border-zinc-800 bg-[#111114] p-4"
                   >
                     <div className="flex items-start gap-2">
+                      <div className="flex shrink-0 flex-col gap-0.5 pt-0.5">
+                        <button
+                          type="button"
+                          disabled={qIdx === 0}
+                          onClick={() => moveQuestion(qIdx, -1)}
+                          title="Mover para cima"
+                          className="rounded border border-zinc-800 p-0.5 text-zinc-400 hover:bg-zinc-800 disabled:opacity-30"
+                        >
+                          <ArrowUp className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={qIdx === config.questions.length - 1}
+                          onClick={() => moveQuestion(qIdx, 1)}
+                          title="Mover para baixo"
+                          className="rounded border border-zinc-800 p-0.5 text-zinc-400 hover:bg-zinc-800 disabled:opacity-30"
+                        >
+                          <ArrowDown className="h-3 w-3" />
+                        </button>
+                      </div>
                       <input
                         type="text"
                         value={q.label}
@@ -412,8 +477,35 @@ export function SurveyBuilderDrawer({
                       </button>
                     </div>
 
+                    <div className="flex flex-wrap items-center gap-3 pl-7">
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-zinc-300">
+                        <input
+                          type="checkbox"
+                          checked={q.required}
+                          onChange={(e) => updateQuestion(qIdx, { required: e.target.checked })}
+                          className="h-3.5 w-3.5 accent-emerald-500"
+                        />
+                        Obrigatória
+                      </label>
+                      {q.type !== 'single_choice' && (
+                        <input
+                          type="text"
+                          value={q.placeholder || ''}
+                          onChange={(e) => updateQuestion(qIdx, { placeholder: e.target.value })}
+                          placeholder="Texto de ajuda (placeholder)"
+                          className="min-w-0 flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-[11px] text-zinc-200 placeholder:text-zinc-600"
+                        />
+                      )}
+                    </div>
+
                     {q.type === 'single_choice' && (
-                      <div className="space-y-2 pl-1">
+                      <div className="space-y-2 pl-7">
+                        <div className="grid grid-cols-12 gap-2 px-1 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
+                          <span className="col-span-6">Opção</span>
+                          <span className="col-span-2">Pontos</span>
+                          <span className="col-span-3">Tag automática</span>
+                          <span className="col-span-1" />
+                        </div>
                         {(q.options || []).map((opt, oIdx) => (
                           <div key={opt.id} className="grid grid-cols-12 items-center gap-2">
                             <input

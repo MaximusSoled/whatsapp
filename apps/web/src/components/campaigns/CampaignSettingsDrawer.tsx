@@ -13,6 +13,7 @@ import {
   Save,
   Settings,
   Shield,
+  Sparkles,
   Trash2,
   UserX,
   X,
@@ -20,12 +21,14 @@ import {
 import QRCode from 'qrcode';
 import { apiFetch } from '@/lib/api';
 import { copyToClipboard } from '@/lib/format';
-import type { CampaignDetail, DuplicateLead, FunnelOption } from './types';
+import { getActiveRedirectGroup } from './types';
+import type { CampaignDetail, DuplicateLead, FunnelOption, InstanceOption } from './types';
 
 interface CampaignSettingsDrawerProps {
   open: boolean;
-  initialSection?: 'link' | 'bridge' | 'guardian';
+  initialSection?: 'link' | 'autoscale' | 'bridge' | 'guardian';
   campaign: CampaignDetail;
+  instances?: InstanceOption[];
   linkedFunnels: FunnelOption[];
   availableFunnels: FunnelOption[];
   onClose: () => void;
@@ -85,7 +88,7 @@ function PhoneChipList({
           className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
         >
           <Plus className="h-3.5 w-3.5" />
-          Add
+          Adicionar
         </button>
       </div>
       {phones.length > 0 && (
@@ -115,14 +118,16 @@ export function CampaignSettingsDrawer({
   open,
   initialSection = 'link',
   campaign,
+  instances = [],
   linkedFunnels,
   availableFunnels,
   onClose,
   onUpdated,
   onFeedback,
 }: CampaignSettingsDrawerProps) {
-  const [section, setSection] = useState<'link' | 'bridge' | 'guardian'>(initialSection);
+  const [section, setSection] = useState<'link' | 'autoscale' | 'bridge' | 'guardian'>(initialSection);
   const primaryLink = campaign.redirectLinks[0];
+  const activeOpenGroup = getActiveRedirectGroup(campaign);
 
   // Link & campaign settings
   const [name, setName] = useState(campaign.name);
@@ -134,6 +139,28 @@ export function CampaignSettingsDrawer({
   const [maxClicks, setMaxClicks] = useState(campaign.maxClicksPerGroup);
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Quick UTM Generator
+  const [utmSource, setUtmSource] = useState('meta');
+  const [utmMedium, setUtmMedium] = useState('cpc');
+  const [utmCampaign, setUtmCampaign] = useState(primaryLink?.slug || '');
+  const [utmContent, setUtmContent] = useState('');
+
+  // Auto-Escala & Admins Reserva
+  const [primaryInstanceId, setPrimaryInstanceId] = useState(campaign.instance.id);
+  const [autoEnabled, setAutoEnabled] = useState(campaign.autoProvisionConfig?.enabled ?? true);
+  const [bufferPct, setBufferPct] = useState(campaign.autoProvisionConfig?.bufferThresholdPct ?? 80);
+  const [maxAutoGroups, setMaxAutoGroups] = useState(campaign.autoProvisionConfig?.maxAutoGroups ?? 50);
+  const [groupNamePrefix, setGroupNamePrefix] = useState(campaign.autoProvisionConfig?.groupNamePrefix || '');
+  const [announceOnlyAdmins, setAnnounceOnlyAdmins] = useState(
+    campaign.autoProvisionConfig?.announceOnlyAdmins ?? true,
+  );
+  const [backupInstanceIds, setBackupInstanceIds] = useState<string[]>(
+    campaign.autoProvisionConfig?.backupInstanceIds || [],
+  );
+  const [adminPhones, setAdminPhones] = useState<string[]>(
+    campaign.autoProvisionConfig?.adminPhones || [],
+  );
 
   // Guardian & 1x1 bridge
   const [antiSpam, setAntiSpam] = useState(campaign.antiSpamEnabled);
@@ -148,6 +175,7 @@ export function CampaignSettingsDrawer({
   const [scanning, setScanning] = useState(false);
   const [duplicates, setDuplicates] = useState<DuplicateLead[] | null>(null);
   const [removingAll, setRemovingAll] = useState(false);
+  const [removingSingleKey, setRemovingSingleKey] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -161,6 +189,15 @@ export function CampaignSettingsDrawer({
     setRedirectActive(link?.active ?? true);
     setMaxMembers(campaign.maxMembersPerGroup);
     setMaxClicks(campaign.maxClicksPerGroup);
+    setUtmCampaign(link?.slug || '');
+    setPrimaryInstanceId(campaign.instance.id);
+    setAutoEnabled(campaign.autoProvisionConfig?.enabled ?? true);
+    setBufferPct(campaign.autoProvisionConfig?.bufferThresholdPct ?? 80);
+    setMaxAutoGroups(campaign.autoProvisionConfig?.maxAutoGroups ?? 50);
+    setGroupNamePrefix(campaign.autoProvisionConfig?.groupNamePrefix || '');
+    setAnnounceOnlyAdmins(campaign.autoProvisionConfig?.announceOnlyAdmins ?? true);
+    setBackupInstanceIds(campaign.autoProvisionConfig?.backupInstanceIds || []);
+    setAdminPhones(campaign.autoProvisionConfig?.adminPhones || []);
     setAntiSpam(campaign.antiSpamEnabled);
     setWelcomeMessage(campaign.welcomeMessage || '');
     setGoodbyeMessage(campaign.goodbyeMessage || '');
@@ -172,6 +209,17 @@ export function CampaignSettingsDrawer({
 
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://zap.fluxohub.tech';
   const baseSmartUrl = slug ? `${origin}/g/${slug}` : '';
+
+  const utmUrl = (() => {
+    if (!baseSmartUrl) return '';
+    const params = new URLSearchParams();
+    if (utmSource.trim()) params.set('utm_source', utmSource.trim());
+    if (utmMedium.trim()) params.set('utm_medium', utmMedium.trim());
+    if (utmCampaign.trim()) params.set('utm_campaign', utmCampaign.trim());
+    if (utmContent.trim()) params.set('utm_content', utmContent.trim());
+    const qs = params.toString();
+    return qs ? `${baseSmartUrl}?${qs}` : baseSmartUrl;
+  })();
 
   useEffect(() => {
     if (!open || !baseSmartUrl) return;
@@ -189,11 +237,13 @@ export function CampaignSettingsDrawer({
   async function handleSave() {
     setSaving(true);
     try {
+      const safeBackupIds = backupInstanceIds.filter((id) => id !== primaryInstanceId);
       await Promise.all([
         apiFetch(`/api/campaigns/${campaign.id}`, {
           method: 'PATCH',
           body: JSON.stringify({
             name: name.trim(),
+            instanceId: primaryInstanceId,
             status,
             maxMembersPerGroup: Number(maxMembers),
             maxClicksPerGroup: Number(maxClicks),
@@ -205,6 +255,15 @@ export function CampaignSettingsDrawer({
             goodbyeMessage: goodbyeMessage.trim() || null,
             whitelistPhones: whitelist,
             blacklistPhones: blacklist,
+            autoProvisionConfig: {
+              enabled: autoEnabled,
+              bufferThresholdPct: Math.min(99, Math.max(50, Number(bufferPct) || 80)),
+              maxAutoGroups: Math.min(200, Math.max(1, Number(maxAutoGroups) || 50)),
+              groupNamePrefix: groupNamePrefix.trim() || undefined,
+              announceOnlyAdmins,
+              backupInstanceIds: safeBackupIds,
+              adminPhones,
+            },
           }),
         }),
         apiFetch(`/api/campaigns/${campaign.id}/funnel-links`, {
@@ -215,7 +274,7 @@ export function CampaignSettingsDrawer({
           }),
         }),
       ]);
-      onFeedback({ type: 'ok', text: 'Regras do lançamento, ponte 1x1 e Guardiã salvas!' });
+      onFeedback({ type: 'ok', text: 'Regras, Auto-Escala, ponte 1x1 e Guardiã salvas!' });
       await onUpdated();
       onClose();
     } catch (err) {
@@ -259,6 +318,25 @@ export function CampaignSettingsDrawer({
     }
   }
 
+  async function handleRemoveSingleDuplicate(phone: string, groupJid: string) {
+    const key = `${phone}:${groupJid}`;
+    setRemovingSingleKey(key);
+    try {
+      await apiFetch(`/api/campaigns/${campaign.id}/duplicates/remove`, {
+        method: 'POST',
+        body: JSON.stringify({ phone, groupJid }),
+      });
+      onFeedback({ type: 'ok', text: `Contato ${phone} removido do grupo extra.` });
+      await handleScanDuplicates();
+    } catch (err) {
+      onFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Erro ao remover contato.' });
+    } finally {
+      setRemovingSingleKey(null);
+    }
+  }
+
+  const backupCandidates = instances.filter((i) => i.id !== primaryInstanceId);
+
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-black/75 backdrop-blur-sm">
       <div className="flex h-full w-full max-w-2xl flex-col overflow-hidden border-l border-zinc-800 bg-[#0d0d10] shadow-2xl">
@@ -267,10 +345,10 @@ export function CampaignSettingsDrawer({
           <div className="min-w-0">
             <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
               <Settings className="h-4 w-4 text-emerald-400" />
-              Regras &amp; Guardiã
+              Regras, Auto-Escala &amp; Guardiã
             </h2>
             <p className="text-[11px] text-zinc-400">
-              Configurações de link inteligente, boas-vindas no 1x1 e proteção anti-golpe.
+              Link inteligente, criação automática de grupos com admins reserva e proteção anti-golpe.
             </p>
           </div>
           <button
@@ -283,10 +361,11 @@ export function CampaignSettingsDrawer({
         </div>
 
         {/* Drawer Sub-Nav */}
-        <div className="flex shrink-0 gap-1 border-b border-zinc-800/80 bg-[#111114]/60 px-5 py-2.5 text-xs">
+        <div className="flex shrink-0 flex-wrap gap-1 border-b border-zinc-800/80 bg-[#111114]/60 px-5 py-2.5 text-xs">
           {(
             [
-              { id: 'link', label: 'Link & Virada', icon: Link2 },
+              { id: 'link', label: 'Link & UTM', icon: Link2 },
+              { id: 'autoscale', label: 'Auto-Escala & Admins', icon: Sparkles },
               { id: 'bridge', label: 'Entrada / Saída 1x1', icon: GitBranch },
               { id: 'guardian', label: 'Guardiã & Duplicados', icon: Shield },
             ] as const
@@ -314,6 +393,20 @@ export function CampaignSettingsDrawer({
         <div className="flex-1 space-y-5 overflow-y-auto p-5">
           {section === 'link' && (
             <div className="space-y-4">
+              {activeOpenGroup && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
+                    <span className="truncate font-medium text-emerald-200">
+                      Recebendo leads agora: <strong>{activeOpenGroup.name}</strong>
+                    </span>
+                  </div>
+                  <span className="shrink-0 tabular-nums text-[11px] text-emerald-300">
+                    {activeOpenGroup.memberCount}/{maxMembers}
+                  </span>
+                </div>
+              )}
+
               <div>
                 <label className="mb-1 block text-xs font-medium text-zinc-300">Nome do lançamento</label>
                 <input
@@ -338,7 +431,7 @@ export function CampaignSettingsDrawer({
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-300">Slug do link</label>
+                  <label className="mb-1 block text-xs font-medium text-zinc-300">Final do link</label>
                   <div className="flex items-center overflow-hidden rounded-xl border border-zinc-800 bg-[#111114]">
                     <span className="border-r border-zinc-800 bg-zinc-900 px-2.5 py-2 font-mono text-[11px] text-zinc-400">
                       /g/
@@ -448,6 +541,251 @@ export function CampaignSettingsDrawer({
                   </div>
                 </div>
               )}
+
+              {/* Collapsible Quick UTM Generator */}
+              {baseSmartUrl && (
+                <details className="rounded-xl border border-zinc-800 bg-[#111114]">
+                  <summary className="cursor-pointer list-none px-4 py-3 text-xs font-medium text-zinc-200 hover:text-zinc-100">
+                    Gerador rápido de UTM (rastreio de anúncios)
+                  </summary>
+                  <div className="space-y-3 border-t border-zinc-800/80 p-4">
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-[10.5px] text-zinc-400">Origem (utm_source)</label>
+                        <input
+                          type="text"
+                          value={utmSource}
+                          onChange={(e) => setUtmSource(e.target.value)}
+                          placeholder="meta"
+                          className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[10.5px] text-zinc-400">Mídia (utm_medium)</label>
+                        <input
+                          type="text"
+                          value={utmMedium}
+                          onChange={(e) => setUtmMedium(e.target.value)}
+                          placeholder="cpc"
+                          className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[10.5px] text-zinc-400">Campanha (utm_campaign)</label>
+                        <input
+                          type="text"
+                          value={utmCampaign}
+                          onChange={(e) => setUtmCampaign(e.target.value)}
+                          placeholder={slug}
+                          className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[10.5px] text-zinc-400">Anúncio (utm_content)</label>
+                        <input
+                          type="text"
+                          value={utmContent}
+                          onChange={(e) => setUtmContent(e.target.value)}
+                          placeholder="video-01"
+                          className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2">
+                      <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-sky-400">
+                        {utmUrl}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const ok = await copyToClipboard(utmUrl);
+                          if (ok) {
+                            setCopiedKey('utm');
+                            setTimeout(() => setCopiedKey(null), 1800);
+                          }
+                        }}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md bg-zinc-800 px-2.5 py-1 text-[10.5px] font-medium text-zinc-100 hover:bg-zinc-700"
+                      >
+                        {copiedKey === 'utm' ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                        {copiedKey === 'utm' ? 'Copiado' : 'Copiar UTM'}
+                      </button>
+                    </div>
+                  </div>
+                </details>
+              )}
+            </div>
+          )}
+
+          {section === 'autoscale' && (
+            <div className="space-y-4">
+              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-[#111114] p-4 text-xs">
+                <div>
+                  <p className="font-semibold text-zinc-100">Auto-Escala Inteligente de Grupos</p>
+                  <p className="text-[11px] text-zinc-400">
+                    Cria automaticamente o próximo grupo numerado (#02, #03...) quando o último disponível atinge a meta abaixo.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={autoEnabled}
+                  onChange={(e) => setAutoEnabled(e.target.checked)}
+                  className="h-4 w-4 shrink-0 accent-emerald-500"
+                />
+              </label>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-zinc-300">
+                  Chip Principal (responsável pelos grupos e disparos)
+                </label>
+                <select
+                  value={primaryInstanceId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setPrimaryInstanceId(nextId);
+                    setBackupInstanceIds((prev) => prev.filter((id) => id !== nextId));
+                  }}
+                  className="w-full rounded-xl border border-zinc-800 bg-[#111114] px-3 py-2 text-xs text-zinc-100"
+                >
+                  {instances.length === 0 ? (
+                    <option value={campaign.instance.id}>{campaign.instance.name}</option>
+                  ) : (
+                    instances.map((inst) => (
+                      <option key={inst.id} value={inst.id}>
+                        {inst.name} ({inst.status === 'connected' ? 'Online' : 'Offline'})
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+
+              <div className="space-y-2 rounded-xl border border-zinc-800/80 bg-zinc-950 p-3.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-emerald-400">
+                      Chips Administradores Reserva (seleção manual)
+                    </p>
+                    <p className="text-[11px] text-zinc-500">
+                      Apenas os chips marcados entram automaticamente como administradores nos novos grupos e assumem se o chip principal cair.
+                    </p>
+                  </div>
+                  <span className="shrink-0 rounded-full bg-zinc-900 px-2 py-0.5 text-[10px] tabular-nums text-zinc-400">
+                    {backupInstanceIds.length} ativo(s)
+                  </span>
+                </div>
+
+                {backupCandidates.length === 0 ? (
+                  <p className="text-[11px] text-zinc-500">
+                    Nenhum outro chip disponível para selecionar como reserva.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5 pt-1">
+                    {backupCandidates.map((inst) => {
+                      const checked = backupInstanceIds.includes(inst.id);
+                      return (
+                        <label
+                          key={inst.id}
+                          className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs transition ${
+                            checked
+                              ? 'border-emerald-500/40 bg-emerald-500/10 text-zinc-100'
+                              : 'border-zinc-800 bg-[#111114] text-zinc-300 hover:border-zinc-700'
+                          }`}
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setBackupInstanceIds((prev) =>
+                                  prev.includes(inst.id)
+                                    ? prev.filter((id) => id !== inst.id)
+                                    : [...prev, inst.id],
+                                )
+                              }
+                              className="h-3.5 w-3.5 accent-emerald-500"
+                            />
+                            <span className="truncate font-medium">{inst.name}</span>
+                            {inst.phoneNumber && (
+                              <span className="truncate font-mono text-[10px] text-zinc-500">
+                                {inst.phoneNumber}
+                              </span>
+                            )}
+                          </span>
+                          <span
+                            className={`shrink-0 text-[10px] ${
+                              inst.status === 'connected' ? 'text-emerald-400' : 'text-zinc-500'
+                            }`}
+                          >
+                            {inst.status === 'connected' ? 'Online' : 'Offline'}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <PhoneChipList
+                label="Números extras de Administrador"
+                hint="Adicionados e promovidos automaticamente em todo grupo criado nesta campanha (e protegidos na Guardiã)."
+                phones={adminPhones}
+                tone="emerald"
+                onChange={setAdminPhones}
+              />
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-zinc-300">
+                    Criar próximo grupo ao atingir (%)
+                  </label>
+                  <input
+                    type="number"
+                    min={50}
+                    max={99}
+                    value={bufferPct}
+                    onChange={(e) => setBufferPct(Number(e.target.value))}
+                    className="w-full rounded-xl border border-zinc-800 bg-[#111114] px-3 py-2 text-xs tabular-nums text-zinc-100"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-zinc-300">
+                    Limite máximo de grupos automáticos
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={200}
+                    value={maxAutoGroups}
+                    onChange={(e) => setMaxAutoGroups(Number(e.target.value))}
+                    className="w-full rounded-xl border border-zinc-800 bg-[#111114] px-3 py-2 text-xs tabular-nums text-zinc-100"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-zinc-300">
+                  Nome base dos novos grupos (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={groupNamePrefix}
+                  onChange={(e) => setGroupNamePrefix(e.target.value)}
+                  placeholder={campaign.name}
+                  className="w-full rounded-xl border border-zinc-800 bg-[#111114] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600"
+                />
+                <p className="mt-1 text-[10.5px] text-zinc-500">
+                  Os grupos recebem apenas o número (#01, #02, #03...) — a identidade de fase é controlada na Linha do Tempo.
+                </p>
+              </div>
+
+              <label className="flex cursor-pointer items-center justify-between rounded-xl border border-zinc-800 bg-[#111114] px-4 py-3 text-xs">
+                <span className="text-zinc-200">Novos grupos nascem fechados (apenas admins falam)</span>
+                <input
+                  type="checkbox"
+                  checked={announceOnlyAdmins}
+                  onChange={(e) => setAnnounceOnlyAdmins(e.target.checked)}
+                  className="h-4 w-4 accent-emerald-500"
+                />
+              </label>
             </div>
           )}
 
@@ -530,7 +868,7 @@ export function CampaignSettingsDrawer({
 
               <PhoneChipList
                 label="Equipe autorizada (Whitelist)"
-                hint="Pode enviar links sem ser removida."
+                hint="Pode enviar links sem ser removida (os admins reserva também são protegidos)."
                 phones={whitelist}
                 tone="emerald"
                 onChange={setWhitelist}
@@ -576,14 +914,39 @@ export function CampaignSettingsDrawer({
                   (duplicates.length === 0 ? (
                     <p className="text-xs text-emerald-400">Nenhum contato duplicado encontrado.</p>
                   ) : (
-                    <div className="max-h-48 space-y-1.5 overflow-y-auto">
+                    <div className="max-h-56 space-y-2 overflow-y-auto">
                       {duplicates.map((d) => (
                         <div
                           key={d.phone}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-[11px]"
+                          className="space-y-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-[11px]"
                         >
-                          <span className="font-mono text-zinc-200">{d.phone}</span>
-                          <span className="text-zinc-400">{d.groups.map((g) => g.name).join(', ')}</span>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono font-medium text-zinc-200">{d.phone}</span>
+                            <span className="text-[10px] text-zinc-500">{d.groups.length} grupos</span>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {d.groups.map((g, idx) => {
+                              const key = `${d.phone}:${g.groupJid}`;
+                              return (
+                                <span
+                                  key={g.groupJid}
+                                  className="inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-[#111114] px-2 py-0.5 text-[10.5px] text-zinc-300"
+                                >
+                                  <span>{g.name}</span>
+                                  {idx > 0 && (
+                                    <button
+                                      type="button"
+                                      disabled={removingSingleKey === key}
+                                      onClick={() => void handleRemoveSingleDuplicate(d.phone, g.groupJid)}
+                                      className="font-medium text-rose-400 hover:text-rose-300 disabled:opacity-50"
+                                    >
+                                      Remover
+                                    </button>
+                                  )}
+                                </span>
+                              );
+                            })}
+                          </div>
                         </div>
                       ))}
                     </div>

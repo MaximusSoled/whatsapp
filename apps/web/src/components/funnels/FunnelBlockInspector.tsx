@@ -2,6 +2,8 @@
 
 import { useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Plus,
   Trash2,
   Mic,
@@ -14,9 +16,32 @@ import {
   MessageSquare,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
+import { MediaUploadField } from '@/components/campaigns/MediaUploadField';
 import { CRM_STAGES, formatDurationPtBr } from './funnel-catalog';
 import { VariablePicker } from './VariablePicker';
 import type { ContentStepItem, CustomNodeData } from './FunnelNodeCard';
+
+function insertAtCursor(
+  el: HTMLTextAreaElement | null | undefined,
+  current: string,
+  token: string,
+): string {
+  if (!el || typeof el.selectionStart !== 'number') {
+    return `${current}${token}`;
+  }
+  const start = el.selectionStart;
+  const end = el.selectionEnd ?? start;
+  const next = `${current.slice(0, start)}${token}${current.slice(end)}`;
+  requestAnimationFrame(() => {
+    try {
+      el.focus();
+      el.setSelectionRange(start + token.length, start + token.length);
+    } catch {
+      // ignore focus error
+    }
+  });
+  return next;
+}
 
 interface FunnelBlockInspectorProps {
   nodeId: string;
@@ -65,6 +90,7 @@ export function FunnelBlockInspector({
   const [uploadingStepId, setUploadingStepId] = useState<string | null>(null);
   const [recordingStepId, setRecordingStepId] = useState<string | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const textareaRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
   const [delayUnit, setDelayUnit] = useState<'s' | 'm' | 'h' | 'd'>(() => {
     const secs = Number(data.seconds || 300);
     if (secs >= 86400 && secs % 86400 === 0) return 'd';
@@ -78,6 +104,14 @@ export function FunnelBlockInspector({
     1,
     Math.round(Number(data.seconds || 60) / unitMultiplier),
   );
+
+  function moveContentStep(idx: number, dir: -1 | 1) {
+    const currentItems = Array.isArray(data.items) ? [...data.items] : [];
+    const nextIdx = idx + dir;
+    if (nextIdx < 0 || nextIdx >= currentItems.length) return;
+    [currentItems[idx], currentItems[nextIdx]] = [currentItems[nextIdx], currentItems[idx]];
+    onUpdateData('items', currentItems);
+  }
 
   function addContentStep(kind: ContentStepItem['kind']) {
     const currentItems = Array.isArray(data.items) ? data.items : [];
@@ -249,21 +283,44 @@ export function FunnelBlockInspector({
                             : item.kind === 'video'
                               ? 'Vídeo'
                               : item.kind === 'file'
-                                ? 'Documento / PDF'
+                                ? 'PDF / Documento'
                                 : 'Pausa (digitando)'}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => removeContentStep(item.id)}
-                      className="rounded p-1 text-zinc-500 hover:bg-rose-500/10 hover:text-rose-400"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
+                    <div className="flex items-center gap-0.5">
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => moveContentStep(idx, -1)}
+                        title="Mover para cima"
+                        className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-30"
+                      >
+                        <ArrowUp className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === items.length - 1}
+                        onClick={() => moveContentStep(idx, 1)}
+                        title="Mover para baixo"
+                        className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-30"
+                      >
+                        <ArrowDown className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removeContentStep(item.id)}
+                        className="rounded p-1 text-zinc-500 hover:bg-rose-500/10 hover:text-rose-400"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
                   </div>
 
                   {item.kind === 'text' && (
                     <div>
                       <textarea
+                        ref={(el) => {
+                          textareaRefs.current[item.id] = el;
+                        }}
                         rows={3}
                         value={item.text || ''}
                         onChange={(e) => updateContentStep(item.id, { text: e.target.value })}
@@ -272,7 +329,9 @@ export function FunnelBlockInspector({
                       />
                       <VariablePicker
                         onInsert={(tok) =>
-                          updateContentStep(item.id, { text: `${item.text || ''}${tok}` })
+                          updateContentStep(item.id, {
+                            text: insertAtCursor(textareaRefs.current[item.id], item.text || '', tok),
+                          })
                         }
                       />
                     </div>
@@ -316,7 +375,7 @@ export function FunnelBlockInspector({
                                   ? 'video/*'
                                   : item.kind === 'ptt'
                                     ? 'audio/*'
-                                    : '.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.zip'
+                                    : '.pdf'
                             }
                             onChange={(e) => {
                               const file = e.target.files?.[0];
@@ -590,6 +649,9 @@ export function FunnelBlockInspector({
             <div>
               <label className="text-[11px] font-medium text-zinc-400">Pergunta / Texto</label>
               <textarea
+                ref={(el) => {
+                  textareaRefs.current['__menu_text'] = el;
+                }}
                 rows={3}
                 value={data.text || ''}
                 onChange={(e) => onUpdateData('text', e.target.value)}
@@ -597,7 +659,12 @@ export function FunnelBlockInspector({
               />
               <VariablePicker
                 compact
-                onInsert={(tok) => onUpdateData('text', `${data.text || ''}${tok}`)}
+                onInsert={(tok) =>
+                  onUpdateData(
+                    'text',
+                    insertAtCursor(textareaRefs.current['__menu_text'], data.text || '', tok),
+                  )
+                }
               />
             </div>
 
@@ -639,17 +706,33 @@ export function FunnelBlockInspector({
               ))}
             </div>
 
-            <div>
-              <label className="text-[11px] font-medium text-zinc-400">Formato no WhatsApp</label>
-              <select
-                value={String(data.buttonMode || 'poll')}
-                onChange={(e) => onUpdateData('buttonMode', e.target.value)}
-                className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#09090b] px-2.5 py-2 text-xs text-zinc-100"
-              >
-                <option value="poll">Enquete Nativa (Recomendado)</option>
-                <option value="text_menu">Menu Numerado (1, 2, 3)</option>
-                <option value="native_buttons">Botões Nativos</option>
-              </select>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div>
+                <label className="text-[11px] font-medium text-zinc-400">Formato no WhatsApp</label>
+                <select
+                  value={String(data.buttonMode || 'poll')}
+                  onChange={(e) => onUpdateData('buttonMode', e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#09090b] px-2.5 py-2 text-xs text-zinc-100"
+                >
+                  <option value="poll">Enquete Nativa (Recomendado)</option>
+                  <option value="text_menu">Menu Numerado (1, 2, 3)</option>
+                  <option value="native_buttons">Botões Nativos</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-[11px] font-medium text-zinc-400">
+                  Tempo sem resposta (min)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  value={Math.max(1, Math.round(Number(data.timeoutSeconds || 7200) / 60))}
+                  onChange={(e) =>
+                    onUpdateData('timeoutSeconds', Math.max(60, (Number(e.target.value) || 60) * 60))
+                  }
+                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#09090b] px-2.5 py-2 text-xs tabular-nums text-zinc-100"
+                />
+              </div>
             </div>
           </div>
         );
@@ -926,19 +1009,28 @@ export function FunnelBlockInspector({
                       const defaultOp =
                         f === 'tag'
                           ? 'has'
-                          : f === 'is_buyer'
+                          : f === 'is_buyer' || f === 'survey_completed'
                             ? 'is_true'
-                            : f === 'ltv_reais'
+                            : f === 'ltv_reais' || f === 'lead_score'
                               ? 'gte'
                               : f === 'business_hours'
                                 ? 'in_hours'
-                                : f === 'crm_stage'
+                                : f === 'crm_stage' || f === 'lead_temperature'
                                   ? 'equals'
                                   : 'contains';
                       next[idx] = {
                         field: f === 'custom' ? 'customFields.cidade' : f,
                         operator: defaultOp,
-                        value: f === 'crm_stage' ? 'buyer' : f === 'business_hours' ? '08:00-18:00' : '',
+                        value:
+                          f === 'crm_stage'
+                            ? 'buyer'
+                            : f === 'lead_temperature'
+                              ? 'hot'
+                              : f === 'lead_score'
+                                ? '70'
+                                : f === 'business_hours'
+                                  ? '08:00-18:00'
+                                  : '',
                       };
                       updateRules(next);
                     }}
@@ -950,6 +1042,11 @@ export function FunnelBlockInspector({
                       <option value="email">E-mail do Lead</option>
                       <option value="tag">Etiqueta (Tag)</option>
                       <option value="custom">Campo Personalizado...</option>
+                    </optgroup>
+                    <optgroup label="Pesquisa & Lead Score">
+                      <option value="lead_score">Lead Score (pontos)</option>
+                      <option value="lead_temperature">Temperatura (Quente/Morno/Frio)</option>
+                      <option value="survey_completed">Respondeu Pesquisa?</option>
                     </optgroup>
                     <optgroup label="Compras & Pagamentos">
                       <option value="is_buyer">Já é Comprador?</option>
@@ -1002,7 +1099,17 @@ export function FunnelBlockInspector({
                           <option value="is_true">Sim, já comprou</option>
                           <option value="is_false">Não comprou ainda</option>
                         </>
-                      ) : r.field === 'ltv_reais' ? (
+                      ) : r.field === 'survey_completed' ? (
+                        <>
+                          <option value="is_true">Sim, respondeu</option>
+                          <option value="is_false">Ainda não respondeu</option>
+                        </>
+                      ) : r.field === 'lead_temperature' ? (
+                        <>
+                          <option value="equals">É igual a</option>
+                          <option value="not_equals">Diferente de</option>
+                        </>
+                      ) : r.field === 'ltv_reais' || r.field === 'lead_score' ? (
                         <>
                           <option value="gte">Maior ou igual a</option>
                           <option value="gt">Maior que</option>
@@ -1028,7 +1135,21 @@ export function FunnelBlockInspector({
                     </select>
 
                     {!isBooleanOp &&
-                      (r.field === 'crm_stage' ? (
+                      (r.field === 'lead_temperature' ? (
+                        <select
+                          value={r.value || 'hot'}
+                          onChange={(e) => {
+                            const next = [...rules];
+                            next[idx] = { ...r, value: e.target.value };
+                            updateRules(next);
+                          }}
+                          className="rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1.5 text-[11px] text-zinc-100"
+                        >
+                          <option value="hot">Quente</option>
+                          <option value="warm">Morno</option>
+                          <option value="cold">Frio</option>
+                        </select>
+                      ) : r.field === 'crm_stage' ? (
                         <select
                           value={r.value || 'buyer'}
                           onChange={(e) => {
@@ -1186,15 +1307,23 @@ export function FunnelBlockInspector({
                     }}
                     className="min-w-0 flex-1 rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1 text-xs font-medium text-teal-300"
                   >
-                    <option value="add_tag">+ Aplicar Etiqueta</option>
-                    <option value="remove_tag">- Remover Etiqueta</option>
-                    <option value="set_stage">Mover Etapa no Kanban</option>
-                    <option value="set_field">Preencher Campo</option>
-                    <option value="clear_field">Limpar Campo</option>
-                    <option value="remove_from_campaign_group">Remover Lead de Grupos</option>
-                    <option value="stop_other_funnels">Encerrar Outros Funis</option>
-                    <option value="pause_bot">Pausar Bot (Atendimento Humano)</option>
-                    <option value="notify_team">Notificar Equipe (WhatsApp)</option>
+                    <optgroup label="Tags & CRM">
+                      <option value="add_tag">+ Aplicar Etiqueta</option>
+                      <option value="remove_tag">- Remover Etiqueta</option>
+                      <option value="set_stage">Mover Etapa no Kanban</option>
+                      <option value="set_field">Preencher Campo</option>
+                      <option value="clear_field">Limpar Campo</option>
+                    </optgroup>
+                    <optgroup label="Pesquisa & Lead Score">
+                      <option value="add_lead_score">Somar/Subtrair Lead Score</option>
+                      <option value="set_temperature">Definir Temperatura</option>
+                    </optgroup>
+                    <optgroup label="Fluxo & Grupos">
+                      <option value="remove_from_campaign_group">Remover Lead de Grupos</option>
+                      <option value="stop_other_funnels">Encerrar Outros Funis</option>
+                      <option value="pause_bot">Pausar Bot (Atendimento Humano)</option>
+                      <option value="notify_team">Notificar Equipe (WhatsApp)</option>
+                    </optgroup>
                   </select>
                   {actions.length > 1 && (
                     <button
@@ -1206,6 +1335,36 @@ export function FunnelBlockInspector({
                     </button>
                   )}
                 </div>
+
+                {op.type === 'add_lead_score' && (
+                  <input
+                    type="number"
+                    value={op.value || ''}
+                    onChange={(e) => {
+                      const next = [...actions];
+                      next[idx] = { ...op, value: e.target.value };
+                      updateActions(next);
+                    }}
+                    placeholder="Ex: 20 ou -10"
+                    className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs tabular-nums text-zinc-100"
+                  />
+                )}
+
+                {op.type === 'set_temperature' && (
+                  <select
+                    value={op.value || 'hot'}
+                    onChange={(e) => {
+                      const next = [...actions];
+                      next[idx] = { ...op, value: e.target.value };
+                      updateActions(next);
+                    }}
+                    className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
+                  >
+                    <option value="hot">Quente (hot)</option>
+                    <option value="warm">Morno (warm)</option>
+                    <option value="cold">Frio (cold)</option>
+                  </select>
+                )}
 
                 {op.type === 'set_stage' && (
                   <select
@@ -1447,18 +1606,61 @@ export function FunnelBlockInspector({
             </select>
           </div>
           {(data.groupAction || 'send_message') === 'send_message' && (
-            <div>
-              <label className="text-[11px] font-medium text-zinc-400">Mensagem no Grupo</label>
-              <textarea
-                rows={4}
-                value={data.text || ''}
-                onChange={(e) => onUpdateData('text', e.target.value)}
-                placeholder="Aviso de abertura de carrinho..."
-                className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
-              />
-              <VariablePicker
-                onInsert={(tok) => onUpdateData('text', `${data.text || ''}${tok}`)}
-              />
+            <div className="space-y-3">
+              <div>
+                <label className="text-[11px] font-medium text-zinc-400">Mensagem no Grupo</label>
+                <textarea
+                  ref={(el) => {
+                    textareaRefs.current['__group_action_text'] = el;
+                  }}
+                  rows={4}
+                  value={data.text || ''}
+                  onChange={(e) => onUpdateData('text', e.target.value)}
+                  placeholder="Aviso de abertura de carrinho..."
+                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
+                />
+                <VariablePicker
+                  onInsert={(tok) =>
+                    onUpdateData(
+                      'text',
+                      insertAtCursor(
+                        textareaRefs.current['__group_action_text'],
+                        data.text || '',
+                        tok,
+                      ),
+                    )
+                  }
+                />
+              </div>
+
+              <div className="space-y-2 border-t border-zinc-800/80 pt-2.5">
+                <label className="block text-[11px] font-medium text-zinc-400">
+                  Mídia anexa (opcional)
+                </label>
+                <select
+                  value={String(data.mediaType || 'image')}
+                  onChange={(e) => onUpdateData('mediaType', e.target.value)}
+                  className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
+                >
+                  <option value="image">Imagem</option>
+                  <option value="video">Vídeo</option>
+                  <option value="ptt">Áudio PTT</option>
+                  <option value="document">Documento (PDF)</option>
+                </select>
+                <MediaUploadField
+                  kind={
+                    data.mediaType === 'video' ||
+                    data.mediaType === 'ptt' ||
+                    data.mediaType === 'audio' ||
+                    data.mediaType === 'document'
+                      ? data.mediaType
+                      : 'image'
+                  }
+                  label="Arquivo ou URL"
+                  value={String(data.fileUrl || '')}
+                  onChange={(url) => onUpdateData('fileUrl', url)}
+                />
+              </div>
             </div>
           )}
           {data.groupAction === 'remove_lead' && (

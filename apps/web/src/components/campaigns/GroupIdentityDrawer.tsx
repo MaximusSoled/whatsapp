@@ -317,6 +317,13 @@ export function GroupIdentityDrawer({
       });
       return;
     }
+    if (sendMode === 'schedule' || editingSchedule) {
+      const parsedDate = new Date(scheduledFor);
+      if (!scheduledFor || Number.isNaN(parsedDate.getTime())) {
+        onFeedback({ type: 'err', text: 'Informe uma data e hora válidas para agendar.' });
+        return;
+      }
+    }
 
     const payload = {
       title: title.trim() || 'Virada de Fase nos Grupos',
@@ -407,7 +414,7 @@ export function GroupIdentityDrawer({
         </div>
 
         {/* Body */}
-        <form onSubmit={handleSubmit} className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto lg:grid-cols-12">
+        <form id="group-identity-form" onSubmit={handleSubmit} className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto lg:grid-cols-12">
           {/* Left Editor */}
           <div className="min-w-0 space-y-5 p-5 lg:col-span-7 lg:overflow-y-auto">
             {/* Quick Phase Pills */}
@@ -611,9 +618,14 @@ export function GroupIdentityDrawer({
               {/* Follow-up message */}
               <div className="rounded-xl border border-zinc-800/80 bg-[#111114] p-3.5">
                 <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-semibold text-zinc-100">
-                  <span className="inline-flex items-center gap-1.5">
+                  <span className="inline-flex flex-wrap items-center gap-1.5">
                     <MessageSquare className="h-3.5 w-3.5 text-emerald-400" />
                     Enviar aviso automático após atualizar
+                    {followUpText.trim() && (
+                      <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                        Texto pronto
+                      </span>
+                    )}
                   </span>
                   <input
                     type="checkbox"
@@ -810,9 +822,9 @@ export function GroupIdentityDrawer({
               Cancelar
             </button>
             <button
-              type="button"
+              type="submit"
+              form="group-identity-form"
               disabled={submitting}
-              onClick={(e) => void handleSubmit(e as unknown as React.FormEvent)}
               className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-50"
             >
               {sendMode === 'now' ? <Play className="h-3.5 w-3.5" /> : <CalendarClock className="h-3.5 w-3.5" />}

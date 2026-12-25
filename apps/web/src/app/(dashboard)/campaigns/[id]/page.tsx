@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import {
@@ -30,6 +30,7 @@ import type {
   CampaignAnalytics,
   CampaignDetail,
   FunnelOption,
+  InstanceOption,
   ScheduleItem,
 } from '@/components/campaigns/types';
 
@@ -39,6 +40,7 @@ export default function CampaignDetailPage() {
   const { id } = useParams<{ id: string }>();
   const [activeView, setActiveView] = useState<ViewKey>('timeline');
   const [campaign, setCampaign] = useState<CampaignDetail | null>(null);
+  const [instances, setInstances] = useState<InstanceOption[]>([]);
   const [linkedFunnels, setLinkedFunnels] = useState<FunnelOption[]>([]);
   const [availableFunnels, setAvailableFunnels] = useState<FunnelOption[]>([]);
   const [analytics, setAnalytics] = useState<CampaignAnalytics | null>(null);
@@ -49,6 +51,7 @@ export default function CampaignDetailPage() {
   const [copiedLink, setCopiedLink] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState('');
+  const qrPopoverRef = useRef<HTMLDivElement>(null);
 
   // Slide-over drawers
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -62,17 +65,19 @@ export default function CampaignDetailPage() {
 
   const loadCampaign = useCallback(async () => {
     try {
-      const [res, aRes] = await Promise.all([
+      const [res, aRes, iRes] = await Promise.all([
         apiFetch<{
           campaign: CampaignDetail;
           linkedFunnels: FunnelOption[];
           availableFunnels: FunnelOption[];
         }>(`/api/campaigns/${id}`),
         apiFetch<CampaignAnalytics>(`/api/campaigns/${id}/analytics`).catch(() => null),
+        apiFetch<{ instances: InstanceOption[] }>('/api/instances').catch(() => ({ instances: [] })),
       ]);
       setCampaign(res.campaign);
       setLinkedFunnels(res.linkedFunnels || []);
       setAvailableFunnels(res.availableFunnels || []);
+      setInstances(iRes.instances || []);
       if (aRes) setAnalytics(aRes);
     } catch (err) {
       setFeedback({
@@ -102,6 +107,24 @@ export default function CampaignDetailPage() {
       .then(setQrDataUrl)
       .catch(() => {});
   }, [qrOpen, smartUrl]);
+
+  useEffect(() => {
+    if (!qrOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (qrPopoverRef.current && !qrPopoverRef.current.contains(e.target as Node)) {
+        setQrOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setQrOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [qrOpen]);
 
   if (loading) {
     return (
@@ -138,7 +161,7 @@ export default function CampaignDetailPage() {
   return (
     <div className="min-w-0 space-y-5">
       {/* Sticky Mission Control Command Bar */}
-      <header className="sticky top-0 z-30 -mx-1 rounded-2xl border border-zinc-800/80 bg-[#0d0d10]/95 px-4 py-3 backdrop-blur-md">
+      <header className="sticky top-14 md:top-0 z-20 -mx-1 rounded-2xl border border-zinc-800/80 bg-[#0d0d10]/95 px-4 py-3 backdrop-blur-md">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex min-w-0 items-center gap-3">
             <Link
@@ -180,7 +203,7 @@ export default function CampaignDetailPage() {
 
           <div className="flex flex-wrap items-center gap-2">
             {smartUrl && (
-              <div className="relative flex items-center gap-1 rounded-xl border border-zinc-800 bg-zinc-950 p-1">
+              <div ref={qrPopoverRef} className="relative flex items-center gap-1 rounded-xl border border-zinc-800 bg-zinc-950 p-1">
                 <button
                   type="button"
                   onClick={async () => {
@@ -214,7 +237,7 @@ export default function CampaignDetailPage() {
                 </a>
 
                 {qrOpen && (
-                  <div className="absolute right-0 top-full z-40 mt-2 w-60 rounded-2xl border border-zinc-700 bg-[#111114] p-4 shadow-2xl">
+                  <div className="absolute right-0 top-full z-40 mt-2 w-60 max-w-[calc(100vw-2rem)] rounded-2xl border border-zinc-700 bg-[#111114] p-4 shadow-2xl">
                     <div className="mb-2 flex items-center justify-between">
                       <span className="text-xs font-semibold text-zinc-100">QR Code do Link</span>
                       <button type="button" onClick={() => setQrOpen(false)} className="text-zinc-500 hover:text-zinc-200">
@@ -375,6 +398,7 @@ export default function CampaignDetailPage() {
             setIdentityOpts({ groupIds: opts?.groupIds });
             setIdentityOpen(true);
           }}
+          onOpenSettings={() => setSettingsOpen(true)}
         />
       )}
 
@@ -402,6 +426,7 @@ export default function CampaignDetailPage() {
       <CampaignSettingsDrawer
         open={settingsOpen}
         campaign={campaign}
+        instances={instances}
         linkedFunnels={linkedFunnels}
         availableFunnels={availableFunnels}
         onClose={() => setSettingsOpen(false)}

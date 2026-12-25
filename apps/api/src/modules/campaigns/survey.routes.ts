@@ -473,6 +473,14 @@ export async function surveyRoutes(app: FastifyInstance) {
       }
 
       const config = parseStoredSurveyConfig(campaign.surveyConfig, campaign.name);
+      if (config.webhookSecret && config.webhookSecret.trim()) {
+        const query = (request.query || {}) as Record<string, unknown>;
+        const providedSecret =
+          String(request.headers['x-webhook-secret'] || query.secret || '').trim();
+        if (providedSecret !== config.webhookSecret.trim()) {
+          return reply.code(401).send({ error: 'Segredo do webhook inválido.' });
+        }
+      }
       const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<
         string,
         unknown

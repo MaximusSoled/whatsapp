@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   Search,
   UserCheck,
@@ -21,10 +22,11 @@ import {
   Snowflake,
   Thermometer,
   ClipboardList,
+  Send,
 } from 'lucide-react';
-import { apiFetch } from '@/lib/api';
-
-type CrmStage = 'new' | 'in_funnel' | 'pending_pay' | 'abandoned' | 'buyer';
+import { apiFetch, getApiBaseUrl } from '@/lib/api';
+import { copyToClipboard } from '@/lib/format';
+import { KANBAN_COLUMNS, resolveLeadStage, type CrmStage } from '@/lib/lead-stage';
 
 interface LeadRow {
   id: string;
@@ -60,92 +62,52 @@ interface LeadsResponse {
   utmSources: string[];
 }
 
-interface KanbanColumn {
-  id: CrmStage;
-  title: string;
-  barClass: string;
-  dotClass: string;
-  badgeClass: string;
-  dropRingClass: string;
-  dropBgClass: string;
-}
-
-const KANBAN_COLUMNS: readonly KanbanColumn[] = [
+const COLUMN_STYLES: Record<
+  CrmStage,
   {
-    id: 'new',
-    title: 'Novo Lead',
+    barClass: string;
+    badgeClass: string;
+    dropRingClass: string;
+    dropBgClass: string;
+  }
+> = {
+  new: {
+    barClass: 'bg-zinc-500',
+    badgeClass: 'text-zinc-300 bg-zinc-500/15 border-zinc-500/25',
+    dropRingClass: 'border-zinc-500/70 ring-1 ring-zinc-500/40',
+    dropBgClass: 'bg-zinc-500/[0.04]',
+  },
+  qualified: {
     barClass: 'bg-sky-500',
-    dotClass: 'bg-sky-400',
     badgeClass: 'text-sky-300 bg-sky-500/15 border-sky-500/25',
     dropRingClass: 'border-sky-500/70 ring-1 ring-sky-500/40',
     dropBgClass: 'bg-sky-500/[0.04]',
   },
-  {
-    id: 'in_funnel',
-    title: 'Em Funil 1x1',
-    barClass: 'bg-teal-500',
-    dotClass: 'bg-teal-400',
-    badgeClass: 'text-teal-300 bg-teal-500/15 border-teal-500/25',
-    dropRingClass: 'border-teal-500/70 ring-1 ring-teal-500/40',
-    dropBgClass: 'bg-teal-500/[0.04]',
-  },
-  {
-    id: 'pending_pay',
-    title: 'PIX / Boleto',
+  pending_pay: {
     barClass: 'bg-amber-500',
-    dotClass: 'bg-amber-400',
     badgeClass: 'text-amber-300 bg-amber-500/15 border-amber-500/25',
     dropRingClass: 'border-amber-500/70 ring-1 ring-amber-500/40',
     dropBgClass: 'bg-amber-500/[0.04]',
   },
-  {
-    id: 'abandoned',
-    title: 'Carrinho Abandonado',
-    barClass: 'bg-rose-500',
-    dotClass: 'bg-rose-400',
-    badgeClass: 'text-rose-300 bg-rose-500/15 border-rose-500/25',
-    dropRingClass: 'border-rose-500/70 ring-1 ring-rose-500/40',
-    dropBgClass: 'bg-rose-500/[0.04]',
+  abandoned: {
+    barClass: 'bg-orange-500',
+    badgeClass: 'text-orange-300 bg-orange-500/15 border-orange-500/25',
+    dropRingClass: 'border-orange-500/70 ring-1 ring-orange-500/40',
+    dropBgClass: 'bg-orange-500/[0.04]',
   },
-  {
-    id: 'buyer',
-    title: 'Comprador',
+  buyer: {
     barClass: 'bg-emerald-500',
-    dotClass: 'bg-emerald-400',
     badgeClass: 'text-emerald-300 bg-emerald-500/15 border-emerald-500/25',
     dropRingClass: 'border-emerald-500/70 ring-1 ring-emerald-500/40',
     dropBgClass: 'bg-emerald-500/[0.04]',
   },
-] as const;
-
-const VALID_STAGES = new Set<CrmStage>(['new', 'in_funnel', 'pending_pay', 'abandoned', 'buyer']);
-
-function resolveLeadStage(lead: LeadRow): CrmStage {
-  const manualStage =
-    lead.customFields && typeof lead.customFields === 'object'
-      ? (lead.customFields.crmStage as string | undefined)
-      : undefined;
-
-  if (manualStage && VALID_STAGES.has(manualStage as CrmStage)) {
-    return manualStage as CrmStage;
-  }
-
-  const orig = (lead.origin || '').toLowerCase();
-  const tagsStr = lead.tags.join(' ').toLowerCase();
-  if (lead.ltvCents > 0 || tagsStr.includes('comprador') || orig.includes('approved')) {
-    return 'buyer';
-  }
-  if (orig.includes('abandoned') || tagsStr.includes('carrinho')) {
-    return 'abandoned';
-  }
-  if (orig.includes('pix') || orig.includes('boleto') || tagsStr.includes('pix')) {
-    return 'pending_pay';
-  }
-  if (lead._count.funnelExecutions > 0) {
-    return 'in_funnel';
-  }
-  return 'new';
-}
+  lost: {
+    barClass: 'bg-rose-500',
+    badgeClass: 'text-rose-300 bg-rose-500/15 border-rose-500/25',
+    dropRingClass: 'border-rose-500/70 ring-1 ring-rose-500/40',
+    dropBgClass: 'bg-rose-500/[0.04]',
+  },
+};
 
 function getInitials(name?: string | null, phone?: string): string {
   const clean = (name || '').trim();
@@ -160,6 +122,7 @@ function getInitials(name?: string | null, phone?: string): string {
 }
 
 export default function LeadsPage() {
+  const router = useRouter();
   const [data, setData] = useState<LeadsResponse | null>(null);
   const [search, setSearch] = useState('');
   const [utmFilter, setUtmFilter] = useState('');
@@ -264,7 +227,7 @@ export default function LeadsPage() {
       );
       showToast(
         'ok',
-        `${targetLead.name || targetLead.phone} movido para "${stageMeta?.title || targetStage}".`,
+        `${targetLead.name || targetLead.phone} movido para "${stageMeta?.label || targetStage}".`,
       );
     } catch (err) {
       // Rollback on failure
@@ -281,15 +244,16 @@ export default function LeadsPage() {
   const formatBRL = (cents: number) =>
     (cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
-  const originUrl = typeof window !== 'undefined' ? window.location.origin : 'https://seudominio.com';
-  const generatedUtmLink = `${originUrl.replace(':3000', ':3333')}/g/${encodeURIComponent(utmSlug)}?utm_source=${encodeURIComponent(utmSource)}&utm_medium=${encodeURIComponent(utmMedium)}&utm_campaign=${encodeURIComponent(utmCampaign)}&utm_content=${encodeURIComponent(utmContent)}`;
+  const originUrl = typeof window !== 'undefined' ? window.location.origin : '';
+  const apiBase = getApiBaseUrl() || originUrl;
+  const generatedUtmLink = `${originUrl}/g/${encodeURIComponent(utmSlug)}?utm_source=${encodeURIComponent(utmSource)}&utm_medium=${encodeURIComponent(utmMedium)}&utm_campaign=${encodeURIComponent(utmCampaign)}&utm_content=${encodeURIComponent(utmContent)}`;
 
   const pixelSnippet = `<script>
 (function(){
   const p = new URLSearchParams(location.search);
   const sid = localStorage.getItem('zl_sid') || (crypto.randomUUID ? crypto.randomUUID() : Date.now()+'');
   localStorage.setItem('zl_sid', sid);
-  fetch('${originUrl.replace(':3000', ':3333')}/api/track/event', {
+  fetch('${apiBase}/api/track/event', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -310,10 +274,12 @@ export default function LeadsPage() {
 })();
 </script>`;
 
-  function copyText(text: string, type: 'link' | 'pixel') {
-    navigator.clipboard.writeText(text);
-    setCopied(type);
-    setTimeout(() => setCopied(null), 2000);
+  async function copyText(text: string, type: 'link' | 'pixel') {
+    const ok = await copyToClipboard(text);
+    if (ok) {
+      setCopied(type);
+      setTimeout(() => setCopied(null), 2000);
+    }
   }
 
   const leads = data?.leads || [];
@@ -322,10 +288,11 @@ export default function LeadsPage() {
   const leadsByStage = useMemo(() => {
     const grouped: Record<CrmStage, LeadRow[]> = {
       new: [],
-      in_funnel: [],
+      qualified: [],
       pending_pay: [],
       abandoned: [],
       buyer: [],
+      lost: [],
     };
     for (const lead of leads) {
       grouped[resolveLeadStage(lead)].push(lead);
@@ -471,6 +438,25 @@ export default function LeadsPage() {
           Filtrar
         </button>
 
+        <button
+          type="button"
+          disabled={leads.length === 0}
+          onClick={() => {
+            sessionStorage.setItem(
+              'broadcast_prefill',
+              JSON.stringify({
+                name: `Leads filtrados (${leads.length})`,
+                phones: leads.map((l) => l.phone),
+              }),
+            );
+            router.push('/broadcasts');
+          }}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800 disabled:opacity-40"
+        >
+          <Send className="h-3.5 w-3.5 text-emerald-400" />
+          Chamar filtro no 1x1 ({leads.length})
+        </button>
+
         <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-xs">
           <button
             type="button"
@@ -578,6 +564,7 @@ export default function LeadsPage() {
 
           <div className="flex gap-4 overflow-x-auto pb-4">
             {KANBAN_COLUMNS.map((col) => {
+              const colStyle = COLUMN_STYLES[col.id];
               const colLeads = leadsByStage[col.id];
               const colLtvCents = colLeads.reduce((acc, l) => acc + (l.ltvCents || 0), 0);
               const isDropTarget = dragOverColumn === col.id && draggingLeadId !== null;
@@ -606,18 +593,18 @@ export default function LeadsPage() {
                   }}
                   className={`flex h-[calc(100vh-340px)] min-h-[480px] max-h-[680px] w-[280px] min-w-[280px] shrink-0 flex-col overflow-hidden rounded-2xl border transition-all 2xl:flex-1 2xl:min-w-[256px] ${
                     isDropTarget
-                      ? `${col.dropRingClass} ${col.dropBgClass}`
+                      ? `${colStyle.dropRingClass} ${colStyle.dropBgClass}`
                       : 'border-zinc-800/80 bg-[#111114]'
                   }`}
                 >
                   {/* Clean flat top accent bar (clipped cleanly by overflow-hidden) */}
-                  <div className={`h-[2px] w-full shrink-0 ${col.barClass}`} />
+                  <div className={`h-[2px] w-full shrink-0 ${colStyle.barClass}`} />
 
                   {/* Column Header */}
                   <div className="flex shrink-0 items-center justify-between gap-2 border-b border-zinc-800/70 px-3.5 py-3">
                     <div className="flex min-w-0 items-center gap-2">
-                      <span className={`h-2 w-2 shrink-0 rounded-full ${col.dotClass}`} />
-                      <h2 className="truncate text-xs font-semibold text-zinc-100">{col.title}</h2>
+                      <span className={`h-2 w-2 shrink-0 rounded-full ${col.dot}`} />
+                      <h2 className="truncate text-xs font-semibold text-zinc-100">{col.label}</h2>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
                       {colLtvCents > 0 && (
@@ -626,7 +613,7 @@ export default function LeadsPage() {
                         </span>
                       )}
                       <span
-                        className={`inline-flex min-w-[22px] items-center justify-center rounded-full border px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${col.badgeClass}`}
+                        className={`inline-flex min-w-[22px] items-center justify-center rounded-full border px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${colStyle.badgeClass}`}
                       >
                         {colLeads.length}
                       </span>
@@ -637,14 +624,14 @@ export default function LeadsPage() {
                   <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
                     {isDropTarget && (
                       <div className="rounded-xl border border-dashed border-zinc-600 bg-zinc-900/70 px-3 py-2.5 text-center text-[11px] font-medium text-zinc-300">
-                        Soltar em {col.title}
+                        Soltar em {col.label}
                       </div>
                     )}
 
                     {colLeads.length === 0 && !isDropTarget ? (
                       <div className="flex h-32 flex-col items-center justify-center rounded-xl border border-dashed border-zinc-800/80 bg-zinc-950/30 px-4 text-center">
                         <p className="text-[11px] font-medium text-zinc-600">Sem leads nesta etapa</p>
-                        <p className="mt-0.5 text-[10px] text-zinc-700">Arraste um card para cá</p>
+                        <p className="mt-0.5 text-[10px] text-zinc-700">{col.emptyHint}</p>
                       </div>
                     ) : (
                       colLeads.map((lead) => {
@@ -768,6 +755,24 @@ export default function LeadsPage() {
                                 )}
                               </div>
                             )}
+
+                            {/* Mobile / Touch stage switcher */}
+                            <div className="mt-2 md:hidden">
+                              <select
+                                value={col.id}
+                                onChange={(e) =>
+                                  void moveLeadToStage(lead.id, e.target.value as CrmStage)
+                                }
+                                aria-label="Mover etapa"
+                                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1 text-[10.5px] text-zinc-300"
+                              >
+                                {KANBAN_COLUMNS.map((c) => (
+                                  <option key={c.id} value={c.id}>
+                                    Etapa: {c.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
                           </div>
                         );
                       })
@@ -804,7 +809,7 @@ export default function LeadsPage() {
               ) : (
                 leads.map((lead) => {
                   const stageId = resolveLeadStage(lead);
-                  const stageInfo = KANBAN_COLUMNS.find((c) => c.id === stageId);
+                  const stageStyle = COLUMN_STYLES[stageId];
                   const cf = (lead.customFields && typeof lead.customFields === 'object' ? lead.customFields : {}) as Record<string, unknown>;
                   const score = lead.leadScore || (typeof cf.leadScore === 'number' ? cf.leadScore : 0);
                   const temp = cf.leadTemperature;
@@ -830,12 +835,12 @@ export default function LeadsPage() {
                           onChange={(e) => void moveLeadToStage(lead.id, e.target.value as CrmStage)}
                           disabled={savingLeadId === lead.id}
                           className={`rounded-md border px-2 py-1 text-[11px] font-medium bg-zinc-950 focus:outline-none ${
-                            stageInfo?.badgeClass || 'border-zinc-800 text-zinc-300'
+                            stageStyle?.badgeClass || 'border-zinc-800 text-zinc-300'
                           }`}
                         >
                           {KANBAN_COLUMNS.map((c) => (
                             <option key={c.id} value={c.id} className="bg-zinc-950 text-zinc-100">
-                              {c.title}
+                              {c.label}
                             </option>
                           ))}
                         </select>
@@ -932,7 +937,7 @@ export default function LeadsPage() {
       {/* UTM & Pixel Modal */}
       {showTrackingModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-2xl space-y-5 rounded-xl border border-zinc-800 bg-[#111113] p-6 shadow-2xl">
+          <div className="max-h-[90vh] w-full max-w-2xl space-y-5 overflow-y-auto rounded-xl border border-zinc-800 bg-[#111113] p-6 shadow-2xl">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Radar className="h-4 w-4 text-emerald-400" />

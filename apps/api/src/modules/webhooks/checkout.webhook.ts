@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
 import { timingSafeStringEqual } from '../../lib/crypto.js';
+import { findContactByBrPhone } from '../../lib/phone-utils.js';
 import { isValidHttpUrl } from '../../lib/url-safety.js';
 import { cancelFunnelExecutionJobs, startFunnelExecution } from '../funnels/funnel-engine.js';
 import { trackLeadEvent } from '../leads/tracking.service.js';
@@ -201,19 +202,7 @@ export async function processCheckoutEvent(options: {
     };
   }
 
-  const existingContact = await prisma.contact.findUnique({
-    where: { phone: normalized.phone },
-    select: {
-      id: true,
-      name: true,
-      email: true,
-      tags: true,
-      customFields: true,
-      metadata: true,
-      ltvCents: true,
-      utmSource: true,
-    },
-  });
+  const existingContact = await findContactByBrPhone(normalized.phone);
 
   const existingMeta = asRecord(existingContact?.metadata);
   const existingCustom = asRecord(existingContact?.customFields);
@@ -323,26 +312,29 @@ export async function processCheckoutEvent(options: {
     };
   }
 
-  const contact = await prisma.contact.upsert({
-    where: { phone: normalized.phone },
-    update: {
-      ...(normalized.name ? { name: normalized.name } : {}),
-      ...(normalized.email ? { email: normalized.email } : {}),
-      tags: nextTags,
-      metadata: nextMetadata,
-      ...(nextCustomFields !== undefined ? { customFields: nextCustomFields } : {}),
-      ...(refundLtvUpdate || {}),
-    },
-    create: {
-      phone: normalized.phone,
-      name: normalized.name,
-      email: normalized.email,
-      origin: `checkout_${providerId}`,
-      tags: nextTags,
-      metadata: nextMetadata,
-      ...(nextCustomFields !== undefined ? { customFields: nextCustomFields } : {}),
-    },
-  });
+  const contact = existingContact
+    ? await prisma.contact.update({
+        where: { id: existingContact.id },
+        data: {
+          ...(normalized.name ? { name: normalized.name } : {}),
+          ...(normalized.email ? { email: normalized.email } : {}),
+          tags: nextTags,
+          metadata: nextMetadata,
+          ...(nextCustomFields !== undefined ? { customFields: nextCustomFields } : {}),
+          ...(refundLtvUpdate || {}),
+        },
+      })
+    : await prisma.contact.create({
+        data: {
+          phone: normalized.phone,
+          name: normalized.name,
+          email: normalized.email,
+          origin: `checkout_${providerId}`,
+          tags: nextTags,
+          metadata: nextMetadata,
+          ...(nextCustomFields !== undefined ? { customFields: nextCustomFields } : {}),
+        },
+      });
 
   const suffix = [
     normalized.productName,
@@ -408,7 +400,7 @@ export async function processCheckoutEvent(options: {
     if (activeExecs.length > 0) {
       await prisma.funnelExecution.updateMany({
         where: { id: { in: activeExecs.map((e) => e.id) } },
-        data: { status: 'completed' },
+        data: { status: 'canceled' },
       });
       await Promise.all(activeExecs.map((e) => cancelFunnelExecutionJobs(e.id)));
     }
@@ -574,10 +566,7 @@ export async function checkoutWebhookRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'Telefone/WhatsApp não encontrado no payload' });
     }
 
-    const existingContact = await prisma.contact.findUnique({
-      where: { phone: rawPhone },
-      select: { id: true, metadata: true },
-    });
+    const existingContact = await findContactByBrPhone(rawPhone);
 
     const nextMetadata = mergeMetadata(existingContact?.metadata, {
       lastProvider: 'funnel_webhook',
@@ -596,22 +585,25 @@ export async function checkoutWebhookRoutes(app: FastifyInstance) {
       checkout_url: normalized.checkoutUrl || safeOptionalHttpUrl(body.checkout_url || body.checkoutUrl),
     });
 
-    const contact = await prisma.contact.upsert({
-      where: { phone: rawPhone },
-      update: {
-        ...(normalized.name ? { name: normalized.name } : {}),
-        ...(normalized.email ? { email: normalized.email } : {}),
-        lastEventAt: new Date(),
-        metadata: nextMetadata,
-      },
-      create: {
-        phone: rawPhone,
-        name: normalized.name,
-        email: normalized.email,
-        origin: 'funnel_webhook',
-        metadata: nextMetadata,
-      },
-    });
+    const contact = existingContact
+      ? await prisma.contact.update({
+          where: { id: existingContact.id },
+          data: {
+            ...(normalized.name ? { name: normalized.name } : {}),
+            ...(normalized.email ? { email: normalized.email } : {}),
+            lastEventAt: new Date(),
+            metadata: nextMetadata,
+          },
+        })
+      : await prisma.contact.create({
+          data: {
+            phone: rawPhone,
+            name: normalized.name,
+            email: normalized.email,
+            origin: 'funnel_webhook',
+            metadata: nextMetadata,
+          },
+        });
 
     await trackLeadEvent({
       contactId: contact.id,

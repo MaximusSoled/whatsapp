@@ -54,12 +54,33 @@ export async function analyticsRoutes(app: FastifyInstance) {
     ]);
 
     const completed = executions.filter((e) => e.status === 'completed').length;
+    const canceled = executions.filter((e) => e.status === 'canceled').length;
     const failed = executions.filter((e) => e.status === 'failed').length;
     const waitingReply = executions.filter((e) => e.status === 'waiting_reply').length;
     const waitingDelay = executions.filter((e) => e.status === 'waiting_delay').length;
     const running = executions.filter((e) => e.status === 'running').length;
 
-    // Build 14-day series
+    const toBrtDateKey = (dt: Date) =>
+      new Date(dt.getTime() - 3 * 3600 * 1000).toISOString().slice(0, 10);
+
+    const execContactIds = Array.from(new Set(executions.map((e) => e.contactId)));
+    const replyEvents =
+      execContactIds.length > 0
+        ? await prisma.leadEvent.findMany({
+            where: {
+              eventType: 'message_received',
+              contactId: { in: execContactIds },
+            },
+            select: { contactId: true, createdAt: true },
+          })
+        : [];
+    const repliedContactIds = new Set(replyEvents.map((ev) => ev.contactId));
+    const repliedExecutionsCount = executions.filter(
+      (e) => e.status !== 'canceled' && repliedContactIds.has(e.contactId),
+    ).length;
+    const activeOrFinishedCount = executions.filter((e) => e.status !== 'canceled').length;
+
+    // Build 14-day series in BRT (UTC-3)
     const today = new Date();
     const days: Array<{
       label: string;
@@ -72,15 +93,15 @@ export async function analyticsRoutes(app: FastifyInstance) {
     }> = [];
 
     for (let i = 13; i >= 0; i--) {
-      const d = new Date(today);
-      d.setDate(today.getDate() - i);
-      const dateKey = d.toISOString().slice(0, 10);
-      const label = `${d.getDate()}/${d.getMonth() + 1}`;
-      const dayExecs = executions.filter((e) => e.createdAt.toISOString().slice(0, 10) === dateKey);
+      const d = new Date(today.getTime() - i * 86400_000);
+      const brtD = new Date(d.getTime() - 3 * 3600 * 1000);
+      const dateKey = brtD.toISOString().slice(0, 10);
+      const label = `${brtD.getUTCDate()}/${brtD.getUTCMonth() + 1}`;
+      const dayExecs = executions.filter((e) => toBrtDateKey(e.createdAt) === dateKey);
       const dayDone = dayExecs.filter((e) => e.status === 'completed').length;
       const dayFail = dayExecs.filter((e) => e.status === 'failed').length;
       const dayFollow = dayExecs.filter((e) => e.status === 'waiting_delay').length;
-      const dayReplies = dayExecs.filter((e) => e.status === 'completed' || e.status === 'running').length;
+      const dayReplies = replyEvents.filter((ev) => toBrtDateKey(ev.createdAt) === dateKey).length;
       const totalDay = dayDone + dayFail;
       days.push({
         label,
@@ -95,15 +116,15 @@ export async function analyticsRoutes(app: FastifyInstance) {
 
     const latest = executions[0] || null;
 
-    // 7x24 Hourly Heatmap (0=Sun..6=Sat x 00..23h)
+    // 7x24 Hourly Heatmap in BRT (UTC-3) (0=Sun..6=Sat x 00..23h)
     const hourlyHeatmap: number[][] = Array.from({ length: 7 }, () => Array(24).fill(0));
     const timestamps = [
       ...recentEvents.map((e) => e.createdAt),
       ...executions.map((e) => e.createdAt),
     ];
     for (const dt of timestamps) {
-      const d = new Date(dt);
-      hourlyHeatmap[d.getDay()][d.getHours()] += 1;
+      const brt = new Date(new Date(dt).getTime() - 3 * 3600 * 1000);
+      hourlyHeatmap[brt.getUTCDay()][brt.getUTCHours()] += 1;
     }
 
     const manualCount = recentEvents.filter((e) => e.eventType === 'note_added').length + broadcastItemsCount;
@@ -115,14 +136,15 @@ export async function analyticsRoutes(app: FastifyInstance) {
         activeFunnels: funnels.filter((f) => f.active).length,
         totalExecutions: executions.length,
         completed,
+        canceled,
         failed,
         followUpsPending: waitingDelay + scheduledPendingCount,
         waitingReply,
         running,
         broadcastItemsCount,
         replyRate:
-          executions.length > 0
-            ? Math.round(((completed + running) / executions.length) * 100)
+          activeOrFinishedCount > 0
+            ? Math.round((repliedExecutionsCount / activeOrFinishedCount) * 100)
             : 0,
       },
       automationSplit: {

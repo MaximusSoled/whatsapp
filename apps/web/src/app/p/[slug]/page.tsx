@@ -26,7 +26,11 @@ interface PublicSurveyData {
 }
 
 function formatBrPhoneInput(value: string): string {
-  const d = value.replace(/\D/g, '').slice(0, 11);
+  let digits = value.replace(/\D/g, '');
+  if (digits.length >= 12 && digits.startsWith('55')) {
+    digits = digits.slice(2);
+  }
+  const d = digits.slice(0, 11);
   if (d.length <= 2) return d;
   if (d.length <= 6) return `(${d.slice(0, 2)}) ${d.slice(2)}`;
   if (d.length <= 10) return `(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}`;
@@ -52,6 +56,13 @@ export default function PublicSurveyPage() {
   } | null>(null);
 
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const qs = new URLSearchParams(window.location.search);
+      const qPhone = qs.get('phone') || qs.get('whatsapp') || '';
+      const qName = qs.get('name') || qs.get('nome') || '';
+      if (qPhone) setPhone(formatBrPhoneInput(qPhone));
+      if (qName) setName(qName.slice(0, 120));
+    }
     let active = true;
     fetch(`/api/public/surveys/${encodeURIComponent(slug)}`)
       .then(async (res) => {

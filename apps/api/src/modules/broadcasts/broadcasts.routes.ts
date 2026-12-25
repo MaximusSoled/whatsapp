@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma } from '../../lib/prisma.js';
+import { findContactByBrPhone, normalizeBrPhone } from '../../lib/phone-utils.js';
 import { authenticate } from '../auth/auth.guard.js';
 import { blastQueue } from '../../queues/queues.js';
 
@@ -92,16 +93,22 @@ export async function broadcastsRoutes(app: FastifyInstance) {
       },
     });
 
+    const seenPhones = new Set<string>();
     for (let i = 0; i < contacts.length; i++) {
       const c = contacts[i];
-      const cleanPhone = c.phone.replace(/\D/g, '');
-      if (!cleanPhone) continue;
+      const cleanPhone = normalizeBrPhone(c.phone);
+      if (!cleanPhone || cleanPhone.length < 10 || seenPhones.has(cleanPhone)) continue;
+      seenPhones.add(cleanPhone);
 
-      const contact = await prisma.contact.upsert({
-        where: { phone: cleanPhone },
-        update: { ...(c.name ? { name: c.name } : {}) },
-        create: { phone: cleanPhone, name: c.name },
-      });
+      const existing = await findContactByBrPhone(cleanPhone);
+      const contact = existing
+        ? await prisma.contact.update({
+            where: { id: existing.id },
+            data: { ...(c.name && !existing.name ? { name: c.name } : {}) },
+          })
+        : await prisma.contact.create({
+            data: { phone: cleanPhone, name: c.name },
+          });
 
       const assignedInstanceId = instanceIds[i % instanceIds.length];
 
@@ -123,12 +130,27 @@ export async function broadcastsRoutes(app: FastifyInstance) {
     const broadcast = await prisma.broadcast.findUnique({ where: { id } });
     if (!broadcast) return reply.code(404).send({ error: 'Disparo não encontrado' });
 
+    if (broadcast.status === 'running' || broadcast.status === 'scheduled') {
+      return reply.code(409).send({ error: 'Este disparo já está em execução ou agendado.' });
+    }
+
     const delayMs = broadcast.scheduledFor
       ? Math.max(0, broadcast.scheduledFor.getTime() - Date.now())
       : 0;
-    await prisma.broadcast.update({ where: { id }, data: { status: 'running' } });
-    await blastQueue.add('process-broadcast', { broadcastId: id }, delayMs > 0 ? { delay: delayMs } : {});
-    return { status: 'running', scheduledDelayMs: delayMs };
+    const nextStatus = delayMs > 0 ? 'scheduled' : 'running';
+
+    await prisma.broadcast.update({ where: { id }, data: { status: nextStatus } });
+
+    const existingJob = await blastQueue.getJob(`blast_${id}`).catch(() => null);
+    if (existingJob) {
+      await existingJob.remove().catch(() => {});
+    }
+    await blastQueue.add(
+      'process-broadcast',
+      { broadcastId: id },
+      { jobId: `blast_${id}`, ...(delayMs > 0 ? { delay: delayMs } : {}) },
+    );
+    return { status: nextStatus, scheduledDelayMs: delayMs };
   });
 
   app.post('/api/broadcasts/:id/pause', async (request, reply) => {

@@ -111,7 +111,7 @@ export async function funnelsRoutes(app: FastifyInstance) {
       await cancelFunnelExecutionJobs(exec.id);
       const updated = await prisma.funnelExecution.update({
         where: { id: exec.id },
-        data: { status: 'completed' },
+        data: { status: 'canceled' },
       });
       return { execution: updated };
     }
@@ -181,6 +181,27 @@ export async function funnelsRoutes(app: FastifyInstance) {
     const { name, folder, campaignId, instanceId, productFilter, triggerType, triggerKey, priority, active, nodes, edges } =
       parsed.data;
 
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const candidateIds = nodes.map((n) => n.id).filter((nid) => UUID_RE.test(nid));
+    const existingGlobalNodes =
+      candidateIds.length > 0
+        ? await prisma.funnelNode.findMany({
+            where: { id: { in: candidateIds } },
+            select: { id: true, funnelId: true },
+          })
+        : [];
+    const foreignNodeIds = new Set(
+      existingGlobalNodes.filter((en) => en.funnelId !== id).map((en) => en.id),
+    );
+    const seenNodeIds = new Set<string>();
+    const nodeIdMap = new Map<string, string>();
+    for (const n of nodes) {
+      const needsRemap = !UUID_RE.test(n.id) || foreignNodeIds.has(n.id) || seenNodeIds.has(n.id);
+      const nextId = needsRemap ? crypto.randomUUID() : n.id;
+      seenNodeIds.add(nextId);
+      nodeIdMap.set(n.id, nextId);
+    }
+
     await prisma.$transaction([
       prisma.funnelEdge.deleteMany({ where: { funnelId: id } }),
       prisma.funnelNode.deleteMany({ where: { funnelId: id } }),
@@ -199,7 +220,7 @@ export async function funnelsRoutes(app: FastifyInstance) {
           active,
           nodes: {
             create: nodes.map((n) => ({
-              id: n.id,
+              id: nodeIdMap.get(n.id)!,
               type: n.type,
               label: n.label,
               position: n.position,
@@ -208,8 +229,8 @@ export async function funnelsRoutes(app: FastifyInstance) {
           },
           edges: {
             create: edges.map((e) => ({
-              sourceNodeId: e.sourceNodeId,
-              targetNodeId: e.targetNodeId,
+              sourceNodeId: nodeIdMap.get(e.sourceNodeId) || e.sourceNodeId,
+              targetNodeId: nodeIdMap.get(e.targetNodeId) || e.targetNodeId,
               sourceHandle: e.sourceHandle ?? null,
               label: e.label,
             })),

@@ -41,6 +41,7 @@ enum JobStatus {
 
 enum BroadcastStatus {
   draft
+  scheduled
   running
   paused
   completed
@@ -58,6 +59,7 @@ enum FunnelExecutionStatus {
   waiting_delay
   paused
   completed
+  canceled
   failed
 }
 
@@ -94,10 +96,11 @@ model Campaign {
   antiSpamEnabled    Boolean        @default(false) @map("anti_spam_enabled")
   whitelistPhones    String[]       @default([]) @map("whitelist_phones")
   blacklistPhones    String[]       @default([]) @map("blacklist_phones")
-  identityPresets    Json?          @map("identity_presets")
-  surveySlug         String?        @unique @map("survey_slug")
-  surveyConfig       Json?          @map("survey_config")
-  createdAt          DateTime       @default(now()) @map("created_at")
+  identityPresets     Json?          @map("identity_presets")
+  surveySlug          String?        @unique @map("survey_slug")
+  surveyConfig        Json?          @map("survey_config")
+  autoProvisionConfig Json?          @map("auto_provision_config")
+  createdAt           DateTime       @default(now()) @map("created_at")
   updatedAt          DateTime       @updatedAt @map("updated_at")
 
   instance         Instance          @relation(fields: [instanceId], references: [id], onDelete: Cascade)

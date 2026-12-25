@@ -327,12 +327,21 @@ export function CampaignAnalyticsTab({
           <button
             type="button"
             disabled={filteredRows.length === 0}
-            onClick={() =>
+            onClick={() => {
+              const FILTER_LABELS: Record<LeadFilter, string> = {
+                all: 'Todos',
+                hot: 'Quentes',
+                warm: 'Mornos',
+                cold: 'Frios',
+                surveyed: 'Responderam Pesquisa',
+                not_surveyed: 'Sem Pesquisa',
+                left: 'Saíram do Grupo',
+              };
               sendToBroadcast(
                 filteredRows.map((r) => r.phone),
-                `Filtro: ${filter}`,
-              )
-            }
+                `Filtro: ${FILTER_LABELS[filter]}`,
+              );
+            }}
             className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-zinc-800 px-3 py-2 text-xs font-semibold text-zinc-100 transition hover:bg-zinc-700 disabled:opacity-40"
           >
             <Send className="h-3.5 w-3.5 text-emerald-400" />

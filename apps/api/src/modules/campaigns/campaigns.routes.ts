@@ -10,6 +10,11 @@ import { refreshRedirectCache } from '../redirector/redirector.service.js';
 import { getProvider } from '../../providers/provider.factory.js';
 import { EvolutionProvider } from '../../providers/evolution.provider.js';
 import { identityPresetSchema } from './group-identity.service.js';
+import {
+  autoProvisionConfigSchema,
+  collectAllCampaignAdminPhones,
+  requestAutoProvisionIfNeeded,
+} from './auto-provision.service.js';
 
 const httpUrlSchema = z.string().url().refine(isValidHttpUrl, 'Apenas URLs http:// ou https:// são permitidas');
 const mediaRefSchema = z
@@ -22,7 +27,7 @@ const slugSchema = z
   .trim()
   .min(2)
   .max(60)
-  .regex(/^[a-z0-9-]+$/i, 'Use apenas letras, números e hífen no slug');
+  .regex(/^[a-z0-9-]+$/i, 'Use apenas letras, números e hífen no final do link');
 
 const createCampaignSchema = z.object({
   name: z.string().trim().min(2).max(100),
@@ -36,10 +41,13 @@ const createCampaignSchema = z.object({
   welcomeMessage: z.string().optional(),
   goodbyeMessage: z.string().optional(),
   antiSpamEnabled: z.boolean().default(false),
+  autoProvisionConfig: autoProvisionConfigSchema.optional(),
+  createInitialGroup: z.boolean().default(false),
 });
 
 const updateCampaignSettingsSchema = z.object({
   name: z.string().trim().min(2).max(100).optional(),
+  instanceId: z.string().uuid().optional(),
   status: z.enum(['draft', 'active', 'finished']).optional(),
   description: z.string().max(512).nullable().optional(),
   photoUrl: mediaRefSchema.nullable().optional(),
@@ -51,6 +59,7 @@ const updateCampaignSettingsSchema = z.object({
   whitelistPhones: z.array(z.string()).optional(),
   blacklistPhones: z.array(z.string()).optional(),
   identityPresets: z.array(identityPresetSchema).max(20).optional(),
+  autoProvisionConfig: autoProvisionConfigSchema.optional(),
   slug: slugSchema.optional(),
   fallbackUrl: httpUrlSchema.nullable().or(z.literal('')).optional(),
   redirectActive: z.boolean().optional(),
@@ -181,7 +190,7 @@ export async function campaignsRoutes(app: FastifyInstance) {
         metadata: { path: ['campaignId'], equals: id },
       },
       orderBy: { createdAt: 'desc' },
-      take: 1000,
+      take: 5000,
       include: {
         contact: {
           select: { id: true, phone: true, name: true, tags: true, ltvCents: true, leadScore: true, customFields: true },
@@ -224,31 +233,18 @@ export async function campaignsRoutes(app: FastifyInstance) {
           ? (ev.contact.customFields as Record<string, unknown>)
           : {};
 
-      const pts =
-        ev.eventType === 'purchase' || ev.eventType === 'purchase_approved'
-          ? 50
-          : ev.eventType === 'survey_completed'
-            ? typeof evMeta.surveyScore === 'number'
-              ? evMeta.surveyScore
-              : 25
-            : ev.eventType === 'funnel_completed'
-              ? 20
-              : ev.eventType === 'message_received'
-                ? 10
-                : ev.eventType === 'group_join'
-                  ? 5
-                  : -5;
-
       const rawTemp = cf.leadTemperature ?? evMeta.temperature;
       const temp: 'hot' | 'warm' | 'cold' | null =
         rawTemp === 'hot' || rawTemp === 'warm' || rawTemp === 'cold' ? rawTemp : null;
+
+      const unifiedScore = ev.contact.leadScore || (typeof cf.leadScore === 'number' ? cf.leadScore : 0);
 
       const prev = scoreMap.get(ev.contact.id) || {
         contactId: ev.contact.id,
         phone: ev.contact.phone,
         name: ev.contact.name,
-        score: 0,
-        leadScore: ev.contact.leadScore || 0,
+        score: unifiedScore,
+        leadScore: unifiedScore,
         surveyScore: typeof cf.surveyScore === 'number' ? cf.surveyScore : null,
         temperature: temp,
         surveyCompleted: ev.eventType === 'survey_completed' || cf.surveyCampaignId === id,
@@ -256,7 +252,6 @@ export async function campaignsRoutes(app: FastifyInstance) {
         events: 0,
         lastAction: ev.title,
       };
-      prev.score += pts;
       prev.events += 1;
       if (ev.eventType === 'survey_completed') {
         prev.surveyCompleted = true;
@@ -269,7 +264,7 @@ export async function campaignsRoutes(app: FastifyInstance) {
 
     const allScored = Array.from(scoreMap.values());
     const topLeads = allScored
-      .sort((a, b) => Math.max(b.leadScore, b.score) - Math.max(a.leadScore, a.score))
+      .sort((a, b) => b.leadScore - a.leadScore)
       .slice(0, 25);
 
     const surveyStats = {
@@ -318,6 +313,8 @@ export async function campaignsRoutes(app: FastifyInstance) {
       welcomeMessage,
       goodbyeMessage,
       antiSpamEnabled,
+      autoProvisionConfig,
+      createInitialGroup,
     } = parsed.data;
 
     const generatedSlug =
@@ -326,8 +323,21 @@ export async function campaignsRoutes(app: FastifyInstance) {
 
     const slugTaken = await prisma.redirectLink.findUnique({ where: { slug: generatedSlug } });
     if (slugTaken) {
-      return reply.code(409).send({ error: `O slug "${generatedSlug}" já está em uso por outro lançamento.` });
+      return reply.code(409).send({ error: `O endereço "${generatedSlug}" já está em uso por outro lançamento.` });
     }
+
+    const primaryInst = await prisma.instance.findUnique({
+      where: { id: instanceId },
+      select: { id: true, phoneNumber: true },
+    });
+    if (!primaryInst) {
+      return reply.code(404).send({ error: 'Instância principal não encontrada.' });
+    }
+
+    const adminPhonesForWhitelist = await collectAllCampaignAdminPhones({
+      instance: primaryInst,
+      autoProvisionConfig,
+    });
 
     const campaign = await prisma.campaign.create({
       data: {
@@ -340,6 +350,8 @@ export async function campaignsRoutes(app: FastifyInstance) {
         welcomeMessage,
         goodbyeMessage,
         antiSpamEnabled,
+        whitelistPhones: adminPhonesForWhitelist,
+        ...(autoProvisionConfig ? { autoProvisionConfig } : {}),
         status: 'active',
         redirectLinks: {
           create: {
@@ -352,6 +364,9 @@ export async function campaignsRoutes(app: FastifyInstance) {
     });
 
     await refreshRedirectCache(generatedSlug);
+    if (createInitialGroup) {
+      void requestAutoProvisionIfNeeded(campaign.id, 'initial').catch(() => {});
+    }
     return reply.code(201).send({ campaign });
   });
 
@@ -362,7 +377,10 @@ export async function campaignsRoutes(app: FastifyInstance) {
 
     const existing = await prisma.campaign.findUnique({
       where: { id },
-      include: { redirectLinks: true },
+      include: {
+        redirectLinks: true,
+        instance: { select: { id: true, phoneNumber: true } },
+      },
     });
     if (!existing) return reply.code(404).send({ error: 'Campanha não encontrada' });
 
@@ -375,8 +393,25 @@ export async function campaignsRoutes(app: FastifyInstance) {
         where: { slug: normalizedSlug, NOT: { campaignId: id } },
       });
       if (conflict) {
-        return reply.code(409).send({ error: `O slug "${normalizedSlug}" já está em uso por outra campanha.` });
+        return reply.code(409).send({ error: `O endereço "${normalizedSlug}" já está em uso por outra campanha.` });
       }
+    }
+
+    // Automatically whitelist explicit admin/backup phones so Guardian never kicks them
+    if (campaignFields.autoProvisionConfig !== undefined) {
+      const targetInstance =
+        campaignFields.instanceId && campaignFields.instanceId !== existing.instanceId
+          ? (await prisma.instance.findUnique({
+              where: { id: campaignFields.instanceId },
+              select: { id: true, phoneNumber: true },
+            })) || existing.instance
+          : existing.instance;
+      const adminPhones = await collectAllCampaignAdminPhones({
+        instance: targetInstance,
+        autoProvisionConfig: campaignFields.autoProvisionConfig,
+      });
+      const baseWhitelist = campaignFields.whitelistPhones ?? existing.whitelistPhones ?? [];
+      campaignFields.whitelistPhones = Array.from(new Set([...baseWhitelist, ...adminPhones]));
     }
 
     const campaign = await prisma.campaign.update({

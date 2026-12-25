@@ -402,9 +402,11 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
               </div>
             )}
 
-          {Boolean(nodeData.waitForReply) && (
+          {(Boolean(nodeData.waitForReply) ||
+            ((nodeData.nodeType === 'menu' || nodeData.nodeType === 'content') &&
+              menuChoices.length > 0)) && (
             <div className="space-y-1 pt-1">
-              {menuChoices.length === 0 && (
+              {Boolean(nodeData.waitForReply) && menuChoices.length === 0 && (
                 <div className="relative flex items-center justify-between rounded-lg bg-[#202c33]/90 px-2.5 py-1 text-[10.5px] font-medium text-emerald-400">
                   <span>Respondeu</span>
                   <Handle

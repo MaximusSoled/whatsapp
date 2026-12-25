@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import { copyToClipboard } from '@/lib/format';
+import { MediaUploadField } from '@/components/campaigns/MediaUploadField';
 import type { CampaignSummary, InstanceOption, RemoteGroup } from '@/components/campaigns/types';
 
 type HubTab = 'launches' | 'whatsapp_groups';
@@ -46,14 +47,20 @@ export default function CampaignsPage() {
   const [loadingGroups, setLoadingGroups] = useState(false);
   const [groupSearch, setGroupSearch] = useState('');
 
-  // New Launch modal
+  // New Launch modal (explicit opt-in backup admins — NEVER pre-checked)
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState('');
   const [wizardInstanceId, setWizardInstanceId] = useState('');
+  const [backupInstanceIds, setBackupInstanceIds] = useState<string[]>([]);
+  const [adminPhonesInput, setAdminPhonesInput] = useState('');
+  const [autoProvisionEnabled, setAutoProvisionEnabled] = useState(true);
+  const [createInitialGroup, setCreateInitialGroup] = useState(true);
   const [slug, setSlug] = useState('');
   const [maxMembers, setMaxMembers] = useState(1000);
   const [maxClicks, setMaxClicks] = useState(1800);
   const [fallbackUrl, setFallbackUrl] = useState('');
+  const [description, setDescription] = useState('');
+  const [photoUrl, setPhotoUrl] = useState('');
   const [creating, setCreating] = useState(false);
 
   async function loadRemoteGroups(instId: string) {
@@ -119,6 +126,12 @@ export default function CampaignsPage() {
     setCreating(true);
     setFeedback(null);
     try {
+      const adminPhones = adminPhonesInput
+        .split(/[\n,;]+/)
+        .map((p) => p.replace(/\D/g, ''))
+        .filter((p) => p.length >= 10);
+      const safeBackupIds = backupInstanceIds.filter((id) => id !== wizardInstanceId);
+
       const res = await apiFetch<{ campaign: { id: string } }>('/api/campaigns', {
         method: 'POST',
         body: JSON.stringify({
@@ -128,12 +141,29 @@ export default function CampaignsPage() {
           maxClicksPerGroup: Number(maxClicks),
           slug: slug.trim() || undefined,
           fallbackUrl: fallbackUrl.trim() || undefined,
+          description: description.trim() || undefined,
+          photoUrl: photoUrl.trim() || undefined,
+          createInitialGroup,
+          autoProvisionConfig: {
+            enabled: autoProvisionEnabled,
+            bufferThresholdPct: 80,
+            maxAutoGroups: 50,
+            announceOnlyAdmins: true,
+            backupInstanceIds: safeBackupIds,
+            adminPhones,
+          },
         }),
       });
       setCreateOpen(false);
       setName('');
       setSlug('');
       setFallbackUrl('');
+      setDescription('');
+      setPhotoUrl('');
+      setBackupInstanceIds([]);
+      setAdminPhonesInput('');
+      setAutoProvisionEnabled(true);
+      setCreateInitialGroup(true);
       router.push(`/campaigns/${res.campaign.id}`);
     } catch (err) {
       setFeedback({
@@ -274,7 +304,7 @@ export default function CampaignsPage() {
                 type="text"
                 value={launchSearch}
                 onChange={(e) => setLaunchSearch(e.target.value)}
-                placeholder="Buscar lançamento, chip ou slug..."
+                placeholder="Buscar lançamento, chip ou final do link..."
                 className="w-full rounded-xl border border-zinc-800 bg-[#111114] py-2 pl-9 pr-3 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
               />
             </div>
@@ -699,12 +729,16 @@ export default function CampaignsPage() {
 
               <div>
                 <label className="mb-1 block text-xs font-medium text-zinc-300">
-                  WhatsApp responsável
+                  Chip Principal (criador dos grupos)
                 </label>
                 <select
                   required
                   value={wizardInstanceId}
-                  onChange={(e) => setWizardInstanceId(e.target.value)}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setWizardInstanceId(nextId);
+                    setBackupInstanceIds((prev) => prev.filter((id) => id !== nextId));
+                  }}
                   className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
                 >
                   <option value="">Selecione um WhatsApp...</option>
@@ -716,65 +750,208 @@ export default function CampaignsPage() {
                 </select>
               </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-medium text-zinc-300">
-                  Endereço do Link Único
-                </label>
-                <div className="flex items-center overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
-                  <span className="shrink-0 border-r border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-[11px] text-zinc-400">
-                    /g/
+              {/* Explicit opt-in Backup Admin Chips — ALL unchecked by default */}
+              <div className="space-y-2 rounded-xl border border-zinc-800/80 bg-zinc-950/70 p-3.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-medium text-zinc-200">
+                      Chips Administradores Reserva (opcional)
+                    </p>
+                    <p className="mt-0.5 text-[10.5px] leading-relaxed text-zinc-500">
+                      Apenas os chips marcados entram automaticamente como administradores nos novos grupos deste lançamento. Chips de outros projetos ficam de fora.
+                    </p>
+                  </div>
+                  <span className="shrink-0 rounded-full bg-zinc-900 px-2 py-0.5 text-[10px] font-medium tabular-nums text-zinc-400">
+                    {backupInstanceIds.length} marcado(s)
                   </span>
+                </div>
+
+                {instances.filter((i) => i.id !== wizardInstanceId).length === 0 ? (
+                  <p className="text-[11px] text-zinc-600">
+                    Conecte outros chips em &ldquo;WhatsApp&rdquo; para poder selecioná-los como administradores reserva.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5 pt-1">
+                    {instances
+                      .filter((i) => i.id !== wizardInstanceId)
+                      .map((inst) => {
+                        const checked = backupInstanceIds.includes(inst.id);
+                        return (
+                          <label
+                            key={inst.id}
+                            className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs transition ${
+                              checked
+                                ? 'border-emerald-500/40 bg-emerald-500/10 text-zinc-100'
+                                : 'border-zinc-800 bg-[#111114] text-zinc-300 hover:border-zinc-700'
+                            }`}
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() =>
+                                  setBackupInstanceIds((prev) =>
+                                    prev.includes(inst.id)
+                                      ? prev.filter((id) => id !== inst.id)
+                                      : [...prev, inst.id],
+                                  )
+                                }
+                                className="h-3.5 w-3.5 accent-emerald-500"
+                              />
+                              <span className="truncate font-medium">{inst.name}</span>
+                              {inst.phoneNumber && (
+                                <span className="truncate font-mono text-[10px] text-zinc-500">
+                                  {inst.phoneNumber}
+                                </span>
+                              )}
+                            </span>
+                            <span
+                              className={`shrink-0 text-[10px] ${
+                                inst.status === 'connected' ? 'text-emerald-400' : 'text-zinc-500'
+                              }`}
+                            >
+                              {inst.status === 'connected' ? 'Online' : 'Offline'}
+                            </span>
+                          </label>
+                        );
+                      })}
+                  </div>
+                )}
+
+                <div className="pt-1">
+                  <label className="mb-1 block text-[11px] text-zinc-400">
+                    Números extras de admin (opcional, separados por vírgula)
+                  </label>
                   <input
                     type="text"
-                    value={slug}
-                    onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))}
-                    placeholder="imersao-janeiro"
-                    className="min-w-0 flex-1 bg-transparent px-3 py-2 font-mono text-xs text-zinc-100 focus:outline-none"
+                    value={adminPhonesInput}
+                    onChange={(e) => setAdminPhonesInput(e.target.value)}
+                    placeholder="Ex: 5511999999999, 5521988887777"
+                    className="w-full rounded-lg border border-zinc-800 bg-[#111114] px-2.5 py-1.5 font-mono text-[11px] text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-300">
-                    Virar grupo ao atingir (membros)
-                  </label>
+              {/* Core Automation Toggles */}
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-zinc-800 bg-zinc-950 p-3">
                   <input
-                    type="number"
-                    min={10}
-                    max={1024}
-                    value={maxMembers}
-                    onChange={(e) => setMaxMembers(Number(e.target.value))}
-                    className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs tabular-nums text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+                    type="checkbox"
+                    checked={autoProvisionEnabled}
+                    onChange={(e) => setAutoProvisionEnabled(e.target.checked)}
+                    className="mt-0.5 h-3.5 w-3.5 accent-emerald-500"
                   />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-300">
-                    Virar grupo ao atingir (cliques)
-                  </label>
-                  <input
-                    type="number"
-                    min={10}
-                    max={10000}
-                    value={maxClicks}
-                    onChange={(e) => setMaxClicks(Number(e.target.value))}
-                    className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs tabular-nums text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-medium text-zinc-300">
-                  Link reserva se todos lotarem (opcional)
+                  <div>
+                    <p className="text-xs font-medium text-zinc-100">Auto-Escala em 80%</p>
+                    <p className="text-[10px] text-zinc-500">
+                      Cria o próximo grupo (#02, #03...) sozinho ao atingir 80% de membros ou cliques.
+                    </p>
+                  </div>
                 </label>
-                <input
-                  type="url"
-                  value={fallbackUrl}
-                  onChange={(e) => setFallbackUrl(e.target.value)}
-                  placeholder="https://seusite.com/lista-espera"
-                  className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
-                />
+
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-zinc-800 bg-zinc-950 p-3">
+                  <input
+                    type="checkbox"
+                    checked={createInitialGroup}
+                    onChange={(e) => setCreateInitialGroup(e.target.checked)}
+                    className="mt-0.5 h-3.5 w-3.5 accent-emerald-500"
+                  />
+                  <div>
+                    <p className="text-xs font-medium text-zinc-100">Criar Grupo #01 agora</p>
+                    <p className="text-[10px] text-zinc-500">
+                      Já cria e configura o primeiro grupo com os admins selecionados.
+                    </p>
+                  </div>
+                </label>
               </div>
+
+              {/* Collapsible Advanced Options */}
+              <details className="group rounded-xl border border-zinc-800/80 bg-zinc-950/60">
+                <summary className="cursor-pointer list-none px-3.5 py-2.5 text-xs font-medium text-zinc-300 hover:text-zinc-100">
+                  Opções avançadas (link, limites, capa e descrição)
+                </summary>
+                <div className="space-y-3 border-t border-zinc-800/80 p-3.5">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-zinc-300">
+                      Final do link único
+                    </label>
+                    <div className="flex items-center overflow-hidden rounded-xl border border-zinc-800 bg-[#111114]">
+                      <span className="shrink-0 border-r border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-[11px] text-zinc-400">
+                        /g/
+                      </span>
+                      <input
+                        type="text"
+                        value={slug}
+                        onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))}
+                        placeholder="imersao-janeiro"
+                        className="min-w-0 flex-1 bg-transparent px-3 py-2 font-mono text-xs text-zinc-100 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-zinc-300">
+                        Virar grupo ao atingir (membros)
+                      </label>
+                      <input
+                        type="number"
+                        min={10}
+                        max={1024}
+                        value={maxMembers}
+                        onChange={(e) => setMaxMembers(Number(e.target.value))}
+                        className="w-full rounded-xl border border-zinc-800 bg-[#111114] px-3 py-2 text-xs tabular-nums text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-zinc-300">
+                        Virar grupo ao atingir (cliques)
+                      </label>
+                      <input
+                        type="number"
+                        min={10}
+                        max={10000}
+                        value={maxClicks}
+                        onChange={(e) => setMaxClicks(Number(e.target.value))}
+                        className="w-full rounded-xl border border-zinc-800 bg-[#111114] px-3 py-2 text-xs tabular-nums text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-zinc-300">
+                      Link reserva se todos lotarem (opcional)
+                    </label>
+                    <input
+                      type="url"
+                      value={fallbackUrl}
+                      onChange={(e) => setFallbackUrl(e.target.value)}
+                      placeholder="https://seusite.com/lista-espera"
+                      className="w-full rounded-xl border border-zinc-800 bg-[#111114] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-zinc-300">
+                      Descrição inicial dos grupos (opcional)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={description}
+                      onChange={(e) => setDescription(e.target.value)}
+                      placeholder="Regras e link da aula ao vivo..."
+                      className="w-full rounded-xl border border-zinc-800 bg-[#111114] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+                    />
+                  </div>
+
+                  <MediaUploadField
+                    kind="image"
+                    label="Capa inicial dos grupos (opcional)"
+                    value={photoUrl}
+                    onChange={(url) => setPhotoUrl(url)}
+                  />
+                </div>
+              </details>
 
               <div className="flex justify-end gap-2 border-t border-zinc-800/80 pt-3">
                 <button

@@ -45,6 +45,13 @@ export function VariablePicker({ onInsert, compact = false }: VariablePickerProp
             >
               +pix
             </button>
+            <button
+              type="button"
+              onClick={() => onInsert('{{lead_score}}')}
+              className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 font-mono text-[10px] text-teal-300 hover:border-teal-500/40"
+            >
+              +score
+            </button>
           </>
         )}
         <button

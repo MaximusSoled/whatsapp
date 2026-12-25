@@ -2,6 +2,7 @@ import { prisma } from '../../lib/prisma.js';
 import { getProvider } from '../../providers/provider.factory.js';
 import { funnelQueue } from '../../queues/queues.js';
 import { formatCentsBRL } from '../webhooks/checkout-platforms.js';
+import { applyLeadScoreDelta, getTemperatureLabelPt } from '../leads/lead-scoring.service.js';
 
 export interface FunnelNodeRecord {
   id: string;
@@ -118,6 +119,7 @@ export function evaluateConditionNode(
     customFields?: unknown;
     metadata?: unknown;
     ltvCents?: number;
+    leadScore?: number;
     utmSource?: string | null;
   },
   ctx: Record<string, unknown>,
@@ -147,6 +149,39 @@ export function evaluateConditionNode(
         (contact.ltvCents || 0) > 0 ||
         contact.tags.some((t) => t.toLowerCase() === 'comprador');
       return r.operator === 'is_false' ? !isBuyer : isBuyer;
+    }
+
+    if (r.field === 'survey_completed') {
+      const completed = Boolean(
+        custom.surveyResponses ||
+          custom.lastSurveyAt ||
+          contact.tags.some((t) => t.toLowerCase().includes('pesquisa')),
+      );
+      return r.operator === 'is_false' ? !completed : completed;
+    }
+
+    if (r.field === 'lead_score') {
+      const score = Number(contact.leadScore ?? custom.leadScore ?? 0);
+      const target = Number(String(r.value || '').replace(',', '.'));
+      if (!Number.isFinite(target)) return false;
+      if (r.operator === 'gt') return score > target;
+      if (r.operator === 'gte') return score >= target;
+      if (r.operator === 'lt') return score < target;
+      if (r.operator === 'not_equals') return score !== target;
+      return score === target;
+    }
+
+    if (r.field === 'lead_temperature') {
+      const tempRaw = String(custom.leadTemperature || '').toLowerCase();
+      const mapTemp = (t: string) => {
+        if (['hot', 'quente'].includes(t)) return 'hot';
+        if (['warm', 'morno'].includes(t)) return 'warm';
+        if (['cold', 'frio'].includes(t)) return 'cold';
+        return t;
+      };
+      const cur = mapTemp(tempRaw);
+      const expected = mapTemp(val);
+      return r.operator === 'not_equals' ? cur !== expected : cur === expected;
     }
 
     if (r.field === 'ltv_reais') {
@@ -259,6 +294,9 @@ export function resolveNextNodeId(
         const choiceEdge = outgoing.find((e) => e.sourceHandle === `choice_${matchedIndex}`);
         if (choiceEdge) return choiceEdge.targetNodeId;
       }
+      // Do NOT silently route unmatched free-text replies to outgoing[0]
+      const invalidEdge = outgoing.find((e) => e.sourceHandle === 'invalid');
+      return invalidEdge ? invalidEdge.targetNodeId : null;
     }
   }
 
@@ -303,6 +341,34 @@ export async function cancelFunnelExecutionJobs(executionId: string) {
   }
 }
 
+async function completeFunnelExecution(execution: {
+  id: string;
+  contactId: string;
+  funnelId: string;
+  funnel: { name: string; campaignId?: string | null };
+}) {
+  await prisma.funnelExecution.update({
+    where: { id: execution.id },
+    data: { status: 'completed' },
+  });
+  try {
+    const { trackLeadEvent } = await import('../leads/tracking.service.js');
+    await trackLeadEvent({
+      contactId: execution.contactId,
+      eventType: 'funnel_completed',
+      title: `Funil concluído: ${execution.funnel.name}`,
+      origin: 'funnel_engine',
+      metadata: {
+        funnelId: execution.funnelId,
+        executionId: execution.id,
+        ...(execution.funnel.campaignId ? { campaignId: execution.funnel.campaignId } : {}),
+      },
+    });
+  } catch {
+    // non-fatal
+  }
+}
+
 export async function startFunnelExecution(
   funnelId: string,
   contactId: string,
@@ -332,13 +398,30 @@ export async function startFunnelExecution(
     },
   });
 
+  await prisma.leadEvent
+    .create({
+      data: {
+        contactId,
+        eventType: 'funnel_started',
+        title: `Funil iniciado: ${funnel.name}`,
+        source: 'funnel_engine',
+        metadata: {
+          funnelId,
+          executionId: execution.id,
+          triggerType: funnel.triggerType,
+          ...(funnel.campaignId ? { campaignId: funnel.campaignId } : {}),
+        },
+      },
+    })
+    .catch(() => {});
+
   await funnelQueue.add('step-funnel', { executionId: execution.id });
   return execution;
 }
 
 /**
- * Fires active funnels matching a CRM lifecycle trigger (e.g. `tag_added`, `stage_changed`)
- * with anti-loop depth limiting and 30s deduplication per (funnel, contact).
+ * Fires active funnels matching a CRM lifecycle trigger (e.g. `tag_added`, `stage_changed`,
+ * `survey_completed`, `lead_score_threshold`) with anti-loop depth limiting and deduplication.
  */
 export async function triggerFunnelsByEvent(
   triggerType: string,
@@ -357,18 +440,27 @@ export async function triggerFunnelsByEvent(
   if (funnels.length === 0) return 0;
 
   const normalizedMatch = (matchKey || '').trim().toLowerCase();
-  const dedupeSince = new Date(Date.now() - 30_000);
+  const dedupeWindowMs = triggerType === 'lead_score_threshold' ? 7 * 24 * 3600_000 : 30_000;
+  const dedupeSince = new Date(Date.now() - dedupeWindowMs);
   let triggered = 0;
 
   for (const funnel of funnels) {
     const rawKey = (funnel.triggerKey || '').trim().toLowerCase();
     if (rawKey) {
-      const allowed = rawKey
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      if (allowed.length > 0 && !allowed.includes(normalizedMatch)) {
-        continue;
+      if (triggerType === 'lead_score_threshold') {
+        const threshold = Number(rawKey);
+        const currentScore = Number(normalizedMatch);
+        if (!Number.isFinite(threshold) || !Number.isFinite(currentScore) || currentScore < threshold) {
+          continue;
+        }
+      } else {
+        const allowed = rawKey
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (allowed.length > 0 && !allowed.includes(normalizedMatch)) {
+          continue;
+        }
       }
     }
 
@@ -405,6 +497,7 @@ export async function stepFunnelExecution(
   if (
     !execution ||
     execution.status === 'completed' ||
+    execution.status === 'canceled' ||
     execution.status === 'failed' ||
     execution.status === 'paused'
   ) {
@@ -436,10 +529,7 @@ export async function stepFunnelExecution(
   const currentNode = nodes.find((n) => n.id === execution.currentNodeId);
 
   if (!currentNode) {
-    await prisma.funnelExecution.update({
-      where: { id: execution.id },
-      data: { status: 'completed' },
-    });
+    await completeFunnelExecution(execution);
     return;
   }
 
@@ -450,7 +540,7 @@ export async function stepFunnelExecution(
     }
     const timeoutNext = resolveNextNodeId(currentNode, edges, undefined, 'timeout');
     if (!timeoutNext) {
-      await prisma.funnelExecution.update({ where: { id: execution.id }, data: { status: 'completed' } });
+      await completeFunnelExecution(execution);
       return;
     }
     await prisma.funnelExecution.update({
@@ -496,7 +586,7 @@ export async function stepFunnelExecution(
       }
       const fallbackNext = resolveNextNodeId(currentNode, edges, incomingReply, 'timeout');
       if (!fallbackNext) {
-        await prisma.funnelExecution.update({ where: { id: execution.id }, data: { status: 'completed' } });
+        await completeFunnelExecution(execution);
         return;
       }
       await prisma.funnelExecution.update({
@@ -542,7 +632,32 @@ export async function stepFunnelExecution(
         : undefined;
     const nextId = resolveNextNodeId(currentNode, edges, incomingReply, forced);
     if (!nextId) {
-      await prisma.funnelExecution.update({ where: { id: execution.id }, data: { status: 'completed' } });
+      if ((currentNode.type === 'menu' || currentNode.type === 'content') && hasChoices) {
+        const menuRetries = Number(ctx._menuRetries || 0);
+        if (menuRetries < 1) {
+          if (instance) {
+            const choices = (currentNode.data.choices as unknown[]).map((c) => String(c).trim()).filter(Boolean);
+            const provider = getProvider(instance.provider);
+            await provider
+              .sendText(instance.apiToken, {
+                to: execution.contact.phone,
+                text: formatMenuFallbackText(
+                  'Não entendi sua resposta. Por favor, escolha uma das opções abaixo:',
+                  choices,
+                ),
+              })
+              .catch(() => {});
+          }
+          await prisma.funnelExecution.update({
+            where: { id: execution.id },
+            data: {
+              context: { ...ctx, lastReply: incomingReply, _menuRetries: menuRetries + 1 } as object,
+            },
+          });
+          return;
+        }
+      }
+      await completeFunnelExecution(execution);
       return;
     }
     await prisma.funnelExecution.update({
@@ -550,7 +665,7 @@ export async function stepFunnelExecution(
       data: {
         status: 'running',
         currentNodeId: nextId,
-        context: { ...ctx, lastReply: incomingReply, replyRetries: 0 } as object,
+        context: { ...ctx, lastReply: incomingReply, replyRetries: 0, _menuRetries: 0 } as object,
       },
     });
     await funnelQueue.add('step-funnel', { executionId: execution.id }, { delay: 500 });
@@ -561,8 +676,16 @@ export async function stepFunnelExecution(
   const custom = asRecord(execution.contact.customFields);
   const customVars: Record<string, string | undefined> = {};
   for (const [k, v] of Object.entries(custom)) {
-    if (v !== undefined && v !== null) customVars[k] = String(v);
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+      customVars[k] = String(v);
+    }
   }
+  const surveyResponses = asRecord(custom.surveyResponses);
+  const surveySummaryEntries = Object.entries(surveyResponses)
+    .filter(([, v]) => v !== undefined && v !== null && typeof v !== 'object')
+    .map(([k, v]) => `${k}: ${String(v)}`);
+  const surveySummary =
+    surveySummaryEntries.length > 0 ? surveySummaryEntries.join(' | ') : undefined;
   const fullName = execution.contact.name || 'amigo(a)';
   const firstName = fullName.trim().split(/\s+/)[0] || fullName;
   const valorCentsNum = Number(meta.valor_centavos || 0);
@@ -579,6 +702,11 @@ export async function stepFunnelExecution(
     email: execution.contact.email || undefined,
     telefone: execution.contact.phone,
     ltv: formatCentsBRL(execution.contact.ltvCents),
+    lead_score: String(execution.contact.leadScore ?? custom.leadScore ?? 0),
+    temperatura: getTemperatureLabelPt(
+      typeof custom.leadTemperature === 'string' ? custom.leadTemperature : undefined,
+    ) || undefined,
+    resumo_pesquisa: surveySummary,
     ultima_resposta: ctx.lastReply ? String(ctx.lastReply) : undefined,
     produto: meta.produto ? String(meta.produto) : undefined,
     valor: valorFormatted,
@@ -770,10 +898,7 @@ export async function stepFunnelExecution(
 
     const nextNodeId = resolveNextNodeId(currentNode, edges);
     if (!nextNodeId) {
-      await prisma.funnelExecution.update({
-        where: { id: execution.id },
-        data: { status: 'completed' },
-      });
+      await completeFunnelExecution(execution);
       return;
     }
 
@@ -804,6 +929,7 @@ export async function stepFunnelExecution(
     let shouldPauseBot = false;
     const newlyAddedTags: string[] = [];
     let stageChangedTo: string | null = null;
+    let totalScoreDelta = 0;
 
     for (const op of ops) {
       const val = String(op.value || '').trim();
@@ -812,12 +938,35 @@ export async function stepFunnelExecution(
         newlyAddedTags.push(val);
         contactChanged = true;
       } else if (op.type === 'remove_tag' && val) {
-        tags = tags.filter((t) => t !== val);
+        tags = tags.filter((t) => t.toLowerCase() !== val.toLowerCase());
         contactChanged = true;
       } else if (op.type === 'set_stage' && val) {
         if (customFields.crmStage !== val) {
           customFields.crmStage = val;
           stageChangedTo = val;
+          contactChanged = true;
+        }
+      } else if (op.type === 'add_lead_score' && val) {
+        const parsedDelta = Number(val.replace(',', '.'));
+        if (Number.isFinite(parsedDelta) && parsedDelta !== 0) {
+          totalScoreDelta += Math.round(parsedDelta);
+        }
+      } else if (op.type === 'set_temperature' && val) {
+        const normTemp = ['hot', 'quente'].includes(val.toLowerCase())
+          ? 'hot'
+          : ['warm', 'morno'].includes(val.toLowerCase())
+            ? 'warm'
+            : ['cold', 'frio'].includes(val.toLowerCase())
+              ? 'cold'
+              : null;
+        if (normTemp) {
+          customFields.leadTemperature = normTemp;
+          const nextTempTag =
+            normTemp === 'hot' ? 'lead-quente' : normTemp === 'warm' ? 'lead-morno' : 'lead-frio';
+          tags = tags.filter(
+            (t) => !['lead-quente', 'lead-morno', 'lead-frio'].includes(t.toLowerCase()),
+          );
+          if (!tags.includes(nextTempTag)) tags.push(nextTempTag);
           contactChanged = true;
         }
       } else if (op.type === 'set_field' && op.key) {
@@ -844,7 +993,7 @@ export async function stepFunnelExecution(
         if (others.length > 0) {
           await prisma.funnelExecution.updateMany({
             where: { id: { in: others.map((o) => o.id) } },
-            data: { status: 'completed' },
+            data: { status: 'canceled' },
           });
           await Promise.all(others.map((o) => cancelFunnelExecutionJobs(o.id)));
         }
@@ -881,6 +1030,16 @@ export async function stepFunnelExecution(
         where: { id: execution.contact.id },
         data: { tags, customFields: customFields as object },
       });
+    }
+
+    if (totalScoreDelta !== 0) {
+      await applyLeadScoreDelta(execution.contact.id, totalScoreDelta, {
+        bucket: 'manual',
+        preserveTemp: ops.some((o) => o.type === 'set_temperature'),
+        onScoreCrossed: async (newScore) => {
+          await triggerFunnelsByEvent('lead_score_threshold', execution.contact.id, String(newScore), depth + 1);
+        },
+      }).catch(() => {});
     }
 
     if (stageChangedTo) {
@@ -931,6 +1090,7 @@ export async function stepFunnelExecution(
               name: execution.contact.name,
               email: execution.contact.email,
               ltvCents: execution.contact.ltvCents,
+              leadScore: execution.contact.leadScore,
               utmSource: execution.contact.utmSource,
               tags: execution.contact.tags,
               customFields: execution.contact.customFields,
@@ -1037,10 +1197,7 @@ export async function stepFunnelExecution(
       : undefined;
   const nextNodeId = resolveNextNodeId(currentNode, edges, incomingReply, undefined, condMatch);
   if (!nextNodeId) {
-    await prisma.funnelExecution.update({
-      where: { id: execution.id },
-      data: { status: 'completed' },
-    });
+    await completeFunnelExecution(execution);
     return;
   }
 

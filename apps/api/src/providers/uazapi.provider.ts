@@ -301,7 +301,27 @@ export class UazapiProvider implements WhatsAppProvider {
       body: {
         groupjid: groupJid,
         action: 'remove',
-        participants: [phone],
+        participants: [phone.replace(/@.*$/, '').replace(/\D/g, '')],
+      },
+    });
+  }
+
+  async promoteGroupParticipants(
+    instanceToken: string,
+    groupJid: string,
+    participants: string[],
+  ): Promise<void> {
+    const clean = Array.from(
+      new Set(participants.map((p) => p.replace(/@.*$/, '').replace(/\D/g, '')).filter((p) => p.length >= 10)),
+    );
+    if (clean.length === 0) return;
+    await this.request('/group/updateParticipants', {
+      method: 'POST',
+      headers: { token: instanceToken },
+      body: {
+        groupjid: groupJid,
+        action: 'promote',
+        participants: clean,
       },
     });
   }

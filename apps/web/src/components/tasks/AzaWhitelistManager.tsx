@@ -77,7 +77,7 @@ export function AzaWhitelistManager({
     } catch (err) {
       onFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Erro ao carregar Whitelist AZA.',
+        text: err instanceof Error ? err.message : 'Erro ao carregar Lista Monitorada.',
       });
     } finally {
       setLoading(false);
@@ -131,7 +131,7 @@ export function AzaWhitelistManager({
       });
       await loadWhitelist();
       onChanged?.();
-      onFeedback({ type: 'ok', text: `Grupo "${g.name}" adicionado ao monitoramento AZA.` });
+      onFeedback({ type: 'ok', text: `Grupo "${g.name}" adicionado ao monitoramento de grupos.` });
     } catch (err) {
       onFeedback({
         type: 'err',
@@ -164,7 +164,7 @@ export function AzaWhitelistManager({
       setManualCrm('');
       await loadWhitelist();
       onChanged?.();
-      onFeedback({ type: 'ok', text: 'Cliente adicionado à Whitelist AZA.' });
+      onFeedback({ type: 'ok', text: 'Cliente adicionado à Lista Monitorada.' });
     } catch (err) {
       onFeedback({
         type: 'err',
@@ -197,7 +197,7 @@ export function AzaWhitelistManager({
   }
 
   async function handleRemove(client: AzaClientConfig) {
-    if (!window.confirm(`Remover "${client.groupName}" da Whitelist de monitoramento AZA?`)) {
+    if (!window.confirm(`Remover "${client.groupName}" da Lista Monitorada?`)) {
       return;
     }
     setBusyJid(client.groupJid);
@@ -207,7 +207,7 @@ export function AzaWhitelistManager({
       });
       setClients((prev) => prev.filter((c) => c.groupJid !== client.groupJid));
       onChanged?.();
-      onFeedback({ type: 'ok', text: `"${client.groupName}" removido da Whitelist.` });
+      onFeedback({ type: 'ok', text: `"${client.groupName}" removido da Lista Monitorada.` });
     } catch (err) {
       onFeedback({
         type: 'err',
@@ -229,7 +229,7 @@ export function AzaWhitelistManager({
       });
       setSettings(res.settings);
       onChanged?.();
-      onFeedback({ type: 'ok', text: 'Configurações do monitor AZA atualizadas.' });
+      onFeedback({ type: 'ok', text: 'Configurações do monitor de grupos atualizadas.' });
     } catch (err) {
       onFeedback({
         type: 'err',
@@ -353,7 +353,7 @@ export function AzaWhitelistManager({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Filtrar clientes da Whitelist..."
+              placeholder="Filtrar grupos monitorados..."
               className="w-64 rounded-lg border border-zinc-800 bg-[#111114] py-1.5 pl-8 pr-3 text-xs text-zinc-200 placeholder:text-zinc-600 focus:border-zinc-700 focus:outline-none"
             />
           </div>
@@ -412,14 +412,14 @@ export function AzaWhitelistManager({
                     : 'border-zinc-800 bg-zinc-900 text-zinc-400'
                 }`}
               >
-                Apenas com &quot;AZA&quot;
+                Filtrar prefixo &quot;AZA&quot;
               </button>
             </div>
           </div>
 
           {availableGroups.length === 0 ? (
             <p className="rounded-xl border border-zinc-800/70 bg-[#09090b] p-3 text-xs text-zinc-500">
-              Nenhum novo grupo encontrado com esse filtro. Desative o filtro &quot;Apenas com AZA&quot; ou adicione manualmente abaixo.
+              Nenhum novo grupo encontrado com esse filtro. Desative o filtro de prefixo &quot;AZA&quot; ou adicione manualmente abaixo.
             </p>
           ) : (
             <div className="grid max-h-56 gap-2 overflow-y-auto pr-1 sm:grid-cols-2">
@@ -494,10 +494,10 @@ export function AzaWhitelistManager({
         </div>
       )}
 
-      {/* Whitelist Grid */}
+      {/* Monitored List Grid */}
       {loading ? (
         <div className="rounded-2xl border border-zinc-800/80 bg-[#111114] p-8 text-center text-xs text-zinc-500">
-          Carregando Whitelist AZA...
+          Carregando Lista Monitorada...
         </div>
       ) : (
         <div className="grid gap-3 md:grid-cols-2">
@@ -554,7 +554,7 @@ export function AzaWhitelistManager({
                 </button>
                 <button
                   type="button"
-                  aria-label={`Remover ${client.name} da Whitelist`}
+                  aria-label={`Remover ${client.name} da Lista Monitorada`}
                   disabled={busyJid === client.groupJid}
                   onClick={() => handleRemove(client)}
                   className="rounded-lg p-1.5 text-zinc-500 transition hover:bg-rose-500/10 hover:text-rose-400"

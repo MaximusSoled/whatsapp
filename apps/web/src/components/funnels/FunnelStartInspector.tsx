@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
   Check,
@@ -12,6 +12,8 @@ import {
   ChevronUp,
   Braces,
 } from 'lucide-react';
+import { getApiBaseUrl } from '@/lib/api';
+import { copyToClipboard } from '@/lib/format';
 import {
   CRM_STAGES,
   TRIGGER_CATALOG,
@@ -60,23 +62,27 @@ export function FunnelStartInspector({
   const [copied, setCopied] = useState<'platform' | 'funnel' | null>(null);
   const [showWebhookBox, setShowWebhookBox] = useState(false);
 
+  useEffect(() => {
+    setActiveCategory(activeMeta.category);
+  }, [activeMeta.category]);
+
   const connectedPlatforms = integrations.filter((p) => p.connected);
   const totalPaymentEvents = integrations.reduce((acc, p) => acc + (p.eventsCount || 0), 0);
   const quickPlatformObj =
     integrations.find((p) => p.id === selectedQuickPlatform) || integrations[0];
 
   const apiOrigin =
-    typeof window !== 'undefined'
-      ? window.location.origin.replace(':3000', ':3333').replace('zap.', 'api.')
-      : 'https://api.fluxohub.tech';
+    getApiBaseUrl() || (typeof window !== 'undefined' ? window.location.origin : '');
   const funnelWebhookUrl = webhookToken
     ? `${apiOrigin}/api/webhooks/funnel/${webhookToken}`
     : '';
 
-  function copyText(text: string, which: 'platform' | 'funnel') {
-    navigator.clipboard.writeText(text).catch(() => {});
-    setCopied(which);
-    setTimeout(() => setCopied(null), 1800);
+  async function copyText(text: string, which: 'platform' | 'funnel') {
+    const ok = await copyToClipboard(text);
+    if (ok) {
+      setCopied(which);
+      setTimeout(() => setCopied(null), 1800);
+    }
   }
 
   return (
@@ -263,6 +269,48 @@ export function FunnelStartInspector({
                 </option>
               ))}
             </select>
+          </div>
+        )}
+
+        {/* Survey Completed Config */}
+        {triggerType === 'survey_completed' && (
+          <div className="space-y-1">
+            <label className="text-[11px] font-medium text-zinc-400">
+              Temperatura do lead (opcional)
+            </label>
+            <select
+              value={triggerKey}
+              onChange={(e) => onChangeTriggerKey(e.target.value)}
+              className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-2 text-xs text-zinc-100"
+            >
+              <option value="">Qualquer resultado da pesquisa</option>
+              <option value="hot">Quente (hot)</option>
+              <option value="warm">Morno (warm)</option>
+              <option value="cold">Frio (cold)</option>
+            </select>
+            <p className="text-[10px] text-zinc-500">
+              Libera {'{{lead_score}}'}, {'{{temperatura}}'} e {'{{resumo_pesquisa}}'}.
+            </p>
+          </div>
+        )}
+
+        {/* Lead Score Threshold Config */}
+        {triggerType === 'lead_score_threshold' && (
+          <div className="space-y-1">
+            <label className="text-[11px] font-medium text-zinc-400">
+              Pontuação mínima (Lead Score)
+            </label>
+            <input
+              type="number"
+              min={1}
+              value={triggerKey}
+              onChange={(e) => onChangeTriggerKey(e.target.value)}
+              placeholder="Ex: 70"
+              className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-2 text-xs tabular-nums text-zinc-100 placeholder:text-zinc-600"
+            />
+            <p className="text-[10px] text-zinc-500">
+              Dispara uma única vez a cada 7 dias quando o lead atingir ou ultrapassar essa nota.
+            </p>
           </div>
         )}
 

@@ -35,6 +35,7 @@ export default function InstancesPage() {
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
+  const [refreshingQr, setRefreshingQr] = useState(false);
   const [qrModal, setQrModal] = useState<{
     instanceId: string;
     name: string;
@@ -388,18 +389,34 @@ export default function InstancesPage() {
               </p>
             )}
 
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={refreshingQr}
+                onClick={async () => {
+                  setRefreshingQr(true);
+                  try {
+                    await handleConnect({ id: qrModal.instanceId, name: qrModal.name });
+                  } finally {
+                    setRefreshingQr(false);
+                  }
+                }}
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-2 text-xs font-medium text-zinc-100 hover:bg-zinc-700 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${refreshingQr ? 'animate-spin' : ''}`} />
+                {refreshingQr ? 'Gerando...' : 'Gerar novo QR'}
+              </button>
               <button
                 type="button"
                 onClick={() => void handleCheckStatus(qrModal.instanceId)}
-                className="flex-1 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
+                className="flex-1 rounded-lg bg-emerald-500 px-3 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
               >
                 Verificar agora
               </button>
               <button
                 type="button"
                 onClick={() => setQrModal(null)}
-                className="rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-2 text-xs text-zinc-300 hover:bg-zinc-800"
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-2 text-xs text-zinc-300 hover:bg-zinc-800"
               >
                 Fechar
               </button>

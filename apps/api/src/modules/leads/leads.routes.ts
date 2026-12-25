@@ -23,13 +23,15 @@ const trackEventSchema = z
 
 const CRM_STAGE_LABELS: Record<string, string> = {
   new: 'Novo Lead',
+  qualified: 'Qualificado',
   in_funnel: 'Em Funil 1x1',
   pending_pay: 'PIX / Boleto',
   abandoned: 'Carrinho Abandonado',
   buyer: 'Comprador',
+  lost: 'Perdido',
 };
 
-const crmStageEnum = z.enum(['new', 'in_funnel', 'pending_pay', 'abandoned', 'buyer']);
+const crmStageEnum = z.enum(['new', 'qualified', 'in_funnel', 'pending_pay', 'abandoned', 'buyer', 'lost']);
 
 const updateLeadSchema = z.object({
   name: z.string().max(120).nullable().optional(),
@@ -99,34 +101,44 @@ export async function leadsRoutes(app: FastifyInstance) {
       tag?: string;
       temperature?: string;
       survey?: string;
+      minScore?: string;
       sort?: string;
       limit?: string;
     };
 
-    const where: Prisma.ContactWhereInput = {};
+    const andConditions: Prisma.ContactWhereInput[] = [];
     if (query.q && query.q.trim()) {
       const term = query.q.trim().slice(0, 120);
-      where.OR = [
-        { name: { contains: term, mode: 'insensitive' } },
-        { phone: { contains: term } },
-        { email: { contains: term, mode: 'insensitive' } },
-        { utmCampaign: { contains: term, mode: 'insensitive' } },
-      ];
+      andConditions.push({
+        OR: [
+          { name: { contains: term, mode: 'insensitive' } },
+          { phone: { contains: term } },
+          { email: { contains: term, mode: 'insensitive' } },
+          { utmCampaign: { contains: term, mode: 'insensitive' } },
+        ],
+      });
     }
-    if (query.utmSource) where.utmSource = query.utmSource;
-    if (query.origin) where.origin = query.origin;
+    if (query.utmSource) andConditions.push({ utmSource: query.utmSource });
+    if (query.origin) andConditions.push({ origin: query.origin });
+    if (query.tag) andConditions.push({ tags: { has: query.tag } });
+    if (query.survey === 'completed') andConditions.push({ tags: { has: 'respondeu-pesquisa' } });
 
-    const tagFilters: string[] = [];
-    if (query.tag) tagFilters.push(query.tag);
-    if (query.survey === 'completed') tagFilters.push('respondeu-pesquisa');
-    if (query.temperature === 'hot') tagFilters.push('lead-quente');
-    else if (query.temperature === 'warm') tagFilters.push('lead-morno');
-    else if (query.temperature === 'cold') tagFilters.push('lead-frio');
-    if (tagFilters.length === 1) {
-      where.tags = { has: tagFilters[0] };
-    } else if (tagFilters.length > 1) {
-      where.tags = { hasEvery: tagFilters };
+    if (query.temperature === 'hot' || query.temperature === 'warm' || query.temperature === 'cold') {
+      const tagMap = { hot: 'lead-quente', warm: 'lead-morno', cold: 'lead-frio' } as const;
+      andConditions.push({
+        OR: [
+          { tags: { has: tagMap[query.temperature] } },
+          { customFields: { path: ['leadTemperature'], equals: query.temperature } },
+        ],
+      });
     }
+
+    const minScoreNum = Number(query.minScore);
+    if (Number.isFinite(minScoreNum) && minScoreNum > 0) {
+      andConditions.push({ leadScore: { gte: Math.floor(minScoreNum) } });
+    }
+
+    const where: Prisma.ContactWhereInput = andConditions.length > 0 ? { AND: andConditions } : {};
 
     const orderBy: Prisma.ContactOrderByWithRelationInput[] =
       query.sort === 'score'
@@ -134,7 +146,7 @@ export async function leadsRoutes(app: FastifyInstance) {
         : [{ lastEventAt: 'desc' }, { updatedAt: 'desc' }];
 
     const rawLimit = Number(query.limit);
-    const take = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 250) : 100;
+    const take = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 1000) : 100;
 
     const [
       leads,
@@ -160,7 +172,14 @@ export async function leadsRoutes(app: FastifyInstance) {
       }),
       prisma.contact.count({ where: { ltvCents: { gt: 0 } } }),
       prisma.contact.count({ where: { tags: { has: 'respondeu-pesquisa' } } }),
-      prisma.contact.count({ where: { tags: { has: 'lead-quente' } } }),
+      prisma.contact.count({
+        where: {
+          OR: [
+            { tags: { has: 'lead-quente' } },
+            { customFields: { path: ['leadTemperature'], equals: 'hot' } },
+          ],
+        },
+      }),
       prisma.contact.aggregate({ _sum: { ltvCents: true } }),
       prisma.contact.findMany({
         where: { utmSource: { not: null } },
@@ -228,13 +247,27 @@ export async function leadsRoutes(app: FastifyInstance) {
     }
     const body = parsed.data;
 
-    const existing = await prisma.contact.findUnique({ where: { id } });
+    const existing = await prisma.contact.findUnique({
+      where: { id },
+      include: { _count: { select: { funnelExecutions: true } } },
+    });
     if (!existing) return reply.code(404).send({ error: 'Lead não encontrado' });
 
     const existingCustomFields =
       existing.customFields && typeof existing.customFields === 'object' && !Array.isArray(existing.customFields)
         ? (existing.customFields as Record<string, unknown>)
         : {};
+
+    const inferredPrevStage = (() => {
+      if (typeof existingCustomFields.crmStage === 'string') return existingCustomFields.crmStage;
+      const orig = (existing.origin || '').toLowerCase();
+      const tagsStr = existing.tags.join(' ').toLowerCase();
+      if (existing.ltvCents > 0 || tagsStr.includes('comprador') || orig.includes('approved')) return 'buyer';
+      if (orig.includes('abandoned') || tagsStr.includes('carrinho')) return 'abandoned';
+      if (orig.includes('pix') || orig.includes('boleto') || tagsStr.includes('pix')) return 'pending_pay';
+      if (existing._count.funnelExecutions > 0) return 'in_funnel';
+      return 'new';
+    })();
 
     const nextCustomFields: Record<string, unknown> | undefined =
       body.customFields !== undefined || body.stage !== undefined
@@ -261,14 +294,14 @@ export async function leadsRoutes(app: FastifyInstance) {
       },
     });
 
-    if (body.stage !== undefined && existingCustomFields.crmStage !== body.stage) {
+    if (body.stage !== undefined && inferredPrevStage !== body.stage) {
       await trackLeadEvent({
         contactId: id,
         eventType: 'stage_changed',
         title: `Movido no Kanban para ${CRM_STAGE_LABELS[body.stage] || body.stage}`,
         origin: 'crm_kanban',
         metadata: {
-          fromStage: existingCustomFields.crmStage ?? null,
+          fromStage: inferredPrevStage,
           toStage: body.stage,
         },
       }).catch(() => {});
@@ -280,6 +313,13 @@ export async function leadsRoutes(app: FastifyInstance) {
         (tag) => !existing.tags.some((prev) => prev.toLowerCase() === tag.toLowerCase()),
       );
       for (const addedTag of addedTags) {
+        await trackLeadEvent({
+          contactId: id,
+          eventType: 'tag_added',
+          title: `Tag adicionada: ${addedTag}`,
+          origin: 'crm_manual',
+          metadata: { tag: addedTag },
+        }).catch(() => {});
         await triggerFunnelsByEvent('tag_added', id, addedTag).catch(() => {});
       }
     }

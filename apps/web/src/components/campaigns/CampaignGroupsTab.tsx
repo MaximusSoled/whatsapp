@@ -12,6 +12,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Settings,
   Trash2,
   Unlock,
   Users,
@@ -28,6 +29,7 @@ interface CampaignGroupsTabProps {
   onUpdated: () => Promise<void>;
   onFeedback: (fb: { type: 'ok' | 'err'; text: string }) => void;
   onOpenIdentityDrawer: (opts?: { groupIds?: string[] }) => void;
+  onOpenSettings?: () => void;
 }
 
 export function CampaignGroupsTab({
@@ -35,6 +37,7 @@ export function CampaignGroupsTab({
   onUpdated,
   onFeedback,
   onOpenIdentityDrawer,
+  onOpenSettings,
 }: CampaignGroupsTabProps) {
   const [search, setSearch] = useState('');
   const [syncing, setSyncing] = useState(false);
@@ -275,6 +278,47 @@ export function CampaignGroupsTab({
 
   return (
     <div className="space-y-5 pb-20">
+      {/* Auto-Escala Status Strip */}
+      {(() => {
+        const autoCfg = campaign.autoProvisionConfig;
+        const autoEnabled = autoCfg ? autoCfg.enabled !== false : true;
+        const thresholdPct = autoCfg?.bufferThresholdPct ?? 80;
+        const adminCount =
+          (autoCfg?.backupInstanceIds?.length || 0) + (autoCfg?.adminPhones?.length || 0);
+        return (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-800/80 bg-[#111114] px-4 py-3">
+            <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
+              <span
+                className={`h-2 w-2 shrink-0 rounded-full ${
+                  autoEnabled ? 'bg-emerald-400' : 'bg-zinc-500'
+                }`}
+              />
+              <span className="font-medium text-zinc-100">
+                {autoEnabled
+                  ? `Auto-escala ativa · cria próximo grupo em ${thresholdPct}%`
+                  : 'Auto-escala pausada'}
+              </span>
+              <span className="text-zinc-600">·</span>
+              <span className="text-zinc-400">
+                {adminCount > 0
+                  ? `${adminCount} admin(s) reserva selecionado(s)`
+                  : 'Sem admins reserva selecionados'}
+              </span>
+            </div>
+            {onOpenSettings && (
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:bg-zinc-800"
+              >
+                <Settings className="h-3.5 w-3.5 text-emerald-400" />
+                Configurar
+              </button>
+            )}
+          </div>
+        );
+      })()}
+
       {/* Meta do Lançamento Bar */}
       <section className="rounded-2xl border border-zinc-800/80 bg-[#111114] p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -577,7 +621,7 @@ export function CampaignGroupsTab({
 
       {/* Floating Bottom Bulk Selection Dock */}
       {selectedIds.length > 0 && (
-        <div className="fixed bottom-5 left-1/2 z-40 flex -translate-x-1/2 flex-wrap items-center gap-2 rounded-2xl border border-zinc-700 bg-[#141418]/95 px-4 py-2.5 shadow-2xl backdrop-blur-md">
+        <div className="fixed bottom-5 left-1/2 z-40 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-2xl border border-zinc-700 bg-[#141418]/95 px-4 py-2.5 shadow-2xl backdrop-blur-md md:left-[calc(50%+7.5rem)]">
           <span className="pr-2 text-xs font-semibold tabular-nums text-zinc-100">
             {selectedIds.length} selecionado(s)
           </span>

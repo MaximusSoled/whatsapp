@@ -15,6 +15,12 @@ import {
   applyIdentityPatchToGroup,
   formatGroupNameFromTemplate,
 } from '../modules/campaigns/group-identity.service.js';
+import {
+  autoProvisionLockKey,
+  provisionSingleCampaignGroup,
+  resolveExecutionInstance,
+} from '../modules/campaigns/auto-provision.service.js';
+import { getTemperatureLabelPt } from '../modules/leads/lead-scoring.service.js';
 
 const workerConnections = [
   createBullMqConnection(),
@@ -38,6 +44,21 @@ function getSchedulerDelayRange(speed?: string): [number, number] {
 export const groupOpsWorker = new Worker(
   'group-ops',
   async (job) => {
+    if (job.name === 'auto-create-next-group') {
+      const { campaignId } = job.data as { campaignId: string };
+      try {
+        const created = await provisionSingleCampaignGroup({ campaignId });
+        if (created) {
+          console.log(`[AutoProvision] Created "${created.name}" via "${created.usedInstanceName}"`);
+        }
+      } catch (err) {
+        console.error(`[AutoProvision] Failed creating backup group for ${campaignId}:`, err);
+      } finally {
+        await redis.del(autoProvisionLockKey(campaignId)).catch(() => {});
+      }
+      return;
+    }
+
     if (job.name === 'batch-create-groups') {
       const { campaignId, prefix, count, startIndex, description, photoUrl, announceOnlyAdmins, participants } =
         job.data as {
@@ -51,52 +72,20 @@ export const groupOpsWorker = new Worker(
           participants: string[];
         };
 
-      const campaign = await prisma.campaign.findUnique({
-        where: { id: campaignId },
-        include: { instance: true, redirectLinks: true },
-      });
-      if (!campaign) return;
-      const provider = getProvider(campaign.instance.provider);
       const resolvedPhoto = photoUrl ? await resolveMediaForProvider(photoUrl).catch(() => null) : null;
 
       for (let i = 0; i < count; i++) {
         const num = String(startIndex + i).padStart(2, '0');
         const groupName = `${prefix} #${num}`;
         try {
-          const created = await provider.createGroup(campaign.instance.apiToken, {
-            name: groupName,
-            participants,
-          });
-
-          if (description) {
-            await provider
-              .updateGroupDescription(campaign.instance.apiToken, created.groupJid, description)
-              .catch(() => {});
-          }
-          if (resolvedPhoto?.source) {
-            await provider
-              .updateGroupPhoto(campaign.instance.apiToken, created.groupJid, resolvedPhoto.source)
-              .catch(() => {});
-          }
-          if (announceOnlyAdmins) {
-            await provider
-              .setGroupAnnounce(campaign.instance.apiToken, created.groupJid, true)
-              .catch(() => {});
-          }
-
-          const inviteUrl =
-            created.inviteUrl ||
-            (await provider.getGroupInviteLink(campaign.instance.apiToken, created.groupJid).catch(() => ''));
-
-          await prisma.whatsappGroup.create({
-            data: {
-              campaignId,
-              groupJid: created.groupJid,
-              name: groupName,
-              inviteUrl,
-              isClosed: announceOnlyAdmins,
-              sortOrder: startIndex + i,
-            },
+          await provisionSingleCampaignGroup({
+            campaignId,
+            groupName,
+            sortOrder: startIndex + i,
+            description,
+            announceOnlyAdmins,
+            extraParticipants: participants,
+            resolvedPhotoSource: resolvedPhoto?.source || null,
           });
         } catch (err) {
           console.error(`[GroupOps] Failed creating "${groupName}":`, err);
@@ -106,10 +95,6 @@ export const groupOpsWorker = new Worker(
         if (i < count - 1) {
           await sleepRandom(3000, 5000);
         }
-      }
-
-      for (const link of campaign.redirectLinks) {
-        await refreshRedirectCache(link.slug);
       }
     }
 
@@ -122,10 +107,18 @@ export const groupOpsWorker = new Worker(
 
       const campaign = await prisma.campaign.findUnique({
         where: { id: campaignId },
-        include: { instance: true, groups: { orderBy: { sortOrder: 'asc' } } },
+        include: {
+          instance: true,
+          groups: { orderBy: { sortOrder: 'asc' } },
+          redirectLinks: true,
+        },
       });
       if (!campaign) return;
-      const provider = getProvider(campaign.instance.provider);
+      const { instance: execInstance } = await resolveExecutionInstance({
+        instance: campaign.instance,
+        autoProvisionConfig: campaign.autoProvisionConfig,
+      });
+      const provider = getProvider(execInstance.provider);
       const resolvedPhoto =
         action === 'photo' && value ? await resolveMediaForProvider(value).catch(() => null) : null;
 
@@ -134,22 +127,22 @@ export const groupOpsWorker = new Worker(
         try {
           if (action === 'open' || action === 'close') {
             const close = action === 'close';
-            await provider.setGroupAnnounce(campaign.instance.apiToken, group.groupJid, close);
+            await provider.setGroupAnnounce(execInstance.apiToken, group.groupJid, close);
             await prisma.whatsappGroup.update({
               where: { id: group.id },
               data: { isClosed: close },
             });
           } else if (action === 'rename' && value) {
             const newName = formatGroupNameFromTemplate(value, group, campaign.name, i + 1);
-            await provider.updateGroupName(campaign.instance.apiToken, group.groupJid, newName);
+            await provider.updateGroupName(execInstance.apiToken, group.groupJid, newName);
             await prisma.whatsappGroup.update({
               where: { id: group.id },
               data: { name: newName },
             });
           } else if (action === 'description' && value) {
-            await provider.updateGroupDescription(campaign.instance.apiToken, group.groupJid, value);
+            await provider.updateGroupDescription(execInstance.apiToken, group.groupJid, value);
           } else if (action === 'photo' && resolvedPhoto?.source) {
-            await provider.updateGroupPhoto(campaign.instance.apiToken, group.groupJid, resolvedPhoto.source);
+            await provider.updateGroupPhoto(execInstance.apiToken, group.groupJid, resolvedPhoto.source);
           }
         } catch (err) {
           console.error(`[GroupOps] Failed action "${action}" on "${group.name}":`, err);
@@ -157,6 +150,10 @@ export const groupOpsWorker = new Worker(
         if (i < campaign.groups.length - 1) {
           await sleepRandom(1500, 2600);
         }
+      }
+
+      for (const link of campaign.redirectLinks) {
+        await refreshRedirectCache(link.slug);
       }
     }
   },
@@ -186,15 +183,29 @@ export const schedulerWorker = new Worker(
     const payload = (action.payload && typeof action.payload === 'object'
       ? action.payload
       : {}) as Record<string, unknown>;
-    const provider = getProvider(action.campaign.instance.provider);
-    const token = action.campaign.instance.apiToken;
 
+    // Failover strictly to explicitly selected backup admin chip if primary is down
+    const { instance: execInstance, isFailover } = await resolveExecutionInstance({
+      instance: action.campaign.instance,
+      autoProvisionConfig: action.campaign.autoProvisionConfig,
+    });
+    if (isFailover) {
+      console.log(`[Scheduler] Failover active for "${action.campaign.name}" -> using backup chip "${execInstance.name}"`);
+    }
+    const provider = getProvider(execInstance.provider);
+    const token = execInstance.apiToken;
+
+    // Prefer retryGroupIds (one-time retry) without mutating recurring targetGroupIds
+    const retryGroupIds = Array.isArray(payload.retryGroupIds)
+      ? new Set(payload.retryGroupIds.map(String).filter(Boolean))
+      : null;
     const targetGroupIds = Array.isArray(payload.targetGroupIds)
       ? new Set(payload.targetGroupIds.map(String).filter(Boolean))
       : null;
+    const activeIds = retryGroupIds && retryGroupIds.size > 0 ? retryGroupIds : targetGroupIds;
     const targetGroups =
-      targetGroupIds && targetGroupIds.size > 0
-        ? action.campaign.groups.filter((g) => targetGroupIds.has(g.id))
+      activeIds && activeIds.size > 0
+        ? action.campaign.groups.filter((g) => activeIds.has(g.id))
         : action.campaign.groups;
 
     const results: Array<{ groupId: string; groupName: string; ok: boolean; error?: string }> = [];
@@ -311,10 +322,13 @@ export const schedulerWorker = new Worker(
         total: results.length,
         delivered,
         failed,
+        partial: delivered > 0 && failed > 0,
+        usedInstanceName: execInstance.name,
         finishedAt: new Date().toISOString(),
         results,
       };
 
+      const { retryGroupIds: _discardRetry, ...payloadWithoutRetry } = payload;
       await prisma.scheduledAction.update({
         where: { id: action.id },
         data: {
@@ -322,19 +336,21 @@ export const schedulerWorker = new Worker(
           executedAt: new Date(),
           errorMessage:
             failed > 0 ? `${failed} de ${results.length} grupo(s) falharam no envio.` : null,
-          payload: { ...payload, executionReport } as object,
+          payload: { ...payloadWithoutRetry, executionReport } as object,
         },
       });
 
       if (action.recurrenceRule === 'daily' || action.recurrenceRule === 'weekdays') {
         const nextDate = new Date(action.scheduledFor);
-        nextDate.setDate(nextDate.getDate() + 1);
+        nextDate.setUTCDate(nextDate.getUTCDate() + 1);
         if (action.recurrenceRule === 'weekdays') {
-          while (nextDate.getDay() === 0 || nextDate.getDay() === 6) {
-            nextDate.setDate(nextDate.getDate() + 1);
+          // Evaluate day-of-week in BRT (America/Sao_Paulo, UTC-3) so Fri 22:00 BRT isn't treated as Sat
+          const getBrtDay = (d: Date) => new Date(d.getTime() - 3 * 60 * 60 * 1000).getUTCDay();
+          while (getBrtDay(nextDate) === 0 || getBrtDay(nextDate) === 6) {
+            nextDate.setUTCDate(nextDate.getUTCDate() + 1);
           }
         }
-        const { executionReport: _prevReport, ...cleanPayload } = payload;
+        const { executionReport: _prevReport, retryGroupIds: _prevRetry, ...cleanPayload } = payload;
         const nextAction = await prisma.scheduledAction.create({
           data: {
             campaignId: action.campaignId,
@@ -372,7 +388,12 @@ export const blastWorker = new Worker(
   async (job) => {
     const { broadcastId } = job.data as { broadcastId: string };
     const broadcast = await prisma.broadcast.findUnique({ where: { id: broadcastId } });
-    if (!broadcast || broadcast.status !== 'running') return;
+    if (!broadcast || (broadcast.status !== 'running' && broadcast.status !== 'scheduled')) return;
+
+    // Transition scheduled broadcast -> running on first execution tick
+    if (broadcast.status === 'scheduled') {
+      await prisma.broadcast.update({ where: { id: broadcastId }, data: { status: 'running' } });
+    }
 
     const nextItem = await prisma.broadcastItem.findFirst({
       where: { broadcastId, status: 'queued' },
@@ -404,9 +425,22 @@ export const blastWorker = new Worker(
 
       const provider = getProvider(nextItem.instance.provider);
       const payload = broadcast.messagePayload as Record<string, unknown>;
-      const { renderMessageTemplate } = await import('../lib/text-utils.js');
+      const cf =
+        nextItem.contact.customFields && typeof nextItem.contact.customFields === 'object' && !Array.isArray(nextItem.contact.customFields)
+          ? (nextItem.contact.customFields as Record<string, unknown>)
+          : {};
+      const meta =
+        nextItem.contact.metadata && typeof nextItem.contact.metadata === 'object' && !Array.isArray(nextItem.contact.metadata)
+          ? (nextItem.contact.metadata as Record<string, unknown>)
+          : {};
+
       const rawText = renderMessageTemplate(String(payload.text || ''), {
         nome: nextItem.contact.name || 'amigo(a)',
+        primeiro_nome: (nextItem.contact.name || 'amigo(a)').split(/\s+/)[0],
+        produto: typeof meta.produto === 'string' ? meta.produto : '',
+        valor: typeof meta.valor === 'string' ? meta.valor : '',
+        lead_score: String(nextItem.contact.leadScore || 0),
+        temperatura: getTemperatureLabelPt(typeof cf.leadTemperature === 'string' ? cf.leadTemperature : null),
       });
       const msgType = String(payload.type || 'text');
 
@@ -452,6 +486,17 @@ export const blastWorker = new Worker(
         where: { id: nextItem.id },
         data: { status: 'sent', sentAt: new Date() },
       });
+
+      // Log 360° LeadEvent for broadcast visibility in Lead profile
+      await prisma.leadEvent.create({
+        data: {
+          contactId: nextItem.contactId,
+          eventType: 'broadcast_sent',
+          title: `Recebeu disparo 1x1: ${broadcast.name}`,
+          source: broadcast.name,
+          metadata: { broadcastId, itemId: nextItem.id, messageType: msgType },
+        },
+      }).catch(() => {});
     } catch (err) {
       await prisma.broadcastItem.update({
         where: { id: nextItem.id },

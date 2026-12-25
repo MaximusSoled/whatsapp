@@ -43,7 +43,7 @@ export const TRIGGER_CATALOG: readonly TriggerCatalogItem[] = [
   },
   {
     id: 'default_fallback',
-    label: 'Fallback Padrão',
+    label: 'Resposta Padrão',
     shortDesc: 'Acionado quando nenhuma outra palavra-chave combinar.',
     category: 'whatsapp',
     badgeClass: 'border-zinc-700 bg-zinc-800 text-zinc-300',
@@ -117,6 +117,22 @@ export const TRIGGER_CATALOG: readonly TriggerCatalogItem[] = [
     badgeClass: 'border-orange-500/30 bg-orange-500/15 text-orange-300',
   },
   {
+    id: 'survey_completed',
+    label: 'Respondeu Pesquisa',
+    shortDesc: 'Dispara quando o lead conclui a pesquisa (filtre por hot, warm ou cold).',
+    category: 'crm',
+    badgeClass: 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300',
+    unlockedVariables: ['{{lead_score}}', '{{temperatura}}', '{{resumo_pesquisa}}'],
+  },
+  {
+    id: 'lead_score_threshold',
+    label: 'Lead Score atingido',
+    shortDesc: 'Dispara quando o lead atinge ou ultrapassa uma pontuação mínima.',
+    category: 'crm',
+    badgeClass: 'border-amber-500/30 bg-amber-500/15 text-amber-300',
+    unlockedVariables: ['{{lead_score}}', '{{temperatura}}'],
+  },
+  {
     id: 'tag_added',
     label: 'Tag Adicionada',
     shortDesc: 'Dispara quando o lead recebe uma etiqueta no CRM ou funil.',
@@ -142,7 +158,7 @@ export const TRIGGER_CATALOG: readonly TriggerCatalogItem[] = [
 export const TRIGGER_MAP = new Map(TRIGGER_CATALOG.map((t) => [t.id, t]));
 
 export interface BlockCatalogItem {
-  type: Exclude<CustomNodeData['nodeType'], 'start' | 'audio'>;
+  type: Exclude<CustomNodeData['nodeType'], 'start' | 'audio' | 'message'>;
   category: 'communication' | 'logic' | 'crm' | 'groups_api';
   label: string;
   desc: string;
@@ -161,15 +177,8 @@ export const BLOCK_CATALOG: readonly BlockCatalogItem[] = [
     type: 'content',
     category: 'communication',
     label: 'Bloco WhatsApp',
-    desc: 'Texto, áudio PTT, imagem, vídeo, PDF e pausas no mesmo card',
+    desc: 'Texto, áudio PTT, imagem, vídeo, PDF, pausas e botões no mesmo card',
     accentClass: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/25',
-  },
-  {
-    type: 'message',
-    category: 'communication',
-    label: 'Mensagem Rápida',
-    desc: 'Texto simples com Spintax e variáveis de compra',
-    accentClass: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/20',
   },
   {
     type: 'menu',
@@ -196,7 +205,7 @@ export const BLOCK_CATALOG: readonly BlockCatalogItem[] = [
     type: 'condition',
     category: 'logic',
     label: 'Condição (Se / Senão)',
-    desc: 'Desvia por compra, LTV, produto, tag, etapa CRM ou resposta',
+    desc: 'Desvia por score, pesquisa, compra, LTV, tag, etapa CRM ou resposta',
     accentClass: 'bg-sky-500/15 text-sky-400 border-sky-500/25',
   },
   {
@@ -210,7 +219,7 @@ export const BLOCK_CATALOG: readonly BlockCatalogItem[] = [
     type: 'tag',
     category: 'crm',
     label: 'Ações CRM',
-    desc: 'Tag, etapa Kanban, campo, remover de grupo, pausar outros',
+    desc: 'Tag, score, temperatura, etapa Kanban, campo, remover de grupo',
     accentClass: 'bg-teal-500/15 text-teal-400 border-teal-500/25',
   },
   {
@@ -238,10 +247,11 @@ export const BLOCK_CATALOG: readonly BlockCatalogItem[] = [
 
 export const CRM_STAGES = [
   { id: 'new', label: 'Novo Lead' },
-  { id: 'in_funnel', label: 'Em Funil 1x1' },
+  { id: 'qualified', label: 'Qualificado / Grupo' },
   { id: 'pending_pay', label: 'PIX / Boleto' },
-  { id: 'abandoned', label: 'Carrinho Abandonado' },
+  { id: 'abandoned', label: 'Abandonou Checkout' },
   { id: 'buyer', label: 'Comprador' },
+  { id: 'lost', label: 'Sem Interesse' },
 ] as const;
 
 export interface VariableGroup {
@@ -251,12 +261,15 @@ export interface VariableGroup {
 
 export const FUNNEL_VARIABLES: readonly VariableGroup[] = [
   {
-    group: 'Lead',
+    group: 'Lead & Score',
     items: [
       { token: '{{primeiro_nome}}', label: '1º Nome' },
       { token: '{{nome}}', label: 'Nome completo' },
       { token: '{{email}}', label: 'E-mail' },
       { token: '{{telefone}}', label: 'Telefone' },
+      { token: '{{lead_score}}', label: 'Lead Score' },
+      { token: '{{temperatura}}', label: 'Temperatura' },
+      { token: '{{resumo_pesquisa}}', label: 'Resumo Pesquisa' },
       { token: '{{ultima_resposta}}', label: 'Última resposta' },
       { token: '{{ltv}}', label: 'LTV total' },
     ],

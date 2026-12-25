@@ -152,7 +152,7 @@ export default function TasksPage() {
     } catch (err) {
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Erro ao consultar monitor AZA',
+        text: err instanceof Error ? err.message : 'Erro ao consultar monitor de grupos',
       });
     } finally {
       setCheckingMonitor(false);
@@ -288,7 +288,7 @@ export default function TasksPage() {
         type: 'ok',
         text: res.sent
           ? `Alerta enviado para ${monitor?.alertGroupName || 'TESTE AUTOMACAO'} (${res.count} grupo(s)).`
-          : 'Nenhum grupo AZA pendente no momento.',
+          : 'Nenhum grupo monitorado pendente no momento.',
       });
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Erro ao enviar alerta' });
@@ -310,7 +310,7 @@ export default function TasksPage() {
             </span>
           </div>
           <p className="mt-0.5 text-xs text-zinc-400">
-            Follow-ups naturais em grupos com detecção instantânea de resposta e monitoramento AZA.
+            Follow-ups naturais em grupos com detecção instantânea de resposta e monitoramento de grupos.
           </p>
         </div>
 
@@ -371,7 +371,7 @@ export default function TasksPage() {
 
         <div className="rounded-xl border border-zinc-800/80 bg-[#111114] p-4">
           <div className="flex items-center justify-between text-[11px] text-zinc-400">
-            <span>Grupos AZA</span>
+            <span>Grupos Monitorados</span>
             <Users className="h-3.5 w-3.5 text-zinc-400" />
           </div>
           <div className="mt-2 text-2xl font-semibold tabular-nums text-zinc-100">
@@ -388,7 +388,7 @@ export default function TasksPage() {
 
         <div className="rounded-xl border border-zinc-800/80 bg-[#111114] p-4">
           <div className="flex items-center justify-between text-[11px] text-zinc-400">
-            <span>Pendências AZA</span>
+            <span>Pendências</span>
             <AlertTriangle
               className={`h-3.5 w-3.5 ${stats.urgentAza > 0 ? 'text-rose-400' : 'text-amber-400'}`}
             />
@@ -428,7 +428,7 @@ export default function TasksPage() {
               activeTab === 'aza' ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'
             }`}
           >
-            Monitor AZA
+            Monitor de Grupos
             {monitor && monitor.pendingGroups.length > 0 && (
               <span className="rounded-full bg-amber-500/20 px-1.5 py-0.2 text-[10px] text-amber-300">
                 {monitor.pendingGroups.length}
@@ -444,7 +444,7 @@ export default function TasksPage() {
             }`}
           >
             <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
-            Grupos &amp; Whitelist
+            Lista Monitorada
           </button>
         </div>
 
@@ -668,8 +668,8 @@ export default function TasksPage() {
               <CheckCircle2 className="h-7 w-7 text-emerald-400" />
               <p className="mt-2.5 text-sm font-medium text-zinc-200">
                 {monitor?.totalAzaGroups
-                  ? `Todos os ${monitor.totalAzaGroups} grupos AZA estão respondidos`
-                  : 'Nenhum grupo AZA pendente no momento'}
+                  ? `Todos os ${monitor.totalAzaGroups} grupos monitorados estão respondidos`
+                  : 'Nenhum grupo monitorado pendente no momento'}
               </p>
               <p className="mt-1 text-xs text-zinc-500">
                 Instância: {monitor?.instanceName || '—'} • Alerta configurado para{' '}
@@ -736,7 +736,7 @@ export default function TasksPage() {
       {/* Create Task Modal */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-lg rounded-2xl border border-zinc-800 bg-[#111114] shadow-2xl">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-zinc-800 bg-[#111114] shadow-2xl">
             <div className="flex items-center justify-between border-b border-zinc-800/80 px-5 py-4">
               <div className="flex items-center gap-2">
                 <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-400">

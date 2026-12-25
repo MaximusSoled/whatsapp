@@ -34,11 +34,23 @@ export interface ExecutionResultRow {
   error?: string;
 }
 
+export interface AutoProvisionConfig {
+  enabled: boolean;
+  bufferThresholdPct: number;
+  maxAutoGroups: number;
+  groupNamePrefix?: string;
+  announceOnlyAdmins: boolean;
+  backupInstanceIds: string[];
+  adminPhones: string[];
+}
+
 export interface ExecutionReport {
   total: number;
   delivered: number;
   failed: number;
   finishedAt: string;
+  usedInstanceName?: string;
+  partial?: boolean;
   results: ExecutionResultRow[];
 }
 
@@ -72,6 +84,7 @@ export interface SchedulePayload {
   groupAccess?: 'keep' | 'open' | 'close';
   followUpText?: string;
   targetGroupIds?: string[];
+  retryGroupIds?: string[];
   speed?: 'safe' | 'normal' | 'fast';
   executionReport?: ExecutionReport;
 }
@@ -119,6 +132,7 @@ export interface SurveyConfig {
   thankYouTitle: string;
   thankYouMessage: string;
   redirectUrl?: string;
+  webhookSecret?: string;
   hotThreshold: number;
   warmThreshold: number;
   questions: SurveyQuestion[];
@@ -160,6 +174,7 @@ export interface CampaignSummary {
   maxClicksPerGroup: number;
   antiSpamEnabled: boolean;
   surveySlug?: string | null;
+  autoProvisionConfig?: AutoProvisionConfig | null;
   instance: InstanceOption;
   redirectLinks: RedirectLinkItem[];
   groups: Array<{
@@ -193,6 +208,7 @@ export interface CampaignDetail {
   whitelistPhones?: string[];
   blacklistPhones?: string[];
   identityPresets?: IdentityPreset[] | null;
+  autoProvisionConfig?: AutoProvisionConfig | null;
   surveySlug?: string | null;
   surveyConfig?: SurveyConfig | null;
   instance: InstanceOption;

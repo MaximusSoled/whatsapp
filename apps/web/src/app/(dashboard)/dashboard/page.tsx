@@ -129,12 +129,21 @@ const STATUS_BADGE: Record<string, string> = {
   waiting_reply: 'bg-amber-500/15 text-amber-400 border-amber-500/20',
   waiting_delay: 'bg-teal-500/15 text-teal-300 border-teal-500/20',
   paused: 'bg-zinc-800 text-zinc-300 border-zinc-700',
+  canceled: 'bg-zinc-800 text-zinc-400 border-zinc-700',
   failed: 'bg-rose-500/15 text-rose-400 border-rose-500/20',
 };
 
+interface CampaignSummary {
+  id: string;
+  name: string;
+  status: string;
+  groups?: Array<{ memberCount: number }>;
+  _count?: { groups: number };
+}
+
 export default function DashboardPage() {
   const [data, setData] = useState<DashboardData | null>(null);
-  const [campaignsCount, setCampaignsCount] = useState(0);
+  const [campaigns, setCampaigns] = useState<CampaignSummary[]>([]);
   const [connectedIntegrations, setConnectedIntegrations] = useState(0);
   const [onboardingDismissed, setOnboardingDismissed] = useState(true);
 
@@ -147,14 +156,14 @@ export default function DashboardPage() {
 
     Promise.all([
       apiFetch<DashboardData>('/api/analytics/dashboard'),
-      apiFetch<{ campaigns?: Array<unknown> }>('/api/campaigns').catch(() => ({ campaigns: [] })),
+      apiFetch<{ campaigns?: CampaignSummary[] }>('/api/campaigns').catch(() => ({ campaigns: [] })),
       apiFetch<{ summary?: { connectedCount?: number } }>('/api/integrations').catch(() => ({
         summary: { connectedCount: 0 },
       })),
     ])
       .then(([dash, camp, intg]) => {
         setData(dash);
-        setCampaignsCount(camp.campaigns?.length || 0);
+        setCampaigns(camp.campaigns || []);
         setConnectedIntegrations(intg.summary?.connectedCount || 0);
       })
       .catch(() => {});
@@ -171,6 +180,7 @@ export default function DashboardPage() {
 
   const summary = data?.summary;
   const days = data?.last14Days || [];
+  const campaignsCount = campaigns.length;
 
   const step1Done = (summary?.connectedChips ?? 0) > 0;
   const step2Done = campaignsCount > 0 || (summary?.activeFunnels ?? 0) > 0;
@@ -194,6 +204,12 @@ export default function DashboardPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/campaigns"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
+          >
+            <Plus className="h-3.5 w-3.5" /> Novo Lançamento
+          </Link>
           <Link
             href="/funnels"
             className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
@@ -328,6 +344,47 @@ export default function DashboardPage() {
         </section>
       )}
 
+      {/* Active Launches Pulse Strip */}
+      {campaigns.length > 0 && (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-zinc-400">Lançamentos Ativos</span>
+            <Link href="/campaigns" className="inline-flex items-center gap-1 text-xs text-zinc-500 hover:text-zinc-300">
+              Ver todos <ArrowRight className="h-3 w-3" />
+            </Link>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {campaigns.slice(0, 3).map((camp) => {
+              const groupsCount = camp._count?.groups ?? camp.groups?.length ?? 0;
+              const membersCount = (camp.groups || []).reduce((acc, g) => acc + (g.memberCount || 0), 0);
+              return (
+                <Link
+                  key={camp.id}
+                  href={`/campaigns/${camp.id}`}
+                  className="flex items-center justify-between gap-3 rounded-xl border border-zinc-800/80 bg-[#111113] p-4 transition hover:border-emerald-500/40"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-semibold text-zinc-100">{camp.name}</div>
+                    <div className="mt-1 text-[11px] text-zinc-500">
+                      {groupsCount} grupo(s) · {membersCount} membros
+                    </div>
+                  </div>
+                  <span
+                    className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                      camp.status === 'active'
+                        ? 'bg-emerald-500/15 text-emerald-400'
+                        : 'bg-zinc-800 text-zinc-400'
+                    }`}
+                  >
+                    {camp.status === 'active' ? 'Ativo' : camp.status === 'finished' ? 'Finalizado' : 'Rascunho'}
+                  </span>
+                </Link>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Latest Run */}
       <div className="space-y-2">
         <div className="flex items-center justify-between">
@@ -411,10 +468,10 @@ export default function DashboardPage() {
             const auto = data?.automationSplit?.automated ?? 0;
             const manual = data?.automationSplit?.manual ?? 0;
             const total = auto + manual;
-            const autoPct = total > 0 ? Math.round((auto / total) * 100) : 100;
+            const autoPct = total > 0 ? Math.round((auto / total) * 100) : 0;
             const radius = 38;
             const circumference = 2 * Math.PI * radius;
-            const autoStroke = (autoPct / 100) * circumference;
+            const autoStroke = total > 0 ? (autoPct / 100) * circumference : 0;
 
             return (
               <div className="rounded-xl border border-zinc-800/80 bg-[#111113] p-5">
@@ -425,8 +482,14 @@ export default function DashboardPage() {
                       Proporção de envios feitos por funis vs disparos manuais
                     </p>
                   </div>
-                  <span className="shrink-0 rounded-full border border-orange-500/25 bg-orange-500/10 px-2.5 py-0.5 text-[11px] font-medium text-orange-400">
-                    {autoPct}% automático
+                  <span
+                    className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                      total > 0
+                        ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-400'
+                        : 'border-zinc-700 bg-zinc-800/80 text-zinc-400'
+                    }`}
+                  >
+                    {total > 0 ? `${autoPct}% automático` : 'Sem envios ainda'}
                   </span>
                 </div>
 
@@ -434,16 +497,18 @@ export default function DashboardPage() {
                   <div className="relative flex h-28 w-28 items-center justify-center">
                     <svg className="h-28 w-28 -rotate-90" viewBox="0 0 100 100">
                       <circle cx="50" cy="50" r={radius} fill="none" stroke="#27272a" strokeWidth="12" />
-                      <circle
-                        cx="50"
-                        cy="50"
-                        r={radius}
-                        fill="none"
-                        stroke="#f97316"
-                        strokeWidth="12"
-                        strokeDasharray={`${autoStroke} ${circumference}`}
-                        strokeLinecap="round"
-                      />
+                      {total > 0 && (
+                        <circle
+                          cx="50"
+                          cy="50"
+                          r={radius}
+                          fill="none"
+                          stroke="#10b981"
+                          strokeWidth="12"
+                          strokeDasharray={`${autoStroke} ${circumference}`}
+                          strokeLinecap="round"
+                        />
+                      )}
                     </svg>
                     <div className="absolute text-center">
                       <div className="text-base font-bold text-zinc-100">{total}</div>
@@ -454,7 +519,7 @@ export default function DashboardPage() {
                   <div className="min-w-[180px] flex-1 space-y-2.5 text-xs">
                     <div className="flex items-center justify-between rounded-lg border border-zinc-800/80 bg-zinc-950 px-3 py-2">
                       <span className="flex items-center gap-2 text-zinc-300">
-                        <Bot className="h-3.5 w-3.5 text-orange-400" /> Funis Automáticos
+                        <Bot className="h-3.5 w-3.5 text-emerald-400" /> Funis Automáticos
                       </span>
                       <span className="font-semibold text-zinc-100">{auto}</span>
                     </div>
@@ -500,10 +565,10 @@ export default function DashboardPage() {
                               val === 0
                                 ? 'bg-zinc-900'
                                 : ratio > 0.7
-                                  ? 'bg-orange-500'
+                                  ? 'bg-emerald-500'
                                   : ratio > 0.4
-                                    ? 'bg-orange-500/65'
-                                    : 'bg-orange-500/30';
+                                    ? 'bg-emerald-500/65'
+                                    : 'bg-emerald-500/30';
                             return (
                               <div
                                 key={hIdx}
@@ -581,7 +646,7 @@ export default function DashboardPage() {
                         {item.tags.slice(0, 3).map((tag) => (
                           <span
                             key={tag}
-                            className="rounded bg-orange-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold uppercase text-orange-400"
+                            className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold uppercase text-emerald-400"
                           >
                             {tag}
                           </span>

@@ -33,7 +33,7 @@ const TRIGGER_LABELS: Record<string, { label: string; color: string }> = {
   keyword: { label: 'Palavra-chave', color: 'bg-sky-500/15 text-sky-300 border-sky-500/30' },
   welcome: { label: 'Boas-vindas (1ª msg)', color: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' },
   media_fallback: { label: 'Mídia (áudio/foto/PDF)', color: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30' },
-  default_fallback: { label: 'Fallback Padrão', color: 'bg-zinc-800 text-zinc-300 border-zinc-700' },
+  default_fallback: { label: 'Resposta Padrão', color: 'bg-zinc-800 text-zinc-300 border-zinc-700' },
   group_join: { label: 'Entrou no Grupo', color: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' },
   group_leave: { label: 'Saiu do Grupo', color: 'bg-orange-500/15 text-orange-300 border-orange-500/30' },
   checkout_pix: { label: 'PIX Pendente', color: 'bg-amber-500/15 text-amber-300 border-amber-500/30' },
@@ -42,6 +42,8 @@ const TRIGGER_LABELS: Record<string, { label: string; color: string }> = {
   checkout_approved: { label: 'Compra Aprovada', color: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' },
   checkout_refunded: { label: 'Reembolso / Chargeback', color: 'bg-rose-500/15 text-rose-300 border-rose-500/30' },
   checkout_subscription_canceled: { label: 'Assinatura Cancelada', color: 'bg-orange-500/15 text-orange-300 border-orange-500/30' },
+  survey_completed: { label: 'Respondeu Pesquisa', color: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' },
+  lead_score_threshold: { label: 'Lead Score atingido', color: 'bg-amber-500/15 text-amber-300 border-amber-500/30' },
   tag_added: { label: 'Tag Adicionada', color: 'bg-teal-500/15 text-teal-300 border-teal-500/30' },
   stage_changed: { label: 'Etapa CRM Alterada', color: 'bg-sky-500/15 text-sky-300 border-sky-500/30' },
   manual: { label: 'Manual / API', color: 'bg-zinc-800 text-zinc-300 border-zinc-700' },
@@ -343,7 +345,11 @@ export default function FunnelsDirectoryPage() {
       </div>
 
       {/* Collapsible Essential 1x1 Flows Strip */}
-      <details open className="group rounded-2xl border border-zinc-800/80 bg-[#111113] p-4">
+      <details
+        key={funnels.length >= 3 ? 'collapsed' : 'expanded'}
+        open={funnels.length < 3}
+        className="group rounded-2xl border border-zinc-800/80 bg-[#111113] p-4"
+      >
         <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-semibold uppercase tracking-wider text-zinc-400">
           <span className="inline-flex items-center gap-1.5">
             <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
@@ -670,12 +676,18 @@ export default function FunnelsDirectoryPage() {
                 >
                   <option value="keyword">Palavra-chave</option>
                   <option value="welcome">Boas-vindas (1ª msg)</option>
+                  <option value="media_fallback">Mídia (áudio/foto/PDF)</option>
+                  <option value="default_fallback">Resposta Padrão</option>
                   <option value="group_join">Entrou no Grupo</option>
+                  <option value="group_leave">Saiu do Grupo</option>
                   <option value="checkout_pix">PIX Pendente</option>
                   <option value="checkout_abandoned">Carrinho Abandonado</option>
                   <option value="checkout_boleto">Boleto Gerado</option>
                   <option value="checkout_approved">Compra Aprovada</option>
                   <option value="checkout_refunded">Reembolso / Chargeback</option>
+                  <option value="checkout_subscription_canceled">Assinatura Cancelada</option>
+                  <option value="survey_completed">Respondeu Pesquisa</option>
+                  <option value="lead_score_threshold">Lead Score atingido</option>
                   <option value="tag_added">Tag Adicionada</option>
                   <option value="stage_changed">Etapa CRM Alterada</option>
                   <option value="manual">Manual / API</option>

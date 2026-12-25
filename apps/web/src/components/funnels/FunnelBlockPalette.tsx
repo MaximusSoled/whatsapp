@@ -3,7 +3,6 @@
 import { useEffect, useRef } from 'react';
 import {
   MessageSquare,
-  Send,
   ListChecks,
   Clock,
   Hourglass,
@@ -31,8 +30,6 @@ function getBlockIcon(type: BlockCatalogItem['type']) {
   switch (type) {
     case 'content':
       return <MessageSquare className="h-3.5 w-3.5" />;
-    case 'message':
-      return <Send className="h-3.5 w-3.5" />;
     case 'menu':
       return <ListChecks className="h-3.5 w-3.5" />;
     case 'delay':

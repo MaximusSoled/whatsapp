@@ -23,7 +23,7 @@ import {
   Sparkles,
   FileSpreadsheet,
 } from 'lucide-react';
-import { apiFetch } from '@/lib/api';
+import { apiFetch, getApiBaseUrl } from '@/lib/api';
 import { formatBroadcastStatus } from '@/lib/labels';
 
 interface Instance {
@@ -38,6 +38,9 @@ interface ContactOption {
   avatarUrl?: string;
   source?: string;
   tags?: string[];
+  leadScore?: number;
+  leadTemperature?: 'hot' | 'warm' | 'cold';
+  surveyCompleted?: boolean;
 }
 
 interface Broadcast {
@@ -51,6 +54,7 @@ interface Broadcast {
 }
 
 type AudienceTab = 'whatsapp' | 'group' | 'crm' | 'manual';
+type CrmFilter = 'all' | 'hot' | 'warm' | 'cold' | 'survey';
 type MsgType = 'text' | 'image' | 'video' | 'ptt' | 'audio' | 'document' | 'poll' | 'menu' | 'funnel';
 
 const MSG_TYPES: Array<{ id: MsgType; label: string; Icon: typeof MessageSquare }> = [
@@ -74,6 +78,7 @@ export default function BroadcastsPage() {
 
   // Audience state
   const [audienceTab, setAudienceTab] = useState<AudienceTab>('whatsapp');
+  const [crmFilter, setCrmFilter] = useState<CrmFilter>('all');
   const [availableContacts, setAvailableContacts] = useState<ContactOption[]>([]);
   const [selectedPhones, setSelectedPhones] = useState<Record<string, ContactOption>>({});
   const [searchQuery, setSearchQuery] = useState('');
@@ -196,16 +201,37 @@ export default function BroadcastsPage() {
     setLoadingAudience(true);
     setError('');
     try {
-      const res = await apiFetch<{ leads: Array<{ phone: string; name?: string | null; tags?: string[] }> }>(
-        '/api/leads?limit=500',
-      );
+      const res = await apiFetch<{
+        leads: Array<{
+          phone: string;
+          name?: string | null;
+          tags?: string[];
+          leadScore?: number;
+          customFields?: Record<string, unknown> | null;
+        }>;
+      }>('/api/leads?limit=1000');
       setAvailableContacts(
-        res.leads.map((l) => ({
-          phone: l.phone,
-          name: l.name || undefined,
-          tags: l.tags || [],
-          source: 'CRM',
-        })),
+        res.leads.map((l) => {
+          const tags = l.tags || [];
+          const rawTemp = l.customFields?.leadTemperature;
+          const leadTemperature: 'hot' | 'warm' | 'cold' | undefined =
+            rawTemp === 'hot' || tags.includes('lead-quente')
+              ? 'hot'
+              : rawTemp === 'warm' || tags.includes('lead-morno')
+                ? 'warm'
+                : rawTemp === 'cold' || tags.includes('lead-frio')
+                  ? 'cold'
+                  : undefined;
+          return {
+            phone: l.phone,
+            name: l.name || undefined,
+            tags,
+            leadScore: typeof l.leadScore === 'number' ? l.leadScore : 0,
+            leadTemperature,
+            surveyCompleted: tags.includes('respondeu-pesquisa'),
+            source: 'CRM',
+          };
+        }),
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao buscar leads do CRM');
@@ -256,14 +282,21 @@ export default function BroadcastsPage() {
 
   const filteredContacts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return availableContacts;
-    return availableContacts.filter(
-      (c) =>
+    return availableContacts.filter((c) => {
+      if (audienceTab === 'crm' && crmFilter !== 'all') {
+        if (crmFilter === 'survey' && !c.surveyCompleted) return false;
+        if (crmFilter === 'hot' && c.leadTemperature !== 'hot') return false;
+        if (crmFilter === 'warm' && c.leadTemperature !== 'warm') return false;
+        if (crmFilter === 'cold' && c.leadTemperature !== 'cold') return false;
+      }
+      if (!q) return true;
+      return (
         c.phone.includes(q) ||
         (c.name || '').toLowerCase().includes(q) ||
-        (c.tags || []).some((t) => t.toLowerCase().includes(q)),
-    );
-  }, [availableContacts, searchQuery]);
+        (c.tags || []).some((t) => t.toLowerCase().includes(q))
+      );
+    });
+  }, [availableContacts, searchQuery, audienceTab, crmFilter]);
 
   function toggleContact(c: ContactOption) {
     setSelectedPhones((prev) => {
@@ -323,7 +356,7 @@ export default function BroadcastsPage() {
           dataBase64: base64,
         }),
       });
-      setFileUrl(res.url.startsWith('http') ? res.url : `${window.location.origin}${res.url}`);
+      setFileUrl(res.url);
       setFileName(file.name);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao subir arquivo');
@@ -389,11 +422,21 @@ export default function BroadcastsPage() {
       });
 
       if (autoStart) {
-        await apiFetch(`/api/broadcasts/${res.broadcast.id}/start`, {
-          method: 'POST',
-          body: JSON.stringify({}),
-        });
-        setInfoMsg(`Disparo "${res.broadcast.name}" iniciado para ${contacts.length} contatos!`);
+        const startRes = await apiFetch<{ broadcast?: Broadcast }>(
+          `/api/broadcasts/${res.broadcast.id}/start`,
+          {
+            method: 'POST',
+            body: JSON.stringify({}),
+          },
+        );
+        const isScheduled =
+          (startRes.broadcast?.status || res.broadcast.status) === 'scheduled' ||
+          Boolean(scheduledFor);
+        setInfoMsg(
+          isScheduled
+            ? `Disparo "${res.broadcast.name}" agendado para ${contacts.length} contatos!`
+            : `Disparo "${res.broadcast.name}" iniciado para ${contacts.length} contatos!`,
+        );
       } else {
         setInfoMsg(`Disparo salvo na fila com ${contacts.length} contatos.`);
       }
@@ -596,6 +639,32 @@ export default function BroadcastsPage() {
               </div>
             ) : (
               <div className="space-y-3">
+                {audienceTab === 'crm' && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { id: 'all', label: 'Todos' },
+                        { id: 'hot', label: 'Quentes' },
+                        { id: 'warm', label: 'Mornos' },
+                        { id: 'cold', label: 'Frios' },
+                        { id: 'survey', label: 'Responderam Pesquisa' },
+                      ] as const
+                    ).map((pill) => (
+                      <button
+                        key={pill.id}
+                        type="button"
+                        onClick={() => setCrmFilter(pill.id)}
+                        className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                          crmFilter === pill.id
+                            ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                            : 'border-zinc-800 bg-[#09090b] text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                        }`}
+                      >
+                        {pill.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="relative flex-1">
                     <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-zinc-500" />
@@ -753,7 +822,7 @@ export default function BroadcastsPage() {
             {['image', 'video', 'audio', 'ptt', 'document'].includes(msgType) && (
               <div className="mb-3 flex items-center gap-2 rounded-xl border border-dashed border-zinc-700 bg-[#09090b] p-3">
                 <input
-                  type="url"
+                  type="text"
                   value={fileUrl}
                   onChange={(e) => setFileUrl(e.target.value)}
                   placeholder="Cole uma URL ou clique em Anexar arquivo..."
@@ -947,45 +1016,76 @@ export default function BroadcastsPage() {
 
                 {/* Outgoing Bubble */}
                 <div className="ml-auto max-w-[88%] rounded-xl rounded-tr-none bg-[#005c4b] p-2.5 text-[12px] leading-relaxed text-zinc-100 shadow">
-                  {msgType === 'image' && (
-                    <div className="mb-2 flex h-28 items-center justify-center overflow-hidden rounded-lg bg-black/30">
-                      {fileUrl ? (
-                        <img src={fileUrl} alt="Preview" className="h-full w-full object-cover" />
-                      ) : (
-                        <ImageIcon className="h-6 w-6 text-emerald-300/60" />
+                  {msgType === 'funnel' ? (
+                    <div className="space-y-1.5 rounded-lg bg-black/25 p-2.5">
+                      <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
+                        <ListChecks className="h-3.5 w-3.5" />
+                        Funil 1x1 Iniciado
+                      </div>
+                      <p className="text-[11px] font-medium text-zinc-100">
+                        {funnels.find((f) => f.id === selectedFunnelId)?.name || 'Selecione um funil'}
+                      </p>
+                      <p className="text-[10px] text-emerald-200/70">
+                        As mensagens do fluxo serão disparadas automaticamente na cadência anti-ban.
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      {msgType === 'image' && (
+                        <div className="mb-2 flex h-28 items-center justify-center overflow-hidden rounded-lg bg-black/30">
+                          {fileUrl ? (
+                            <img
+                              src={fileUrl.startsWith('http') ? fileUrl : `${getApiBaseUrl()}${fileUrl}`}
+                              alt="Preview"
+                              className="h-full w-full object-cover"
+                            />
+                          ) : (
+                            <ImageIcon className="h-6 w-6 text-emerald-300/60" />
+                          )}
+                        </div>
                       )}
-                    </div>
-                  )}
-                  {msgType === 'ptt' && (
-                    <div className="mb-1.5 flex items-center gap-2 rounded-lg bg-black/20 px-2.5 py-2">
-                      <Play className="h-4 w-4 text-emerald-300" />
-                      <div className="h-1.5 flex-1 rounded-full bg-emerald-300/30" />
-                      <span className="text-[10px] text-emerald-200">0:18</span>
-                    </div>
-                  )}
-                  {msgType === 'document' && (
-                    <div className="mb-2 flex items-center gap-2 rounded-lg bg-black/25 px-2.5 py-2 text-[11px]">
-                      <FileText className="h-4 w-4 text-rose-300" />
-                      <span className="truncate">{fileName || 'documento.pdf'}</span>
-                    </div>
-                  )}
-                  <p className="whitespace-pre-wrap break-words">{previewText || 'Sua mensagem...'}</p>
-
-                  {(msgType === 'poll' || msgType === 'menu') && choices.trim() && (
-                    <div className="mt-2 space-y-1 border-t border-white/10 pt-2">
-                      {choices
-                        .split('\n')
-                        .map((c) => c.trim())
-                        .filter(Boolean)
-                        .map((c, idx) => (
-                          <div
-                            key={idx}
-                            className="rounded-md bg-black/20 px-2.5 py-1 text-[11px] text-emerald-200"
-                          >
-                            {msgType === 'poll' ? `○ ${c}` : `${idx + 1}. ${c}`}
+                      {msgType === 'video' && (
+                        <div className="mb-2 flex h-28 flex-col items-center justify-center gap-1.5 rounded-lg bg-black/35 px-2 text-center">
+                          <div className="flex h-9 w-9 items-center justify-center rounded-full bg-emerald-500/25 text-emerald-200">
+                            <Play className="ml-0.5 h-4 w-4" />
                           </div>
-                        ))}
-                    </div>
+                          <span className="max-w-full truncate text-[10px] text-emerald-100/80">
+                            {fileName || 'video.mp4'}
+                          </span>
+                        </div>
+                      )}
+                      {msgType === 'ptt' && (
+                        <div className="mb-1.5 flex items-center gap-2 rounded-lg bg-black/20 px-2.5 py-2">
+                          <Play className="h-4 w-4 text-emerald-300" />
+                          <div className="h-1.5 flex-1 rounded-full bg-emerald-300/30" />
+                          <span className="text-[10px] text-emerald-200">0:18</span>
+                        </div>
+                      )}
+                      {msgType === 'document' && (
+                        <div className="mb-2 flex items-center gap-2 rounded-lg bg-black/25 px-2.5 py-2 text-[11px]">
+                          <FileText className="h-4 w-4 text-rose-300" />
+                          <span className="truncate">{fileName || 'documento.pdf'}</span>
+                        </div>
+                      )}
+                      <p className="whitespace-pre-wrap break-words">{previewText || 'Sua mensagem...'}</p>
+
+                      {(msgType === 'poll' || msgType === 'menu') && choices.trim() && (
+                        <div className="mt-2 space-y-1 border-t border-white/10 pt-2">
+                          {choices
+                            .split('\n')
+                            .map((c) => c.trim())
+                            .filter(Boolean)
+                            .map((c, idx) => (
+                              <div
+                                key={idx}
+                                className="rounded-md bg-black/20 px-2.5 py-1 text-[11px] text-emerald-200"
+                              >
+                                {msgType === 'poll' ? `○ ${c}` : `${idx + 1}. ${c}`}
+                              </div>
+                            ))}
+                        </div>
+                      )}
+                    </>
                   )}
 
                   <div className="mt-1 text-right text-[9.5px] text-emerald-200/70">
@@ -1003,6 +1103,17 @@ export default function BroadcastsPage() {
         <h2 className="text-sm font-semibold text-zinc-200">
           Histórico de Disparos ({broadcasts.length})
         </h2>
+        {broadcasts.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-zinc-800 bg-[#111113] p-10 text-center">
+            <Send className="mx-auto h-7 w-7 text-zinc-600" />
+            <p className="mt-2.5 text-sm font-medium text-zinc-200">
+              Nenhum disparo criado ainda
+            </p>
+            <p className="mt-1 text-xs text-zinc-500">
+              Escolha seus destinatários acima, escreva a mensagem ou selecione um Funil 1x1 e dispare com cadência anti-ban.
+            </p>
+          </div>
+        ) : (
         <div className="grid gap-4 md:grid-cols-2">
           {broadcasts.map((b) => {
             const total = b._count.items || 0;
@@ -1028,9 +1139,11 @@ export default function BroadcastsPage() {
                       className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase ${
                         b.status === 'running'
                           ? 'bg-emerald-500/15 text-emerald-400'
-                          : b.status === 'completed'
-                            ? 'bg-sky-500/15 text-sky-400'
-                            : 'bg-zinc-800 text-zinc-400'
+                          : b.status === 'scheduled'
+                            ? 'bg-amber-500/15 text-amber-400'
+                            : b.status === 'completed'
+                              ? 'bg-sky-500/15 text-sky-400'
+                              : 'bg-zinc-800 text-zinc-400'
                       }`}
                     >
                       {formatBroadcastStatus(b.status)}
@@ -1080,6 +1193,7 @@ export default function BroadcastsPage() {
             );
           })}
         </div>
+        )}
       </div>
     </div>
   );
