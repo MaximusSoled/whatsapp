@@ -348,6 +348,24 @@ export async function provisionSingleCampaignGroup(params: {
 
   for (const execInstance of candidates) {
     const provider = getProvider(execInstance.provider);
+
+    // Self-heal missing phoneNumber from provider (e.g. Evolution v2 connectionState omits owner)
+    if (!execInstance.phoneNumber) {
+      const liveStatus = await provider.getStatus(execInstance.apiToken).catch(() => null);
+      if (liveStatus?.phoneNumber) {
+        const cleanLivePhone = normalizeBrPhone(liveStatus.phoneNumber);
+        if (cleanLivePhone.length >= 10) {
+          execInstance.phoneNumber = cleanLivePhone;
+          if (execInstance.id === campaign.instance.id) {
+            campaign.instance.phoneNumber = cleanLivePhone;
+          }
+          await prisma.instance
+            .update({ where: { id: execInstance.id }, data: { phoneNumber: cleanLivePhone } })
+            .catch(() => {});
+        }
+      }
+    }
+
     const adminPhones = resolveGroupAdminPhones({
       primaryInstancePhone: campaign.instance.phoneNumber,
       backupInstances,

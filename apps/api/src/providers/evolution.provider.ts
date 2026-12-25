@@ -170,10 +170,54 @@ export class EvolutionProvider implements WhatsAppProvider {
     const status =
       state === 'open' ? 'connected' : state === 'connecting' ? 'qr_pending' : 'disconnected';
 
+    let phoneNumber = data.instance?.owner?.replace(/@.*$/, '').replace(/\D/g, '') || undefined;
+    let profileName = data.instance?.profileName;
+
+    if (status === 'connected' && !phoneNumber) {
+      try {
+        const list = await this.request<
+          Array<{
+            name?: string;
+            instanceName?: string;
+            ownerJid?: string;
+            owner?: string;
+            number?: string;
+            profileName?: string;
+            instance?: {
+              instanceName?: string;
+              owner?: string;
+              ownerJid?: string;
+              profileName?: string;
+            };
+          }>
+        >(`/instance/fetchInstances?instanceName=${encodeURIComponent(instanceToken)}`);
+        const match = Array.isArray(list)
+          ? list.find(
+              (item) =>
+                item.name === instanceToken ||
+                item.instanceName === instanceToken ||
+                item.instance?.instanceName === instanceToken,
+            ) || list[0]
+          : undefined;
+        const rawOwner =
+          match?.ownerJid ||
+          match?.owner ||
+          match?.number ||
+          match?.instance?.ownerJid ||
+          match?.instance?.owner ||
+          '';
+        const cleaned = rawOwner.replace(/@.*$/, '').replace(/\D/g, '');
+        if (cleaned.length >= 10) phoneNumber = cleaned;
+        if (!profileName) profileName = match?.profileName || match?.instance?.profileName;
+      } catch {
+        // Non-fatal fallback
+      }
+    }
+
     return {
       status,
-      phoneNumber: data.instance?.owner?.replace(/@.*$/, ''),
-      profileName: data.instance?.profileName,
+      phoneNumber,
+      profileName,
     };
   }
 
