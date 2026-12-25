@@ -61,11 +61,30 @@ export function MediaUploadField({
         reader.readAsDataURL(file);
       });
 
+      const extFromName = file.name.split('.').pop()?.toLowerCase() || '';
+      const extMimeMap: Record<string, string> = {
+        jpg: 'image/jpeg',
+        jpeg: 'image/jpeg',
+        png: 'image/png',
+        webp: 'image/webp',
+        gif: 'image/gif',
+        mp4: 'video/mp4',
+        mov: 'video/quicktime',
+        webm: 'video/webm',
+        mp3: 'audio/mpeg',
+        ogg: 'audio/ogg',
+        opus: 'audio/ogg',
+        m4a: 'audio/mp4',
+        wav: 'audio/wav',
+        pdf: 'application/pdf',
+      };
+      const resolvedMime = file.type || extMimeMap[extFromName] || undefined;
+
       const res = await apiFetch<{ url: string; filename: string }>('/api/uploads', {
         method: 'POST',
         body: JSON.stringify({
           filename: file.name,
-          mimeType: file.type || undefined,
+          mimeType: resolvedMime,
           dataBase64,
         }),
       });
@@ -98,7 +117,7 @@ export function MediaUploadField({
         stream.getTracks().forEach((t) => t.stop());
         const blobMime = recorder.mimeType || 'audio/webm';
         const baseMime = blobMime.split(';')[0];
-        const ext = baseMime.includes('ogg') ? 'ogg' : 'webm';
+        const ext = baseMime.includes('ogg') ? 'ogg' : baseMime.includes('mp4') ? 'm4a' : 'webm';
         const blob = new Blob(chunksRef.current, { type: baseMime });
         const file = new File([blob], `gravacao-${Date.now()}.${ext}`, { type: baseMime });
         await uploadFile(file);

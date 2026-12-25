@@ -211,16 +211,37 @@ export async function surveyRoutes(app: FastifyInstance) {
 
       let row = byContact.get(ev.contact.id);
       if (!row) {
-        const storedTemp = cf.leadTemperature;
+        const isSurveyEvent = ev.eventType === 'survey_completed';
+        const hasSurveyForCampaign = isSurveyEvent || cf.surveyCampaignId === id;
+        const storedTemp = isSurveyEvent && evMeta.temperature ? evMeta.temperature : cf.leadTemperature;
         const temp: LeadTemperature | null =
           storedTemp === 'hot' || storedTemp === 'warm' || storedTemp === 'cold'
             ? storedTemp
             : null;
-        const responses = Array.isArray(cf.surveyResponses)
-          ? (cf.surveyResponses as StructuredSurveyAnswer[])
-          : [];
-        const hasSurveyForCampaign =
-          ev.eventType === 'survey_completed' || cf.surveyCampaignId === id;
+        const responses =
+          isSurveyEvent && Array.isArray(evMeta.answers)
+            ? (evMeta.answers as StructuredSurveyAnswer[])
+            : Array.isArray(cf.surveyResponses)
+              ? (cf.surveyResponses as StructuredSurveyAnswer[])
+              : [];
+        const scoreVal =
+          isSurveyEvent && typeof evMeta.surveyScore === 'number'
+            ? evMeta.surveyScore
+            : typeof cf.surveyScore === 'number'
+              ? cf.surveyScore
+              : null;
+        const maxScoreVal =
+          isSurveyEvent && typeof evMeta.surveyMaxScore === 'number'
+            ? evMeta.surveyMaxScore
+            : typeof cf.surveyMaxScore === 'number'
+              ? cf.surveyMaxScore
+              : null;
+        const summaryVal =
+          isSurveyEvent && typeof evMeta.summary === 'string'
+            ? evMeta.summary
+            : typeof cf.surveySummary === 'string'
+              ? cf.surveySummary
+              : null;
 
         row = {
           contactId: ev.contact.id,
@@ -228,12 +249,15 @@ export async function surveyRoutes(app: FastifyInstance) {
           name: ev.contact.name,
           email: ev.contact.email,
           leadScore: ev.contact.leadScore || (typeof cf.leadScore === 'number' ? cf.leadScore : 0),
-          surveyScore: hasSurveyForCampaign && typeof cf.surveyScore === 'number' ? cf.surveyScore : null,
-          surveyMaxScore: hasSurveyForCampaign && typeof cf.surveyMaxScore === 'number' ? cf.surveyMaxScore : null,
+          surveyScore: hasSurveyForCampaign ? scoreVal : null,
+          surveyMaxScore: hasSurveyForCampaign ? maxScoreVal : null,
           temperature: hasSurveyForCampaign ? temp : null,
           surveyCompleted: hasSurveyForCampaign && responses.length > 0,
-          surveyCompletedAt: hasSurveyForCampaign && typeof cf.surveyCompletedAt === 'string' ? cf.surveyCompletedAt : null,
-          surveySummary: hasSurveyForCampaign && typeof cf.surveySummary === 'string' ? cf.surveySummary : null,
+          surveyCompletedAt:
+            hasSurveyForCampaign
+              ? (isSurveyEvent ? ev.createdAt.toISOString() : typeof cf.surveyCompletedAt === 'string' ? cf.surveyCompletedAt : null)
+              : null,
+          surveySummary: hasSurveyForCampaign ? summaryVal : null,
           surveyResponses: hasSurveyForCampaign ? responses : [],
           tags: ev.contact.tags || [],
           ltvCents: ev.contact.ltvCents || 0,
@@ -326,14 +350,19 @@ export async function surveyRoutes(app: FastifyInstance) {
       if (!ev.contact || seen.has(ev.contact.id)) continue;
       seen.add(ev.contact.id);
       const cf = readCustomFields(ev.contact.customFields);
-      const responses = Array.isArray(cf.surveyResponses)
-        ? (cf.surveyResponses as StructuredSurveyAnswer[])
-        : [];
+      const evMeta = readCustomFields(ev.metadata);
+      const responses = Array.isArray(evMeta.answers)
+        ? (evMeta.answers as StructuredSurveyAnswer[])
+        : Array.isArray(cf.surveyResponses)
+          ? (cf.surveyResponses as StructuredSurveyAnswer[])
+          : [];
       const answerMap = new Map(responses.map((r) => [r.label, r.answer]));
+      const rawTemp = evMeta.temperature ?? cf.leadTemperature;
       const temp =
-        cf.leadTemperature === 'hot' || cf.leadTemperature === 'warm' || cf.leadTemperature === 'cold'
-          ? TEMPERATURE_LABELS[cf.leadTemperature]
+        rawTemp === 'hot' || rawTemp === 'warm' || rawTemp === 'cold'
+          ? TEMPERATURE_LABELS[rawTemp]
           : '';
+      const scoreVal = typeof evMeta.surveyScore === 'number' ? evMeta.surveyScore : cf.surveyScore;
 
       rows.push(
         [
@@ -341,7 +370,7 @@ export async function surveyRoutes(app: FastifyInstance) {
           ev.contact.phone,
           ev.contact.email || '',
           String(ev.contact.leadScore || 0),
-          typeof cf.surveyScore === 'number' ? String(cf.surveyScore) : '',
+          typeof scoreVal === 'number' ? String(scoreVal) : '',
           temp,
           ev.contact.tags.join('; '),
           ev.createdAt.toISOString(),
@@ -493,23 +522,29 @@ export async function surveyRoutes(app: FastifyInstance) {
         });
       }
 
-      const result = await processSurveySubmission({
-        campaign: { id: campaign.id, name: campaign.name, surveyConfig: config },
-        name: extracted.name,
-        phone: extracted.phone,
-        email: extracted.email,
-        answers: extracted.answers,
-        source: 'external_webhook',
-      });
+      try {
+        const result = await processSurveySubmission({
+          campaign: { id: campaign.id, name: campaign.name, surveyConfig: config },
+          name: extracted.name,
+          phone: extracted.phone,
+          email: extracted.email,
+          answers: extracted.answers,
+          source: 'external_webhook',
+        });
 
-      return reply.code(201).send({
-        ok: true,
-        contactId: result.contactId,
-        matchedExisting: result.matchedExisting,
-        surveyScore: result.surveyScore,
-        leadScore: result.leadScore,
-        temperature: result.temperature,
-      });
+        return reply.code(201).send({
+          ok: true,
+          contactId: result.contactId,
+          matchedExisting: result.matchedExisting,
+          surveyScore: result.surveyScore,
+          leadScore: result.leadScore,
+          temperature: result.temperature,
+        });
+      } catch (err) {
+        return reply.code(400).send({
+          error: err instanceof Error ? err.message : 'Erro ao processar resposta da pesquisa.',
+        });
+      }
     },
   );
 }

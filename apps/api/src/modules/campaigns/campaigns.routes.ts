@@ -625,23 +625,29 @@ export async function campaignsRoutes(app: FastifyInstance) {
     const token = group.campaign.instance.apiToken;
     const dataToUpdate: { isClosed?: boolean; isFull?: boolean; name?: string; inviteUrl?: string } = {};
 
-    if (parsed.data.isClosed !== undefined && parsed.data.isClosed !== group.isClosed) {
-      await provider.setGroupAnnounce(token, group.groupJid, parsed.data.isClosed);
-      dataToUpdate.isClosed = parsed.data.isClosed;
-    }
+    try {
+      if (parsed.data.isClosed !== undefined && parsed.data.isClosed !== group.isClosed) {
+        await provider.setGroupAnnounce(token, group.groupJid, parsed.data.isClosed);
+        dataToUpdate.isClosed = parsed.data.isClosed;
+      }
 
-    if (parsed.data.name !== undefined && parsed.data.name !== group.name) {
-      await provider.updateGroupName(token, group.groupJid, parsed.data.name);
-      dataToUpdate.name = parsed.data.name;
-    }
+      if (parsed.data.name !== undefined && parsed.data.name !== group.name) {
+        await provider.updateGroupName(token, group.groupJid, parsed.data.name);
+        dataToUpdate.name = parsed.data.name;
+      }
 
-    if (parsed.data.isFull !== undefined) {
-      dataToUpdate.isFull = parsed.data.isFull;
-    }
+      if (parsed.data.isFull !== undefined) {
+        dataToUpdate.isFull = parsed.data.isFull;
+      }
 
-    if (parsed.data.refreshInvite) {
-      const invite = await provider.getGroupInviteLink(token, group.groupJid);
-      if (invite) dataToUpdate.inviteUrl = invite;
+      if (parsed.data.refreshInvite) {
+        const invite = await provider.getGroupInviteLink(token, group.groupJid);
+        if (invite) dataToUpdate.inviteUrl = invite;
+      }
+    } catch (err) {
+      return reply.code(502).send({
+        error: err instanceof Error ? err.message : 'Erro ao atualizar grupo no WhatsApp',
+      });
     }
 
     const updated =
@@ -704,19 +710,24 @@ export async function campaignsRoutes(app: FastifyInstance) {
         .getGroupInviteLink(campaign.instance.apiToken, rg.groupJid)
         .catch(() => '');
 
-      await prisma.whatsappGroup.create({
-        data: {
-          campaignId: id,
-          groupJid: rg.groupJid,
-          name: rg.name,
-          inviteUrl,
-          memberCount: rg.memberCount,
-          isClosed: rg.isClosed,
-          isFull: rg.memberCount >= campaign.maxMembersPerGroup,
-          sortOrder: sortOrder++,
-        },
-      });
-      imported++;
+      try {
+        await prisma.whatsappGroup.create({
+          data: {
+            campaignId: id,
+            groupJid: rg.groupJid,
+            name: rg.name,
+            inviteUrl,
+            memberCount: rg.memberCount,
+            isClosed: rg.isClosed,
+            isFull: rg.memberCount >= campaign.maxMembersPerGroup,
+            sortOrder: sortOrder++,
+          },
+        });
+        imported++;
+      } catch (err) {
+        if ((err as { code?: string })?.code === 'P2002') continue;
+        throw err;
+      }
     }
 
     for (const link of campaign.redirectLinks) {
@@ -841,7 +852,13 @@ export async function campaignsRoutes(app: FastifyInstance) {
     }
 
     const provider = getProvider(campaign.instance.provider);
-    await provider.removeGroupParticipant(campaign.instance.apiToken, groupJid, phone);
+    try {
+      await provider.removeGroupParticipant(campaign.instance.apiToken, groupJid, phone);
+    } catch (err) {
+      return reply.code(502).send({
+        error: err instanceof Error ? err.message : 'Erro ao remover participante no WhatsApp',
+      });
+    }
     return { ok: true };
   });
 
@@ -887,11 +904,13 @@ export async function campaignsRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: parsed.error.flatten() });
     }
     const { whitelistPhones, blacklistPhones, antiSpamEnabled } = parsed.data;
+    const normList = (list: string[]) =>
+      Array.from(new Set(list.map((p) => p.replace(/\D/g, '')).filter((p) => p.length >= 10)));
     const updated = await prisma.campaign.update({
       where: { id },
       data: {
-        ...(whitelistPhones !== undefined ? { whitelistPhones } : {}),
-        ...(blacklistPhones !== undefined ? { blacklistPhones } : {}),
+        ...(whitelistPhones !== undefined ? { whitelistPhones: normList(whitelistPhones) } : {}),
+        ...(blacklistPhones !== undefined ? { blacklistPhones: normList(blacklistPhones) } : {}),
         ...(antiSpamEnabled !== undefined ? { antiSpamEnabled } : {}),
       },
     });

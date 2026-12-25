@@ -69,6 +69,9 @@ export function resolveLeadStage(contact: {
   events?: Array<{ eventType: string }> | null;
 }): CrmStage {
   const cfStage = contact.customFields?.crmStage;
+  if (cfStage === 'in_funnel') {
+    return 'qualified';
+  }
   if (typeof cfStage === 'string' && VALID_STAGES.has(cfStage as CrmStage)) {
     return cfStage as CrmStage;
   }

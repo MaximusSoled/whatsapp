@@ -156,7 +156,7 @@ export function CampaignGroupsTab({
         method: 'POST',
         body: JSON.stringify({
           prefix: prefix.trim(),
-          count: Number(count),
+          count: Math.max(1, Math.min(50, Number(count) || 1)),
           description: description.trim() || undefined,
           photoUrl: photoUrl.trim() || undefined,
           announceOnlyAdmins: onlyAdmins,
@@ -379,6 +379,11 @@ export function CampaignGroupsTab({
             type="button"
             onClick={() => {
               setPrefix(campaign.name);
+              setCount(5);
+              setDescription(campaign.description || '');
+              setPhotoUrl('');
+              setInitialAdminPhone(campaign.instance.phoneNumber || '');
+              setOnlyAdmins(true);
               setCreateOpen(true);
             }}
             className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400"

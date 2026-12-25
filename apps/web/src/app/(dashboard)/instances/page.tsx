@@ -327,7 +327,7 @@ export default function InstancesPage() {
               </div>
 
               <div className="mt-5 flex items-center gap-2">
-                {inst.status !== 'connected' && (
+                {inst.status !== 'connected' && inst.provider !== 'meta_cloud' && (
                   <button
                     type="button"
                     onClick={() => void handleConnect(inst)}

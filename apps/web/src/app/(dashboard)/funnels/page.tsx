@@ -103,13 +103,21 @@ export default function FunnelsDirectoryPage() {
   }
 
   async function handleToggle(id: string) {
-    await apiFetch(`/api/funnels/${id}/toggle`, { method: 'PATCH', body: JSON.stringify({}) });
-    await loadFunnels();
+    try {
+      await apiFetch(`/api/funnels/${id}/toggle`, { method: 'PATCH', body: JSON.stringify({}) });
+      await loadFunnels();
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : 'Erro ao alternar status do funil.');
+    }
   }
 
   async function handleDuplicate(id: string) {
-    await apiFetch(`/api/funnels/${id}/duplicate`, { method: 'POST', body: JSON.stringify({}) });
-    await loadFunnels();
+    try {
+      await apiFetch(`/api/funnels/${id}/duplicate`, { method: 'POST', body: JSON.stringify({}) });
+      await loadFunnels();
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : 'Erro ao duplicar funil.');
+    }
   }
 
   async function handleDelete(id: string, name: string) {
@@ -120,8 +128,12 @@ export default function FunnelsDirectoryPage() {
     ) {
       return;
     }
-    await apiFetch(`/api/funnels/${id}`, { method: 'DELETE' });
-    await loadFunnels();
+    try {
+      await apiFetch(`/api/funnels/${id}`, { method: 'DELETE' });
+      await loadFunnels();
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : 'Erro ao excluir funil.');
+    }
   }
 
   async function handleCreateFunnel(e: React.FormEvent) {
@@ -740,7 +752,10 @@ export default function FunnelsDirectoryPage() {
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setShowCreateModal(false)}
+                onClick={() => {
+                  setCreateError('');
+                  setShowCreateModal(false);
+                }}
                 className="rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
               >
                 Cancelar

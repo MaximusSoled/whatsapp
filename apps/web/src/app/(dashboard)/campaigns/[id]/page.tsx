@@ -277,10 +277,10 @@ export default function CampaignDetailPage() {
       {/* Feedback Banner */}
       {feedback && (
         <div
-          className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-xs ${
+          className={`fixed right-4 top-4 z-[60] flex max-w-md items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-xs shadow-xl backdrop-blur-md ${
             feedback.type === 'ok'
-              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-              : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+              ? 'border-emerald-500/40 bg-zinc-950/95 text-emerald-300'
+              : 'border-red-500/40 bg-zinc-950/95 text-red-300'
           }`}
         >
           <span>{feedback.text}</span>

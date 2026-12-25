@@ -205,8 +205,8 @@ export default function TasksPage() {
     e.preventDefault();
     const chosenGroup = groups.find((g) => g.groupJid === selectedGroupJid);
     const matchText = groupSearch.trim() || chosenGroup?.name || '';
-    if (!matchText || !contactName.trim() || !topic.trim()) {
-      setFeedback({ type: 'err', text: 'Selecione um grupo e preencha o contato e o assunto.' });
+    if (!matchText || !contactName.trim() || topic.trim().length < 2) {
+      setFeedback({ type: 'err', text: 'Selecione um grupo, preencha o contato e informe um assunto (mín. 2 caracteres).' });
       return;
     }
 
@@ -221,11 +221,11 @@ export default function TasksPage() {
           groupJid: chosenGroup?.groupJid,
           topic: topic.trim(),
           alertGroupName: alertGroupName.trim() || monitor?.alertGroupName || undefined,
-          intervalMinutes: Number(intervalMinutes),
-          firstFollowupMinutes: Number(firstFollowupMinutes),
-          startHour: Number(startHour),
-          endHour: Number(endHour),
-          maxFollowups: Number(maxFollowups),
+          intervalMinutes: Math.max(15, Math.min(1440, Number(intervalMinutes) || 60)),
+          firstFollowupMinutes: Math.max(0, Math.min(1440, Number(firstFollowupMinutes) || 0)),
+          startHour: Math.max(0, Math.min(23, Number(startHour) || 8)),
+          endHour: Math.max(1, Math.min(24, Number(endHour) || 18)),
+          maxFollowups: Math.max(1, Math.min(20, Number(maxFollowups) || 3)),
         }),
       });
       setModalOpen(false);

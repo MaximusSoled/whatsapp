@@ -48,7 +48,8 @@ export async function apiFetch<T>(
   if (res.status === 401 && typeof window !== 'undefined' && !window.location.pathname.startsWith('/login')) {
     if (!redirectingToLogin) {
       redirectingToLogin = true;
-      window.location.href = '/login';
+      const next = `${window.location.pathname}${window.location.search}`;
+      window.location.href = `/login?next=${encodeURIComponent(next)}`;
     }
     throw new Error('Unauthorized');
   }

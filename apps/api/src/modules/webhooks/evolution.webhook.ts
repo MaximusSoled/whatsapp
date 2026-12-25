@@ -99,7 +99,15 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
         const validPhones = Array.from(
           new Set(
             data.participants
-              .map((raw) => String(raw).replace(/@.*$/, '').replace(/\D/g, ''))
+              .map((raw) => {
+                const val =
+                  typeof raw === 'object' && raw !== null
+                    ? (raw as { phoneNumber?: string; id?: string }).phoneNumber ||
+                      (raw as { id?: string }).id ||
+                      ''
+                    : String(raw);
+                return val.replace(/@.*$/, '').replace(/\D/g, '');
+              })
               .filter(Boolean),
           ),
         );

@@ -96,6 +96,9 @@ app.setErrorHandler((err: unknown, request, reply) => {
   if (fastifyErr?.code === 'P2003') {
     return reply.code(400).send({ error: 'Referência inválida.' });
   }
+  if (fastifyErr?.code === 'P2023') {
+    return reply.code(400).send({ error: 'Identificador inválido.' });
+  }
 
   const statusCode =
     typeof fastifyErr?.statusCode === 'number' && fastifyErr.statusCode >= 400 && fastifyErr.statusCode < 600

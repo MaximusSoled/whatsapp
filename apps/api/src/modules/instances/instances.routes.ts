@@ -4,6 +4,7 @@ import { prisma } from '../../lib/prisma.js';
 import { getProvider } from '../../providers/provider.factory.js';
 import { EvolutionProvider } from '../../providers/evolution.provider.js';
 import { authenticate } from '../auth/auth.guard.js';
+import { refreshRedirectCache } from '../redirector/redirector.service.js';
 
 const createInstanceSchema = z.object({
   name: z.string().min(2).max(80),
@@ -155,12 +156,17 @@ export async function instancesRoutes(app: FastifyInstance) {
 
   app.delete('/api/instances/:id', async (request, reply) => {
     const { id } = request.params as { id: string };
-    const instance = await prisma.instance.findUnique({ where: { id } });
+    const instance = await prisma.instance.findUnique({
+      where: { id },
+      include: { campaigns: { select: { redirectLinks: { select: { slug: true } } } } },
+    });
     if (!instance) {
       return reply.code(404).send({ error: 'Instância não encontrada' });
     }
 
+    const slugs = instance.campaigns.flatMap((c) => c.redirectLinks.map((l) => l.slug));
     await prisma.instance.delete({ where: { id } });
+    await Promise.all(slugs.map((slug) => refreshRedirectCache(slug).catch(() => {})));
     return { ok: true };
   });
 

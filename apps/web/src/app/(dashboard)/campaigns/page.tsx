@@ -56,12 +56,14 @@ export default function CampaignsPage() {
   const [autoProvisionEnabled, setAutoProvisionEnabled] = useState(true);
   const [createInitialGroup, setCreateInitialGroup] = useState(true);
   const [slug, setSlug] = useState('');
+  const [slugTouched, setSlugTouched] = useState(false);
   const [maxMembers, setMaxMembers] = useState(1000);
   const [maxClicks, setMaxClicks] = useState(1800);
   const [fallbackUrl, setFallbackUrl] = useState('');
   const [description, setDescription] = useState('');
   const [photoUrl, setPhotoUrl] = useState('');
   const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
 
   async function loadRemoteGroups(instId: string) {
     if (!instId) return;
@@ -119,11 +121,14 @@ export default function CampaignsPage() {
   async function handleCreateCampaign(e: React.FormEvent) {
     e.preventDefault();
     if (!wizardInstanceId) {
-      setFeedback({ type: 'err', text: 'Conecte e selecione um WhatsApp primeiro.' });
+      const msg = 'Conecte e selecione um WhatsApp primeiro.';
+      setCreateError(msg);
+      setFeedback({ type: 'err', text: msg });
       return;
     }
 
     setCreating(true);
+    setCreateError(null);
     setFeedback(null);
     try {
       const adminPhones = adminPhonesInput
@@ -131,14 +136,16 @@ export default function CampaignsPage() {
         .map((p) => p.replace(/\D/g, ''))
         .filter((p) => p.length >= 10);
       const safeBackupIds = backupInstanceIds.filter((id) => id !== wizardInstanceId);
+      const safeMaxMembers = Math.max(10, Math.min(1024, Number(maxMembers) || 1000));
+      const safeMaxClicks = Math.max(10, Math.min(10000, Number(maxClicks) || 1800));
 
       const res = await apiFetch<{ campaign: { id: string } }>('/api/campaigns', {
         method: 'POST',
         body: JSON.stringify({
           name: name.trim(),
           instanceId: wizardInstanceId,
-          maxMembersPerGroup: Number(maxMembers),
-          maxClicksPerGroup: Number(maxClicks),
+          maxMembersPerGroup: safeMaxMembers,
+          maxClicksPerGroup: safeMaxClicks,
           slug: slug.trim() || undefined,
           fallbackUrl: fallbackUrl.trim() || undefined,
           description: description.trim() || undefined,
@@ -157,6 +164,7 @@ export default function CampaignsPage() {
       setCreateOpen(false);
       setName('');
       setSlug('');
+      setSlugTouched(false);
       setFallbackUrl('');
       setDescription('');
       setPhotoUrl('');
@@ -164,12 +172,12 @@ export default function CampaignsPage() {
       setAdminPhonesInput('');
       setAutoProvisionEnabled(true);
       setCreateInitialGroup(true);
+      setCreateError(null);
       router.push(`/campaigns/${res.campaign.id}`);
     } catch (err) {
-      setFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Erro ao criar lançamento.',
-      });
+      const msg = err instanceof Error ? err.message : 'Erro ao criar lançamento.';
+      setCreateError(msg);
+      setFeedback({ type: 'err', text: msg });
     } finally {
       setCreating(false);
     }
@@ -700,6 +708,12 @@ export default function CampaignsPage() {
             </div>
 
             <form onSubmit={handleCreateCampaign} className="flex-1 space-y-4 overflow-y-auto p-5">
+              {createError && (
+                <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-200">
+                  {createError}
+                </div>
+              )}
+
               <div>
                 <label className="mb-1 block text-xs font-medium text-zinc-300">
                   Nome do lançamento
@@ -710,7 +724,7 @@ export default function CampaignsPage() {
                   value={name}
                   onChange={(e) => {
                     setName(e.target.value);
-                    if (!slug) {
+                    if (!slugTouched) {
                       setSlug(
                         e.target.value
                           .toLowerCase()
@@ -742,11 +756,13 @@ export default function CampaignsPage() {
                   className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
                 >
                   <option value="">Selecione um WhatsApp...</option>
-                  {instances.map((i) => (
-                    <option key={i.id} value={i.id}>
-                      {i.name} ({i.status === 'connected' ? 'Conectado' : 'Desconectado'})
-                    </option>
-                  ))}
+                  {instances
+                    .filter((i) => i.provider !== 'meta_cloud')
+                    .map((i) => (
+                      <option key={i.id} value={i.id}>
+                        {i.name} ({i.status === 'connected' ? 'Conectado' : 'Desconectado'})
+                      </option>
+                    ))}
                 </select>
               </div>
 
@@ -882,7 +898,10 @@ export default function CampaignsPage() {
                       <input
                         type="text"
                         value={slug}
-                        onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))}
+                        onChange={(e) => {
+                          setSlugTouched(true);
+                          setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''));
+                        }}
                         placeholder="imersao-janeiro"
                         className="min-w-0 flex-1 bg-transparent px-3 py-2 font-mono text-xs text-zinc-100 focus:outline-none"
                       />

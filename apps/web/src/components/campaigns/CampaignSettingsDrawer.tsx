@@ -205,6 +205,7 @@ export function CampaignSettingsDrawer({
     setBlacklist(campaign.blacklistPhones || []);
     setJoinFunnelId(linkedFunnels.find((f) => f.triggerType === 'group_join')?.id || '');
     setLeaveFunnelId(linkedFunnels.find((f) => f.triggerType === 'group_leave')?.id || '');
+    setDuplicates(null);
   }, [open, initialSection, campaign, linkedFunnels]);
 
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://zap.fluxohub.tech';
@@ -238,6 +239,8 @@ export function CampaignSettingsDrawer({
     setSaving(true);
     try {
       const safeBackupIds = backupInstanceIds.filter((id) => id !== primaryInstanceId);
+      const safeMaxMembers = Math.max(10, Math.min(1024, Number(maxMembers) || 1000));
+      const safeMaxClicks = Math.max(10, Math.min(10000, Number(maxClicks) || 1800));
       await Promise.all([
         apiFetch(`/api/campaigns/${campaign.id}`, {
           method: 'PATCH',
@@ -245,8 +248,8 @@ export function CampaignSettingsDrawer({
             name: name.trim(),
             instanceId: primaryInstanceId,
             status,
-            maxMembersPerGroup: Number(maxMembers),
-            maxClicksPerGroup: Number(maxClicks),
+            maxMembersPerGroup: safeMaxMembers,
+            maxClicksPerGroup: safeMaxClicks,
             slug: slug.trim() || undefined,
             fallbackUrl: fallbackUrl.trim(),
             redirectActive,
@@ -808,11 +811,13 @@ export function CampaignSettingsDrawer({
                     className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
                   >
                     <option value="">Nenhum funil vinculado</option>
-                    {availableFunnels.map((f) => (
-                      <option key={f.id} value={f.id}>
-                        {f.name} {!f.active ? '(pausado)' : ''}
-                      </option>
-                    ))}
+                    {availableFunnels
+                      .filter((f) => f.id !== leaveFunnelId)
+                      .map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.name} {!f.active ? '(pausado)' : ''}
+                        </option>
+                      ))}
                   </select>
                 </div>
               </div>
@@ -834,11 +839,13 @@ export function CampaignSettingsDrawer({
                     className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
                   >
                     <option value="">Nenhum funil vinculado</option>
-                    {availableFunnels.map((f) => (
-                      <option key={f.id} value={f.id}>
-                        {f.name} {!f.active ? '(pausado)' : ''}
-                      </option>
-                    ))}
+                    {availableFunnels
+                      .filter((f) => f.id !== joinFunnelId)
+                      .map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.name} {!f.active ? '(pausado)' : ''}
+                        </option>
+                      ))}
                   </select>
                 </div>
               </div>

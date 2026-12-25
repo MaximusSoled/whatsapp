@@ -442,8 +442,8 @@ export default function FunnelEditorPage() {
       await apiFetch(`/api/funnels/${id}`, {
         method: 'PUT',
         body: JSON.stringify({
-          name,
-          folder,
+          name: name.trim() || 'Funil sem nome',
+          folder: folder.trim() || 'Geral',
           triggerType,
           triggerKey: triggerKey || undefined,
           priority: Number(priority) || 100,
@@ -504,11 +504,15 @@ export default function FunnelEditorPage() {
   }
 
   async function handleExecutionAction(execId: string, action: 'pause' | 'resume' | 'cancel') {
-    await apiFetch(`/api/funnels/${id}/executions/${execId}/${action}`, {
-      method: 'POST',
-      body: JSON.stringify({}),
-    });
-    await loadExecutions();
+    try {
+      await apiFetch(`/api/funnels/${id}/executions/${execId}/${action}`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      await loadExecutions();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Erro ao atualizar execução.');
+    }
   }
 
   function autoOrganizeNodes() {
@@ -752,7 +756,7 @@ export default function FunnelEditorPage() {
 
         <div className="flex shrink-0 items-center gap-1.5">
           {feedback && (
-            <span className="hidden rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[11px] text-emerald-300 xl:inline">
+            <span className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[11px] text-emerald-300">
               {feedback}
             </span>
           )}
@@ -1097,7 +1101,7 @@ export default function FunnelEditorPage() {
                         >
                           <Play className="h-3 w-3" /> Retomar
                         </button>
-                      ) : ex.status !== 'completed' && ex.status !== 'failed' ? (
+                      ) : ex.status !== 'completed' && ex.status !== 'failed' && ex.status !== 'canceled' ? (
                         <button
                           type="button"
                           onClick={() => void handleExecutionAction(ex.id, 'pause')}
@@ -1106,11 +1110,11 @@ export default function FunnelEditorPage() {
                           <Pause className="h-3 w-3" /> Pausar
                         </button>
                       ) : null}
-                      {ex.status !== 'completed' && ex.status !== 'failed' && (
+                      {ex.status !== 'completed' && ex.status !== 'failed' && ex.status !== 'canceled' && (
                         <button
                           type="button"
                           onClick={() => void handleExecutionAction(ex.id, 'cancel')}
-                          className="inline-flex items-center gap-1 rounded-md border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-[11px] text-rose-300 hover:bg-rose-500/20"
+                          className="inline-flex items-center gap-1 rounded-md border border-red-500/30 bg-red-500/10 px-2 py-1 text-[11px] text-red-300 hover:bg-red-500/20"
                         >
                           <Square className="h-3 w-3" /> Encerrar
                         </button>

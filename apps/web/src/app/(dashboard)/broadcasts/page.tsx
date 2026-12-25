@@ -422,16 +422,14 @@ export default function BroadcastsPage() {
       });
 
       if (autoStart) {
-        const startRes = await apiFetch<{ broadcast?: Broadcast }>(
+        const startRes = await apiFetch<{ status: string; scheduledDelayMs: number }>(
           `/api/broadcasts/${res.broadcast.id}/start`,
           {
             method: 'POST',
             body: JSON.stringify({}),
           },
         );
-        const isScheduled =
-          (startRes.broadcast?.status || res.broadcast.status) === 'scheduled' ||
-          Boolean(scheduledFor);
+        const isScheduled = startRes.status === 'scheduled' || Boolean(scheduledFor);
         setInfoMsg(
           isScheduled
             ? `Disparo "${res.broadcast.name}" agendado para ${contacts.length} contatos!`
@@ -451,16 +449,26 @@ export default function BroadcastsPage() {
   }
 
   async function handleAction(id: string, action: 'start' | 'pause') {
-    await apiFetch(`/api/broadcasts/${id}/${action}`, { method: 'POST', body: JSON.stringify({}) });
-    await loadData();
+    setError('');
+    try {
+      await apiFetch(`/api/broadcasts/${id}/${action}`, { method: 'POST', body: JSON.stringify({}) });
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao atualizar disparo.');
+    }
   }
 
   async function handleDeleteBroadcast(id: string, broadcastName: string) {
     if (!window.confirm(`Tem certeza que deseja excluir o disparo "${broadcastName}"?`)) {
       return;
     }
-    await apiFetch(`/api/broadcasts/${id}`, { method: 'DELETE' });
-    await loadData();
+    setError('');
+    try {
+      await apiFetch(`/api/broadcasts/${id}`, { method: 'DELETE' });
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao excluir disparo.');
+    }
   }
 
   const selectedList = Object.values(selectedPhones);

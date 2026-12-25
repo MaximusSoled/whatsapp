@@ -3,6 +3,7 @@ export type LeadTemperature = 'hot' | 'warm' | 'cold';
 export interface InstanceOption {
   id: string;
   name: string;
+  provider?: 'evolution' | 'uazapi' | 'meta_cloud';
   status: string;
   phoneNumber?: string | null;
 }

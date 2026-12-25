@@ -165,62 +165,82 @@ export default function LeadProfilePage() {
 
   async function handleSaveProfile(e: React.FormEvent) {
     e.preventDefault();
-    await apiFetch(`/api/leads/${id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({
-        name: editingName.trim() || null,
-        email: editingEmail.trim() || null,
-        ...(stageDirty ? { stage: editingStage } : {}),
-      }),
-    });
-    setStageDirty(false);
-    setMsg('Dados da ficha atualizados!');
-    setTimeout(() => setMsg(''), 2500);
-    await loadLead();
+    try {
+      await apiFetch(`/api/leads/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          name: editingName.trim() || null,
+          email: editingEmail.trim() || null,
+          ...(stageDirty ? { stage: editingStage } : {}),
+        }),
+      });
+      setStageDirty(false);
+      setMsg('Dados da ficha atualizados!');
+      setTimeout(() => setMsg(''), 2500);
+      await loadLead();
+    } catch (err) {
+      setMsg(err instanceof Error ? `Erro: ${err.message}` : 'Erro ao atualizar ficha.');
+    }
   }
 
   async function handleAddTag(e: React.FormEvent) {
     e.preventDefault();
     if (!lead || !newTag.trim()) return;
-    const nextTags = Array.from(new Set([...lead.tags, newTag.trim()]));
-    await apiFetch(`/api/leads/${id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ tags: nextTags }),
-    });
-    setNewTag('');
-    await loadLead();
+    try {
+      const nextTags = Array.from(new Set([...lead.tags, newTag.trim()]));
+      await apiFetch(`/api/leads/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ tags: nextTags }),
+      });
+      setNewTag('');
+      await loadLead();
+    } catch (err) {
+      setMsg(err instanceof Error ? `Erro: ${err.message}` : 'Erro ao adicionar tag.');
+    }
   }
 
   async function handleRemoveTag(tagToRemove: string) {
     if (!lead) return;
-    const nextTags = lead.tags.filter((t) => t !== tagToRemove);
-    await apiFetch(`/api/leads/${id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ tags: nextTags }),
-    });
-    await loadLead();
+    try {
+      const nextTags = lead.tags.filter((t) => t !== tagToRemove);
+      await apiFetch(`/api/leads/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ tags: nextTags }),
+      });
+      await loadLead();
+    } catch (err) {
+      setMsg(err instanceof Error ? `Erro: ${err.message}` : 'Erro ao remover tag.');
+    }
   }
 
   async function handleAddNote(e: React.FormEvent) {
     e.preventDefault();
     if (!noteText.trim()) return;
-    await apiFetch(`/api/leads/${id}/notes`, {
-      method: 'POST',
-      body: JSON.stringify({ text: noteText.trim() }),
-    });
-    setNoteText('');
-    await loadLead();
+    try {
+      await apiFetch(`/api/leads/${id}/notes`, {
+        method: 'POST',
+        body: JSON.stringify({ text: noteText.trim() }),
+      });
+      setNoteText('');
+      await loadLead();
+    } catch (err) {
+      setMsg(err instanceof Error ? `Erro: ${err.message}` : 'Erro ao salvar nota.');
+    }
   }
 
   async function handleTriggerFunnel() {
     if (!selectedFunnelId) return;
-    await apiFetch(`/api/leads/${id}/trigger-funnel`, {
-      method: 'POST',
-      body: JSON.stringify({ funnelId: selectedFunnelId }),
-    });
-    setMsg('Funil disparado para este lead!');
-    setTimeout(() => setMsg(''), 2500);
-    await loadLead();
+    try {
+      await apiFetch(`/api/leads/${id}/trigger-funnel`, {
+        method: 'POST',
+        body: JSON.stringify({ funnelId: selectedFunnelId }),
+      });
+      setMsg('Funil disparado para este lead!');
+      setTimeout(() => setMsg(''), 2500);
+      await loadLead();
+    } catch (err) {
+      setMsg(err instanceof Error ? `Erro: ${err.message}` : 'Erro ao disparar funil.');
+    }
   }
 
   const formatBRL = (cents: number) =>

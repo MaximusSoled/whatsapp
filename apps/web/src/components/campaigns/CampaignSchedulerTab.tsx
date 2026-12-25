@@ -395,9 +395,12 @@ export function CampaignSchedulerTab({
                     });
                     return;
                   }
+                  const canEditExisting =
+                    existingPhase &&
+                    (existingPhase.status === 'pending' || existingPhase.status === 'failed');
                   onOpenIdentityDrawer({
                     phaseTag: phase.phaseTag,
-                    editing: existingPhase || null,
+                    editing: canEditExisting ? existingPhase : null,
                   });
                 }}
                 className={`flex min-w-[148px] shrink-0 flex-col rounded-xl border px-3 py-2.5 text-left transition ${
@@ -894,6 +897,7 @@ export function CampaignSchedulerTab({
                           <div key={idx} className="flex items-center gap-2">
                             <input
                               type="text"
+                              maxLength={100}
                               value={opt}
                               onChange={(e) =>
                                 setChoices((prev) => prev.map((item, i) => (i === idx ? e.target.value : item)))
@@ -904,20 +908,22 @@ export function CampaignSchedulerTab({
                               <button
                                 type="button"
                                 onClick={() => setChoices((prev) => prev.filter((_, i) => i !== idx))}
-                                className="rounded-lg border border-zinc-800 p-1.5 text-zinc-500 hover:text-rose-400"
+                                className="rounded-lg border border-zinc-800 p-1.5 text-zinc-500 hover:text-red-400"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </button>
                             )}
                           </div>
                         ))}
-                        <button
-                          type="button"
-                          onClick={() => setChoices((prev) => [...prev, ''])}
-                          className="text-xs font-medium text-emerald-400 hover:underline"
-                        >
-                          + Adicionar opção
-                        </button>
+                        {choices.length < 12 && (
+                          <button
+                            type="button"
+                            onClick={() => setChoices((prev) => [...prev, ''])}
+                            className="text-xs font-medium text-emerald-400 hover:underline"
+                          >
+                            + Adicionar opção
+                          </button>
+                        )}
                       </div>
                     )}
                   </>

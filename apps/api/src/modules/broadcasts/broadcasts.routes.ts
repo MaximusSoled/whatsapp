@@ -82,6 +82,19 @@ export async function broadcastsRoutes(app: FastifyInstance) {
     const { name, minDelaySec, maxDelaySec, scheduledFor, instanceIds, contacts, messagePayload } =
       parsed.data;
 
+    const seenPhones = new Set<string>();
+    const validContacts: Array<{ cleanPhone: string; name?: string }> = [];
+    for (const c of contacts) {
+      const cleanPhone = normalizeBrPhone(c.phone);
+      if (!cleanPhone || cleanPhone.length < 10 || seenPhones.has(cleanPhone)) continue;
+      seenPhones.add(cleanPhone);
+      validContacts.push({ cleanPhone, name: c.name });
+    }
+
+    if (validContacts.length === 0) {
+      return reply.code(400).send({ error: 'Nenhum contato com telefone válido (mínimo 10 dígitos).' });
+    }
+
     const broadcast = await prisma.broadcast.create({
       data: {
         name,
@@ -93,21 +106,17 @@ export async function broadcastsRoutes(app: FastifyInstance) {
       },
     });
 
-    const seenPhones = new Set<string>();
-    for (let i = 0; i < contacts.length; i++) {
-      const c = contacts[i];
-      const cleanPhone = normalizeBrPhone(c.phone);
-      if (!cleanPhone || cleanPhone.length < 10 || seenPhones.has(cleanPhone)) continue;
-      seenPhones.add(cleanPhone);
+    for (let i = 0; i < validContacts.length; i++) {
+      const { cleanPhone, name: contactName } = validContacts[i];
 
       const existing = await findContactByBrPhone(cleanPhone);
       const contact = existing
         ? await prisma.contact.update({
             where: { id: existing.id },
-            data: { ...(c.name && !existing.name ? { name: c.name } : {}) },
+            data: { ...(contactName && !existing.name ? { name: contactName } : {}) },
           })
         : await prisma.contact.create({
-            data: { phone: cleanPhone, name: c.name },
+            data: { phone: cleanPhone, name: contactName },
           });
 
       const assignedInstanceId = instanceIds[i % instanceIds.length];

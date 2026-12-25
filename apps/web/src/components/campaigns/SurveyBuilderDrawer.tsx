@@ -121,13 +121,54 @@ export function SurveyBuilderDrawer({
 
   async function handleSave() {
     if (!config) return;
+    const trimmedTitle = config.title.trim();
+    const trimmedButton = config.buttonText.trim();
+    const trimmedThankYou = config.thankYouTitle.trim();
+    if (!trimmedTitle || !trimmedButton || !trimmedThankYou) {
+      onFeedback({ type: 'err', text: 'Preencha o título da pesquisa, texto do botão e mensagem de agradecimento.' });
+      return;
+    }
+    for (let i = 0; i < config.questions.length; i++) {
+      const q = config.questions[i];
+      if (!q.label.trim()) {
+        onFeedback({ type: 'err', text: `Preencha o enunciado da pergunta ${i + 1}.` });
+        return;
+      }
+      if (q.options) {
+        for (const opt of q.options) {
+          if (!opt.label.trim()) {
+            onFeedback({ type: 'err', text: `Preencha todas as opções da pergunta ${i + 1}.` });
+            return;
+          }
+        }
+      }
+    }
+
+    const sanitizedConfig = {
+      ...config,
+      title: trimmedTitle,
+      buttonText: trimmedButton,
+      thankYouTitle: trimmedThankYou,
+      hotThreshold: Math.max(1, Number(config.hotThreshold) || 1),
+      warmThreshold: Math.max(1, Number(config.warmThreshold) || 1),
+      questions: config.questions.map((q) => ({
+        ...q,
+        label: q.label.trim(),
+        options: q.options?.map((o) => ({
+          ...o,
+          label: o.label.trim(),
+          points: Math.max(0, Number(o.points) || 0),
+        })),
+      })),
+    };
+
     setSaving(true);
     try {
       await apiFetch(`/api/campaigns/${campaign.id}/survey`, {
         method: 'PUT',
         body: JSON.stringify({
-          surveySlug: surveySlug.trim().toLowerCase(),
-          surveyConfig: config,
+          surveySlug: surveySlug.trim().toLowerCase() || undefined,
+          surveyConfig: sanitizedConfig,
         }),
       });
       onFeedback({ type: 'ok', text: 'Pesquisa de lançamento e regras de Lead Score salvas!' });
@@ -389,7 +430,7 @@ export function SurveyBuilderDrawer({
                     </label>
                     <input
                       type="number"
-                      min={0}
+                      min={1}
                       value={config.warmThreshold}
                       onChange={(e) => setConfig({ ...config, warmThreshold: Number(e.target.value) })}
                       className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs tabular-nums text-zinc-100"
