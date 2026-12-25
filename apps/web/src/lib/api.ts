@@ -55,7 +55,18 @@ export async function apiFetch<T>(
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `Erro HTTP ${res.status}`);
+    const raw = (data as { error?: unknown }).error;
+    let msg = '';
+    if (typeof raw === 'string') msg = raw;
+    else if (raw && typeof raw === 'object') {
+      const r = raw as { formErrors?: string[]; fieldErrors?: Record<string, string[] | undefined> };
+      const parts = [
+        ...(r.formErrors ?? []),
+        ...Object.entries(r.fieldErrors ?? {}).map(([k, v]) => `${k}: ${(v ?? []).join(', ')}`),
+      ];
+      msg = parts.length ? `Dados inválidos — ${parts.join('; ')}` : 'Dados inválidos.';
+    }
+    throw new Error(msg || `Erro HTTP ${res.status}`);
   }
 
   return data as T;
