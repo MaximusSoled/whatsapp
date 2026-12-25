@@ -50,6 +50,8 @@ export default function CampaignsPage() {
   // New Launch modal (explicit opt-in backup admins — NEVER pre-checked)
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState('');
+  const [groupNamePrefix, setGroupNamePrefix] = useState('');
+  const [groupNameTouched, setGroupNameTouched] = useState(false);
   const [wizardInstanceId, setWizardInstanceId] = useState('');
   const [backupInstanceIds, setBackupInstanceIds] = useState<string[]>([]);
   const [adminPhonesInput, setAdminPhonesInput] = useState('');
@@ -127,6 +129,23 @@ export default function CampaignsPage() {
       return;
     }
 
+    const effectiveGroupName = (groupNamePrefix || name).trim();
+    if (effectiveGroupName.length < 2) {
+      const msg = 'Informe o nome do grupo (mínimo 2 caracteres).';
+      setCreateError(msg);
+      return;
+    }
+    if (!description.trim()) {
+      const msg = 'Informe a descrição dos grupos (ela aparece no grupo e na tela de carregamento).';
+      setCreateError(msg);
+      return;
+    }
+    if (!photoUrl.trim()) {
+      const msg = 'Envie a foto dos grupos (ela aparece no grupo e na tela de carregamento).';
+      setCreateError(msg);
+      return;
+    }
+
     setCreating(true);
     setCreateError(null);
     setFeedback(null);
@@ -148,13 +167,14 @@ export default function CampaignsPage() {
           maxClicksPerGroup: safeMaxClicks,
           slug: slug.trim() || undefined,
           fallbackUrl: fallbackUrl.trim() || undefined,
-          description: description.trim() || undefined,
-          photoUrl: photoUrl.trim() || undefined,
+          description: description.trim(),
+          photoUrl: photoUrl.trim(),
           createInitialGroup,
           autoProvisionConfig: {
             enabled: autoProvisionEnabled,
             bufferThresholdPct: 80,
             maxAutoGroups: 50,
+            groupNamePrefix: effectiveGroupName,
             announceOnlyAdmins: true,
             backupInstanceIds: safeBackupIds,
             adminPhones,
@@ -163,6 +183,8 @@ export default function CampaignsPage() {
       });
       setCreateOpen(false);
       setName('');
+      setGroupNamePrefix('');
+      setGroupNameTouched(false);
       setSlug('');
       setSlugTouched(false);
       setFallbackUrl('');
@@ -716,7 +738,7 @@ export default function CampaignsPage() {
 
               <div>
                 <label className="mb-1 block text-xs font-medium text-zinc-300">
-                  Nome do lançamento
+                  Nome do lançamento *
                 </label>
                 <input
                   type="text"
@@ -724,6 +746,9 @@ export default function CampaignsPage() {
                   value={name}
                   onChange={(e) => {
                     setName(e.target.value);
+                    if (!groupNameTouched) {
+                      setGroupNamePrefix(e.target.value);
+                    }
                     if (!slugTouched) {
                       setSlug(
                         e.target.value
@@ -738,6 +763,56 @@ export default function CampaignsPage() {
                   }}
                   placeholder="Ex: Imersão Capilar Janeiro"
                   className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+                />
+              </div>
+
+              {/* Mandatory Group Identity (used on WhatsApp groups AND /g/:slug loading screen) */}
+              <div className="space-y-3 rounded-xl border border-emerald-500/20 bg-zinc-950/70 p-3.5">
+                <div>
+                  <p className="text-xs font-semibold text-zinc-100">
+                    Identidade dos Grupos &amp; Tela de Carregamento *
+                  </p>
+                  <p className="mt-0.5 text-[10.5px] leading-relaxed text-zinc-500">
+                    Obrigatório: nome, foto e descrição serão aplicados nos grupos criados e exibidos na tela de redirecionamento (sem mostrar #20).
+                  </p>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-zinc-300">
+                    Nome do grupo *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={groupNamePrefix}
+                    onChange={(e) => {
+                      setGroupNameTouched(true);
+                      setGroupNamePrefix(e.target.value);
+                    }}
+                    placeholder="Ex: VIP Imersão Capilar"
+                    className="w-full rounded-xl border border-zinc-800 bg-[#111114] px-3 py-2 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-zinc-300">
+                    Descrição dos grupos *
+                  </label>
+                  <textarea
+                    rows={2}
+                    required
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="Regras, boas-vindas e informações da aula ao vivo..."
+                    className="w-full rounded-xl border border-zinc-800 bg-[#111114] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+                  />
+                </div>
+
+                <MediaUploadField
+                  kind="image"
+                  label="Foto do grupo *"
+                  value={photoUrl}
+                  onChange={(url) => setPhotoUrl(url)}
                 />
               </div>
 
@@ -884,7 +959,7 @@ export default function CampaignsPage() {
               {/* Collapsible Advanced Options */}
               <details className="group rounded-xl border border-zinc-800/80 bg-zinc-950/60">
                 <summary className="cursor-pointer list-none px-3.5 py-2.5 text-xs font-medium text-zinc-300 hover:text-zinc-100">
-                  Opções avançadas (link, limites, capa e descrição)
+                  Opções avançadas (link e limites)
                 </summary>
                 <div className="space-y-3 border-t border-zinc-800/80 p-3.5">
                   <div>
@@ -949,26 +1024,6 @@ export default function CampaignsPage() {
                       className="w-full rounded-xl border border-zinc-800 bg-[#111114] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
                     />
                   </div>
-
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-zinc-300">
-                      Descrição inicial dos grupos (opcional)
-                    </label>
-                    <textarea
-                      rows={2}
-                      value={description}
-                      onChange={(e) => setDescription(e.target.value)}
-                      placeholder="Regras e link da aula ao vivo..."
-                      className="w-full rounded-xl border border-zinc-800 bg-[#111114] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
-                    />
-                  </div>
-
-                  <MediaUploadField
-                    kind="image"
-                    label="Capa inicial dos grupos (opcional)"
-                    value={photoUrl}
-                    onChange={(url) => setPhotoUrl(url)}
-                  />
                 </div>
               </details>
 

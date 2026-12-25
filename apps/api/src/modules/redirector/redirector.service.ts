@@ -20,6 +20,9 @@ export interface CachedGroupSlot {
 export interface CachedRedirectPayload {
   linkId: string;
   campaignId: string;
+  groupDisplayName?: string;
+  description?: string | null;
+  photoUrl?: string | null;
   fallbackUrl: string | null;
   autoProvisionEnabled?: boolean;
   bufferThresholdPct?: number;
@@ -66,10 +69,15 @@ export async function refreshRedirectCache(slug: string): Promise<CachedRedirect
   }
 
   const autoCfg = parseAutoProvisionConfig(link.campaign.autoProvisionConfig);
+  const rawDisplayName = (autoCfg.groupNamePrefix || link.campaign.name || '').trim();
+  const groupDisplayName = rawDisplayName.replace(/\s*#\d+\s*$/i, '').trim() || rawDisplayName;
 
   const payload: CachedRedirectPayload = {
     linkId: link.id,
     campaignId: link.campaignId,
+    groupDisplayName,
+    description: link.campaign.description ?? null,
+    photoUrl: link.campaign.photoUrl ?? null,
     fallbackUrl: link.fallbackUrl,
     autoProvisionEnabled: autoCfg.enabled,
     bufferThresholdPct: autoCfg.bufferThresholdPct,
@@ -127,11 +135,23 @@ export interface RedirectResolution {
   targetUrl: string | null;
   campaignId: string | null;
   provisioning: boolean;
+  groupDisplayName?: string;
+  description?: string | null;
+  photoUrl?: string | null;
 }
 
 export async function resolveRedirectTarget(slug: string): Promise<RedirectResolution> {
   const payload = await loadRedirectPayload(slug);
-  if (!payload) return { targetUrl: null, campaignId: null, provisioning: false };
+  if (!payload) {
+    return {
+      targetUrl: null,
+      campaignId: null,
+      provisioning: false,
+      groupDisplayName: undefined,
+      description: null,
+      photoUrl: null,
+    };
+  }
 
   // Apply atomic Redis click deltas so concurrent spikes never lose increments
   const deltas = await redis.hgetall(clickHashKey(slug)).catch(() => ({} as Record<string, string>));
@@ -196,5 +216,8 @@ export async function resolveRedirectTarget(slug: string): Promise<RedirectResol
     targetUrl,
     campaignId: payload.campaignId,
     provisioning,
+    groupDisplayName: payload.groupDisplayName,
+    description: payload.description ?? null,
+    photoUrl: payload.photoUrl ?? null,
   };
 }
