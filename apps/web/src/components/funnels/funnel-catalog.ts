@@ -216,6 +216,13 @@ export const BLOCK_CATALOG: readonly BlockCatalogItem[] = [
     accentClass: 'bg-cyan-500/15 text-cyan-400 border-cyan-500/25',
   },
   {
+    type: 'end',
+    category: 'logic',
+    label: 'Fim do Fluxo',
+    desc: 'Para e encerra a execução do funil para este lead',
+    accentClass: 'bg-rose-500/15 text-rose-400 border-rose-500/25',
+  },
+  {
     type: 'tag',
     category: 'crm',
     label: 'Ações CRM',

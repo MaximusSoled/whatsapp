@@ -752,6 +752,11 @@ export async function stepFunnelExecution(
     etapa_crm: custom.crmStage ? String(custom.crmStage) : 'new',
   };
 
+  if (currentNode.type === 'end') {
+    await completeFunnelExecution(execution);
+    return;
+  }
+
   if (currentNode.type === 'content' && instance) {
     const provider = getProvider(instance.provider);
     const { renderMessageTemplate } = await import('../../lib/text-utils.js');

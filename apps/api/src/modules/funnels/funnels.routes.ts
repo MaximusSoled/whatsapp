@@ -33,6 +33,7 @@ const saveFunnelSchema = z.object({
         'subfunnel',
         'webhook',
         'group_action',
+        'end',
       ]),
       label: z.string().optional(),
       position: z.object({ x: z.number(), y: z.number() }),

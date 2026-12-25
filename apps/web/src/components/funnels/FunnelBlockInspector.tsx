@@ -1670,6 +1670,28 @@ export function FunnelBlockInspector({
           )}
         </div>
       )}
+
+      {/* END FLOW */}
+      {data.nodeType === 'end' && (
+        <div className="space-y-3 rounded-xl border border-rose-500/25 bg-rose-500/5 p-3">
+          <p className="text-[11px] leading-relaxed text-rose-200/90">
+            Quando o lead chegar neste bloco, a execução deste fluxo é{' '}
+            <strong className="font-semibold text-rose-300">encerrada imediatamente</strong>.
+          </p>
+          <div>
+            <label className="text-[11px] font-medium text-zinc-400">
+              Motivo / observação interna (opcional)
+            </label>
+            <textarea
+              rows={3}
+              value={String(data.text || '')}
+              onChange={(e) => onUpdateData('text', e.target.value)}
+              placeholder="Ex.: Lead já comprou, desqualificado, fim da sequência..."
+              className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 focus:border-rose-500/60 focus:outline-none"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

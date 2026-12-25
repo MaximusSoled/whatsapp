@@ -21,6 +21,7 @@ import {
   XCircle,
   AlertCircle,
   Users,
+  OctagonX,
 } from 'lucide-react';
 import { formatDurationPtBr, TRIGGER_MAP } from './funnel-catalog';
 
@@ -48,7 +49,8 @@ export interface CustomNodeData extends Record<string, unknown> {
     | 'tag'
     | 'subfunnel'
     | 'webhook'
-    | 'group_action';
+    | 'group_action'
+    | 'end';
   label: string;
   text?: string;
   fileUrl?: string;
@@ -331,6 +333,8 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
             <Link2 className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
           ) : nodeData.nodeType === 'group_action' ? (
             <Users className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+          ) : nodeData.nodeType === 'end' ? (
+            <OctagonX className="h-3.5 w-3.5 shrink-0 text-rose-400" />
           ) : (
             <Globe className="h-3.5 w-3.5 shrink-0 text-amber-400" />
           )}
@@ -604,12 +608,22 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
                     : `Enviar nos grupos: ${(nodeData.text || 'Mensagem...').slice(0, 48)}`}
             </div>
           )}
+
+          {nodeData.nodeType === 'end' && (
+            <div className="space-y-1 rounded-lg border border-rose-500/25 bg-rose-500/10 p-2.5 text-[11.5px] text-rose-300">
+              <p className="font-medium">Encerra a execução deste fluxo</p>
+              {nodeData.text && (
+                <p className="line-clamp-2 text-[10.5px] text-rose-200/75">{nodeData.text}</p>
+              )}
+            </div>
+          )}
         </div>
       )}
 
       {nodeData.nodeType !== 'condition' &&
         nodeData.nodeType !== 'wait_reply' &&
         nodeData.nodeType !== 'randomizer' &&
+        nodeData.nodeType !== 'end' &&
         !(
           (nodeData.nodeType === 'menu' || nodeData.nodeType === 'content') &&
           menuChoices.length > 0
@@ -617,7 +631,7 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
           <Handle
             type="source"
             position={Position.Right}
-            className="!-right-[7px] !bottom-5 !top-auto !h-3.5 !w-3.5 !rounded-full !border-2 !border-[#18181b] !bg-[#25d366] transition-transform group-hover:scale-110"
+            className="!-right-[7px] !top-6 !h-3.5 !w-3.5 !rounded-full !border-2 !border-[#18181b] !bg-[#25d366] transition-transform group-hover:scale-110"
           />
         )}
     </div>

@@ -12,6 +12,7 @@ import {
   Link2,
   Users,
   Globe,
+  OctagonX,
   X,
 } from 'lucide-react';
 import {
@@ -48,6 +49,8 @@ function getBlockIcon(type: BlockCatalogItem['type']) {
       return <Users className="h-3.5 w-3.5" />;
     case 'webhook':
       return <Globe className="h-3.5 w-3.5" />;
+    case 'end':
+      return <OctagonX className="h-3.5 w-3.5" />;
   }
 }
 
@@ -80,7 +83,7 @@ export function FunnelBlockPalette({ onSelect, onClose }: FunnelBlockPaletteProp
         <div>
           <h3 className="text-xs font-semibold text-zinc-100">Adicionar Bloco ao Fluxo</h3>
           <p className="text-[10.5px] text-zinc-500">
-            Escolha a próxima etapa — será conectada automaticamente ao bloco selecionado.
+            Escolha uma etapa e conecte arrastando da bolinha verde até a cinza.
           </p>
         </div>
         <button

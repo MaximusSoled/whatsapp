@@ -33,6 +33,7 @@ import {
   Plug,
   Zap,
   SlidersHorizontal,
+  Unlink,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import { formatExecutionStatus } from '@/lib/labels';
@@ -97,7 +98,8 @@ export default function FunnelEditorPage() {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
 
   const [rightTab, setRightTab] = useState<'inspector' | 'simulator'>('inspector');
-  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [edgeMenu, setEdgeMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const [showAddMenu, setShowAddMenu] = useState(false);
   const [rfInstance, setRfInstance] =
     useState<ReactFlowInstance<Node<CustomNodeData>, Edge> | null>(null);
@@ -216,7 +218,7 @@ export default function FunnelEditorPage() {
             style: { stroke: '#71717a', strokeWidth: 2 },
           })),
         );
-        if (loadedNodes[0]) setSelectedNodeId(loadedNodes[0].id);
+        setSelectedNodeId(null);
         setIsDirty(false);
       })
       .catch(() => {
@@ -324,39 +326,14 @@ export default function FunnelEditorPage() {
         groupAction: 'send_message',
         text: 'Atenção pessoal! Novidade liberada agora:',
       },
+      end: {
+        label: 'Fim do Fluxo',
+        text: '',
+      },
     };
 
     const anchorNode = nodes.find((n) => n.id === selectedNodeId) || nodes[nodes.length - 1];
-    let chosenSourceHandle: string | null = null;
-    let outgoingIndex = 0;
-
-    if (anchorNode) {
-      const existingOut = edges.filter((e) => e.source === anchorNode.id);
-      outgoingIndex = existingOut.length;
-      const usedHandles = new Set(existingOut.map((e) => e.sourceHandle || ''));
-      const candidates: string[] = [];
-
-      if (anchorNode.data.nodeType === 'condition') {
-        candidates.push('true', 'false');
-      } else if (anchorNode.data.nodeType === 'randomizer') {
-        candidates.push('path_a', 'path_b');
-      } else if (anchorNode.data.nodeType === 'wait_reply') {
-        candidates.push('replied', 'timeout');
-      } else if (anchorNode.data.nodeType === 'menu' || anchorNode.data.nodeType === 'content') {
-        const ch = Array.isArray(anchorNode.data.choices) ? anchorNode.data.choices : [];
-        if (ch.length > 0) {
-          ch.forEach((_c, idx) => candidates.push(`choice_${idx}`));
-          candidates.push('timeout');
-        } else if (anchorNode.data.waitForReply) {
-          candidates.push('replied', 'timeout');
-        }
-      }
-
-      if (candidates.length > 0) {
-        const unused = candidates.find((h) => !usedHandles.has(h));
-        chosenSourceHandle = unused || candidates[0];
-      }
-    }
+    const outgoingIndex = anchorNode ? edges.filter((e) => e.source === anchorNode.id).length : 0;
 
     const pos = anchorNode
       ? { x: anchorNode.position.x + 350, y: anchorNode.position.y + outgoingIndex * 180 }
@@ -372,25 +349,9 @@ export default function FunnelEditorPage() {
       },
     ]);
 
-    if (anchorNode) {
-      setEdges((eds) =>
-        addEdge(
-          {
-            id: `e_${anchorNode.id}_${nid}`,
-            source: anchorNode.id,
-            target: nid,
-            sourceHandle: chosenSourceHandle,
-            style: { stroke: '#71717a', strokeWidth: 2 },
-          },
-          eds,
-        ),
-      );
-    }
-
     setIsDirty(true);
-    setSelectedNodeId(nid);
-    setRightTab('inspector');
-    setInspectorOpen(true);
+    setSelectedNodeId(null);
+    setInspectorOpen(false);
   }
 
   const selectedNode = nodes.find((n) => n.id === selectedNodeId);
@@ -434,6 +395,7 @@ export default function FunnelEditorPage() {
       eds.filter((e) => e.source !== selectedNodeId && e.target !== selectedNodeId),
     );
     setSelectedNodeId(null);
+    setInspectorOpen(false);
   }
 
   const handleSave = useCallback(async () => {
@@ -479,6 +441,8 @@ export default function FunnelEditorPage() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         void handleSave();
+      } else if (e.key === 'Escape') {
+        setEdgeMenu(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -643,6 +607,14 @@ export default function FunnelEditorPage() {
         newMsgs.push({ from: 'bot', text: '[Teste A/B → Caminho A]' });
         cursor = branch?.target || edges.find((e) => e.source === node.id)?.target;
         continue;
+      } else if (d.nodeType === 'end') {
+        setSimNodeId(null);
+        newMsgs.push({
+          from: 'bot',
+          text: d.text ? `[Fim do fluxo: ${d.text}]` : '[Fim do fluxo]',
+        });
+        setSimMessages((prev) => [...prev, ...newMsgs]);
+        return;
       }
 
       if (d.nodeType === 'wait_reply' || d.nodeType === 'menu' || d.waitForReply) {
@@ -861,6 +833,7 @@ export default function FunnelEditorPage() {
             nodes={nodes}
             edges={edges}
             nodeTypes={nodeTypes}
+            defaultEdgeOptions={{ interactionWidth: 24 }}
             onNodesChange={(changes) => {
               if (
                 changes.getByType('position').length > 0 ||
@@ -879,10 +852,21 @@ export default function FunnelEditorPage() {
             onConnect={onConnect}
             onInit={setRfInstance}
             onNodeClick={(_e, node) => {
+              setEdgeMenu(null);
               setSelectedNodeId(node.id);
               setRightTab('inspector');
               setInspectorOpen(true);
             }}
+            onPaneClick={() => {
+              setEdgeMenu(null);
+              setSelectedNodeId(null);
+              setInspectorOpen(false);
+            }}
+            onEdgeContextMenu={(e, edge) => {
+              e.preventDefault();
+              setEdgeMenu({ id: edge.id, x: e.clientX, y: e.clientY });
+            }}
+            onMoveStart={() => setEdgeMenu(null)}
             fitView
             className="bg-[#09090b]"
           >
@@ -894,6 +878,38 @@ export default function FunnelEditorPage() {
               maskColor="rgba(9,9,11,0.75)"
             />
           </ReactFlow>
+
+          {/* Edge Right-Click Context Menu */}
+          {edgeMenu && (
+            <>
+              <div
+                className="fixed inset-0 z-40"
+                onClick={() => setEdgeMenu(null)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setEdgeMenu(null);
+                }}
+              />
+              <div
+                style={{ left: edgeMenu.x, top: edgeMenu.y }}
+                className="fixed z-50 min-w-[160px] rounded-xl border border-zinc-800 bg-[#111114] p-1 shadow-2xl"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEdges((eds) => eds.filter((ed) => ed.id !== edgeMenu.id));
+                    setIsDirty(true);
+                    setEdgeMenu(null);
+                    notify('Conexão removida.');
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-rose-400 transition hover:bg-rose-500/10"
+                >
+                  <Unlink className="h-3.5 w-3.5" />
+                  Desconectar
+                </button>
+              </div>
+            </>
+          )}
 
           {/* Bottom Left Action Dock */}
           <div className="fixed bottom-4 left-4 z-30 flex items-center gap-2">
@@ -929,7 +945,7 @@ export default function FunnelEditorPage() {
         {inspectorOpen && (
           <aside className="flex w-[360px] max-w-[92vw] shrink-0 flex-col border-l border-zinc-800/80 bg-[#111113]">
             {/* Tabs */}
-            <div className="flex shrink-0 items-center justify-between border-b border-zinc-800/80 px-3 py-2">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-zinc-800/80 px-3 py-2">
               <div className="flex gap-1 rounded-lg bg-[#09090b] p-0.5 text-xs">
                 <button
                   type="button"
@@ -955,26 +971,42 @@ export default function FunnelEditorPage() {
                 </button>
               </div>
 
-              {rightTab === 'inspector' && selectedNode && selectedNode.data.nodeType !== 'start' && (
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={duplicateSelectedNode}
-                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800"
-                    title="Duplicar bloco"
-                  >
-                    <Copy className="h-3.5 w-3.5" /> Duplicar
-                  </button>
-                  <button
-                    type="button"
-                    onClick={deleteSelectedNode}
-                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-rose-400 hover:bg-rose-500/10"
-                    title="Excluir bloco"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" /> Excluir
-                  </button>
-                </div>
-              )}
+              <div className="flex items-center gap-1">
+                {rightTab === 'inspector' && selectedNode && selectedNode.data.nodeType !== 'start' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={duplicateSelectedNode}
+                      className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                      title="Duplicar bloco"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">Duplicar</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={deleteSelectedNode}
+                      className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-rose-400 hover:bg-rose-500/10"
+                      title="Excluir bloco"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">Excluir</span>
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInspectorOpen(false);
+                    setSelectedNodeId(null);
+                  }}
+                  className="rounded-md p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                  title="Fechar painel"
+                  aria-label="Fechar painel"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
 
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4">
