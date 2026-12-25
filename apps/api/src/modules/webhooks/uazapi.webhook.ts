@@ -161,11 +161,20 @@ export async function uazapiWebhookRoutes(app: FastifyInstance) {
             }).catch(() => {});
 
             const hasLinkedFunnel = matchingFunnels.length > 0;
+            const webOrigin = (process.env.WEB_URL || 'https://zap.fluxohub.tech').replace(/\/+$/, '');
+            const { getBrazilDateVars } = await import('../../lib/text-utils.js');
+            const msgVars = {
+              grupo: dbGroup.name,
+              campanha: dbGroup.campaign.name,
+              link_grupo: dbGroup.inviteUrl || '',
+              link_pesquisa: dbGroup.campaign.surveySlug ? `${webOrigin}/p/${dbGroup.campaign.surveySlug}` : '',
+              ...getBrazilDateVars(),
+            };
             if (!hasLinkedFunnel && isJoin && dbGroup.campaign.welcomeMessage) {
-              const text = renderMessageTemplate(dbGroup.campaign.welcomeMessage, { grupo: dbGroup.name });
+              const text = renderMessageTemplate(dbGroup.campaign.welcomeMessage, msgVars);
               await uazapi.sendText(token, { to: phone, text, delayMs: 2500 }).catch(() => {});
             } else if (!hasLinkedFunnel && isLeave && dbGroup.campaign.goodbyeMessage) {
-              const text = renderMessageTemplate(dbGroup.campaign.goodbyeMessage, { grupo: dbGroup.name });
+              const text = renderMessageTemplate(dbGroup.campaign.goodbyeMessage, msgVars);
               await uazapi.sendText(token, { to: phone, text, delayMs: 2500 }).catch(() => {});
             }
           }

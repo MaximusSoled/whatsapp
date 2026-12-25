@@ -1,6 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { renderMessageTemplate, resolveSpintax, sanitizeCsvCell } from './text-utils.js';
+import {
+  getBrazilDateVars,
+  renderMessageTemplate,
+  resolveSpintax,
+  sanitizeCsvCell,
+} from './text-utils.js';
 
 describe('text-utils (Spintax, Variables & CSV Safety)', () => {
   it('resolves spintax options', () => {
@@ -18,6 +23,21 @@ describe('text-utils (Spintax, Variables & CSV Safety)', () => {
       },
     );
     assert.equal(output, 'Oi Carlos! Seu PIX de Curso VIP: 000201010212');
+  });
+
+  it('supports fallback default values when variable is missing or empty', () => {
+    const output = renderMessageTemplate(
+      '{Oi|Olá}, {{primeiro_nome|amigo(a)}}! Produto: {{produto|nosso treinamento}}',
+      { nome: '', produto: undefined },
+    );
+    assert.match(output, /^(Oi|Olá), amigo\(a\)! Produto: nosso treinamento$/);
+  });
+
+  it('formats Brazil date/time variables consistently', () => {
+    const vars = getBrazilDateVars(new Date('2026-12-25T23:30:00.000Z'));
+    assert.equal(vars.data, '25/12/2026');
+    assert.equal(vars.hora, '20:30');
+    assert.ok(vars.dia_semana.length > 0);
   });
 
   it('is safe against regex metacharacters in keys and $ replacement patterns in values', () => {

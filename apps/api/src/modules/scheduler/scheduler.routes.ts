@@ -36,14 +36,14 @@ const createScheduleSchema = z.object({
   actionType: z.enum(['send_message', 'open_group', 'close_group', 'update_meta']),
   scheduledFor: z.string().datetime().optional(),
   sendNow: z.boolean().optional(),
-  recurrenceRule: z.enum(['none', 'daily', 'weekdays']).optional(),
+  recurrenceRule: z.enum(['none', 'daily', 'weekdays', 'weekly']).optional(),
   payload: schedulePayloadSchema,
 });
 
 const updateScheduleSchema = z.object({
   actionType: z.enum(['send_message', 'open_group', 'close_group', 'update_meta']).optional(),
   scheduledFor: z.string().datetime().optional(),
-  recurrenceRule: z.enum(['none', 'daily', 'weekdays']).optional(),
+  recurrenceRule: z.enum(['none', 'daily', 'weekdays', 'weekly']).optional(),
   payload: schedulePayloadSchema.optional(),
 });
 
@@ -215,6 +215,10 @@ export async function schedulerRoutes(app: FastifyInstance) {
 
   app.post('/api/schedules/:id/duplicate', async (request, reply) => {
     const { id } = request.params as { id: string };
+    const body = (request.body && typeof request.body === 'object' ? request.body : {}) as {
+      offsetHours?: number;
+      offsetDays?: number;
+    };
     const existing = await prisma.scheduledAction.findUnique({ where: { id } });
     if (!existing) return reply.code(404).send({ error: 'Agendamento não encontrado' });
 
@@ -224,7 +228,15 @@ export async function schedulerRoutes(app: FastifyInstance) {
         : {};
     const { executionReport: _oldReport, ...cleanPayload } = prevPayload;
     const baseTitle = typeof cleanPayload.title === 'string' && cleanPayload.title ? `${cleanPayload.title} (Cópia)` : undefined;
-    const nextDate = new Date(Math.max(Date.now(), existing.scheduledFor.getTime()) + 60 * 60 * 1000);
+    const deltaHours =
+      typeof body.offsetDays === 'number' && Number.isFinite(body.offsetDays)
+        ? body.offsetDays * 24
+        : typeof body.offsetHours === 'number' && Number.isFinite(body.offsetHours)
+          ? body.offsetHours
+          : 1;
+    const nextDate = new Date(
+      Math.max(Date.now() + 60_000, existing.scheduledFor.getTime() + deltaHours * 3600 * 1000),
+    );
 
     const schedule = await prisma.scheduledAction.create({
       data: {
@@ -242,6 +254,81 @@ export async function schedulerRoutes(app: FastifyInstance) {
 
     await replaceScheduleJob(schedule.id, Math.max(0, nextDate.getTime() - Date.now()));
     return reply.code(201).send({ schedule });
+  });
+
+  app.post('/api/campaigns/:campaignId/schedules/bulk', async (request, reply) => {
+    const { campaignId } = request.params as { campaignId: string };
+    const bulkSchema = z.object({
+      items: z
+        .array(
+          z.object({
+            actionType: z.enum(['send_message', 'open_group', 'close_group', 'update_meta']),
+            scheduledFor: z.string().datetime(),
+            recurrenceRule: z.enum(['none', 'daily', 'weekdays', 'weekly']).optional(),
+            payload: schedulePayloadSchema,
+          }),
+        )
+        .min(1)
+        .max(60),
+    });
+    const parsed = bulkSchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+
+    const campaign = await prisma.campaign.findUnique({
+      where: { id: campaignId },
+      select: { id: true },
+    });
+    if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
+
+    const created = [];
+    for (const item of parsed.data.items) {
+      const scheduledDate = new Date(item.scheduledFor);
+      const delayMs = Math.max(0, scheduledDate.getTime() - Date.now());
+      const rec =
+        item.recurrenceRule && item.recurrenceRule !== 'none' ? item.recurrenceRule : null;
+      const schedule = await prisma.scheduledAction.create({
+        data: {
+          campaignId,
+          actionType: item.actionType,
+          scheduledFor: scheduledDate,
+          recurrenceRule: rec,
+          payload: item.payload,
+          status: 'pending',
+        },
+      });
+      await replaceScheduleJob(schedule.id, delayMs);
+      created.push(schedule);
+    }
+
+    return reply.code(201).send({ count: created.length, schedules: created });
+  });
+
+  app.post('/api/campaigns/:campaignId/schedules/shift', async (request, reply) => {
+    const { campaignId } = request.params as { campaignId: string };
+    const shiftSchema = z.object({
+      offsetMinutes: z.number().int().min(-60 * 24 * 90).max(60 * 24 * 90),
+    });
+    const parsed = shiftSchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+
+    const pending = await prisma.scheduledAction.findMany({
+      where: { campaignId, status: 'pending' },
+    });
+    const offsetMs = parsed.data.offsetMinutes * 60 * 1000;
+    const minMs = Date.now() + 60_000;
+    let updatedCount = 0;
+
+    for (const sched of pending) {
+      const nextDate = new Date(Math.max(minMs, sched.scheduledFor.getTime() + offsetMs));
+      await prisma.scheduledAction.update({
+        where: { id: sched.id },
+        data: { scheduledFor: nextDate },
+      });
+      await replaceScheduleJob(sched.id, Math.max(0, nextDate.getTime() - Date.now()));
+      updatedCount++;
+    }
+
+    return { ok: true, shifted: updatedCount };
   });
 
   app.post('/api/schedules/:id/retry', async (request, reply) => {

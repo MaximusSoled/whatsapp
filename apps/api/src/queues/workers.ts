@@ -5,7 +5,7 @@ import { createBullMqConnection, redis } from '../lib/redis.js';
 import { getProvider } from '../providers/provider.factory.js';
 import { refreshRedirectCache } from '../modules/redirector/redirector.service.js';
 import { resolveMediaForProvider } from '../lib/media-resolver.js';
-import { renderMessageTemplate } from '../lib/text-utils.js';
+import { getBrazilDateVars, renderMessageTemplate } from '../lib/text-utils.js';
 import { blastQueue, closeQueues } from './queues.js';
 import { formatMenuFallbackText, stepFunnelExecution } from '../modules/funnels/funnel-engine.js';
 import { runScheduledAzaMonitor } from '../modules/external/aza-monitor.service.js';
@@ -229,13 +229,31 @@ export const schedulerWorker = new Worker(
       const resolvedMedia =
         needsMedia && mediaFileUrl ? await resolveMediaForProvider(mediaFileUrl) : null;
 
+      const webOrigin = (process.env.WEB_URL || 'https://zap.fluxohub.tech').replace(/\/+$/, '');
+      const surveyLink = action.campaign.surveySlug ? `${webOrigin}/p/${action.campaign.surveySlug}` : '';
+      const dateVars = getBrazilDateVars();
+
       for (let i = 0; i < targetGroups.length; i++) {
         const group = targetGroups[i];
+        const groupVars: Record<string, string> = {
+          grupo: group.name,
+          campanha: action.campaign.name,
+          numero: String(group.sortOrder > 0 ? group.sortOrder : i + 1).padStart(2, '0'),
+          membros: String(group.memberCount ?? 0),
+          link_grupo: group.inviteUrl || '',
+          link_pesquisa: surveyLink,
+          ...dateVars,
+        };
         try {
           if (action.actionType === 'open_group' || action.actionType === 'close_group') {
             const close = action.actionType === 'close_group';
             await provider.setGroupAnnounce(token, group.groupJid, close);
             await prisma.whatsappGroup.update({ where: { id: group.id }, data: { isClosed: close } });
+            const accompanyingText = String(payload.text || payload.followUpText || '').trim();
+            if (accompanyingText) {
+              const renderedFollowUp = renderMessageTemplate(accompanyingText, groupVars);
+              await provider.sendText(token, { to: group.groupJid, text: renderedFollowUp });
+            }
           } else if (action.actionType === 'update_meta') {
             const metaKind = String(payload.metaKind || '');
             const rawNameTemplate = String(payload.nameTemplate || payload.namePrefix || '').trim();
@@ -270,10 +288,7 @@ export const schedulerWorker = new Worker(
             });
           } else if (action.actionType === 'send_message') {
             const rawText = String(payload.text || '');
-            const renderedText = renderMessageTemplate(rawText, {
-              grupo: group.name,
-              campanha: action.campaign.name,
-            });
+            const renderedText = renderMessageTemplate(rawText, groupVars);
 
             // Never send mentions: 'all' on Evolution API v2 (prevents WhatsApp Web message disappearing bug)
             if (msgType === 'text') {
@@ -340,9 +355,13 @@ export const schedulerWorker = new Worker(
         },
       });
 
-      if (action.recurrenceRule === 'daily' || action.recurrenceRule === 'weekdays') {
+      if (
+        action.recurrenceRule === 'daily' ||
+        action.recurrenceRule === 'weekdays' ||
+        action.recurrenceRule === 'weekly'
+      ) {
         const nextDate = new Date(action.scheduledFor);
-        nextDate.setUTCDate(nextDate.getUTCDate() + 1);
+        nextDate.setUTCDate(nextDate.getUTCDate() + (action.recurrenceRule === 'weekly' ? 7 : 1));
         if (action.recurrenceRule === 'weekdays') {
           // Evaluate day-of-week in BRT (America/Sao_Paulo, UTC-3) so Fri 22:00 BRT isn't treated as Sat
           const getBrtDay = (d: Date) => new Date(d.getTime() - 3 * 60 * 60 * 1000).getUTCDay();
@@ -434,13 +453,36 @@ export const blastWorker = new Worker(
           ? (nextItem.contact.metadata as Record<string, unknown>)
           : {};
 
+      const customVars: Record<string, string> = {};
+      for (const [k, v] of Object.entries(cf)) {
+        if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+          customVars[k] = String(v);
+        }
+      }
+      let surveySummary = typeof cf.surveySummary === 'string' ? cf.surveySummary : '';
+      if (!surveySummary && Array.isArray(cf.surveyResponses)) {
+        surveySummary = cf.surveyResponses
+          .filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object')
+          .map((rec) => `${String(rec.label || '')}: ${String(rec.answer || '')}`)
+          .filter((s) => s.length > 2)
+          .join(' | ');
+      }
       const rawText = renderMessageTemplate(String(payload.text || ''), {
+        ...customVars,
+        ...getBrazilDateVars(),
         nome: nextItem.contact.name || 'amigo(a)',
         primeiro_nome: (nextItem.contact.name || 'amigo(a)').split(/\s+/)[0],
+        email: nextItem.contact.email || '',
+        telefone: nextItem.contact.phone,
+        ltv: ((nextItem.contact.ltvCents || 0) / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }),
         produto: typeof meta.produto === 'string' ? meta.produto : '',
         valor: typeof meta.valor === 'string' ? meta.valor : '',
         lead_score: String(nextItem.contact.leadScore || 0),
         temperatura: getTemperatureLabelPt(typeof cf.leadTemperature === 'string' ? cf.leadTemperature : null),
+        resumo_pesquisa: surveySummary,
+        utm_source: nextItem.contact.utmSource || '',
+        utm_campaign: nextItem.contact.utmCampaign || '',
+        etapa_crm: typeof cf.crmStage === 'string' ? cf.crmStage : 'new',
       });
       const msgType = String(payload.type || 'text');
 

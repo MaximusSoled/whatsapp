@@ -680,12 +680,31 @@ export async function stepFunnelExecution(
       customVars[k] = String(v);
     }
   }
-  const surveyResponses = asRecord(custom.surveyResponses);
-  const surveySummaryEntries = Object.entries(surveyResponses)
-    .filter(([, v]) => v !== undefined && v !== null && typeof v !== 'object')
-    .map(([k, v]) => `${k}: ${String(v)}`);
-  const surveySummary =
-    surveySummaryEntries.length > 0 ? surveySummaryEntries.join(' | ') : undefined;
+  let surveySummary: string | undefined;
+  const surveyQuestionVars: Record<string, string | undefined> = {};
+  if (Array.isArray(custom.surveyResponses)) {
+    const parts: string[] = [];
+    for (const entry of custom.surveyResponses) {
+      if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+        const rec = entry as Record<string, unknown>;
+        const label = typeof rec.label === 'string' ? rec.label : '';
+        const answer = rec.answer !== undefined && rec.answer !== null ? String(rec.answer) : '';
+        const qid = typeof rec.id === 'string' ? rec.id : '';
+        if (label && answer) parts.push(`${label}: ${answer}`);
+        if (qid && answer) surveyQuestionVars[`pesquisa_${qid}`] = answer;
+      }
+    }
+    surveySummary = parts.length > 0 ? parts.join(' | ') : undefined;
+  } else {
+    const surveyResponses = asRecord(custom.surveyResponses);
+    const surveySummaryEntries = Object.entries(surveyResponses)
+      .filter(([, v]) => v !== undefined && v !== null && typeof v !== 'object')
+      .map(([k, v]) => `${k}: ${String(v)}`);
+    surveySummary =
+      surveySummaryEntries.length > 0 ? surveySummaryEntries.join(' | ') : undefined;
+  }
+  const { getBrazilDateVars } = await import('../../lib/text-utils.js');
+  const dateVars = getBrazilDateVars();
   const fullName = execution.contact.name || 'amigo(a)';
   const firstName = fullName.trim().split(/\s+/)[0] || fullName;
   const valorCentsNum = Number(meta.valor_centavos || 0);
@@ -697,6 +716,8 @@ export async function stepFunnelExecution(
 
   const templateVars: Record<string, string | undefined> = {
     ...customVars,
+    ...surveyQuestionVars,
+    ...dateVars,
     nome: fullName,
     primeiro_nome: firstName,
     email: execution.contact.email || undefined,
@@ -706,7 +727,8 @@ export async function stepFunnelExecution(
     temperatura: getTemperatureLabelPt(
       typeof custom.leadTemperature === 'string' ? custom.leadTemperature : undefined,
     ) || undefined,
-    resumo_pesquisa: surveySummary,
+    resumo_pesquisa:
+      surveySummary || (typeof custom.surveySummary === 'string' ? custom.surveySummary : undefined),
     ultima_resposta: ctx.lastReply ? String(ctx.lastReply) : undefined,
     produto: meta.produto ? String(meta.produto) : undefined,
     valor: valorFormatted,

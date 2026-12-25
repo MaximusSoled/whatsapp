@@ -23,6 +23,7 @@ import {
   Send,
   Trash2,
   Unlock,
+  Upload,
   Video,
   X,
 } from 'lucide-react';
@@ -58,6 +59,19 @@ const PHASE_STRIP = [
   { key: 'ultimas_horas', label: 'Últimas Horas', phaseTag: 'ultimas_horas', hint: 'Urgência de encerramento' },
   { key: 'encerrado', label: 'Encerrado', phaseTag: 'encerrado', hint: 'Fechar e agradecer turma' },
 ] as const;
+
+const PHASE_TAG_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: '', label: 'Sem fase' },
+  { value: 'captacao', label: 'Captação' },
+  { value: 'aquecimento', label: 'Aquecimento' },
+  { value: 'engajamento', label: 'Engajamento' },
+  { value: 'aula_20h', label: 'Aula / Antecipação' },
+  { value: 'ao_vivo', label: 'AO VIVO' },
+  { value: 'carrinho_aberto', label: 'Oferta / Carrinho' },
+  { value: 'ultimas_horas', label: 'Escassez / Últimas Horas' },
+  { value: 'encerrado', label: 'Fechamento' },
+  { value: 'pos_venda', label: 'Pós-fechamento' },
+];
 
 function toLocalDatetimeInput(isoOrDate: string | Date): string {
   const d = typeof isoOrDate === 'string' ? new Date(isoOrDate) : isoOrDate;
@@ -100,12 +114,21 @@ export function CampaignSchedulerTab({
 
   // Timeline filter & details
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'done' | 'failed'>('all');
+  const [phaseFilter, setPhaseFilter] = useState<string>('all');
   const [expandedReportId, setExpandedReportId] = useState<string | null>(null);
+
+  // Bulk JSON sequence import modal
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkJson, setBulkJson] = useState('');
+  const [bulkError, setBulkError] = useState<string | null>(null);
+  const [bulkSubmitting, setBulkSubmitting] = useState(false);
+  const [shifting, setShifting] = useState(false);
 
   // Message Composer Slide-Over Drawer
   const [composerOpen, setComposerOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [title, setTitle] = useState('');
+  const [phaseTag, setPhaseTag] = useState('');
   const [actionType, setActionType] = useState<'send_message' | 'open_group' | 'close_group'>('send_message');
   const [messageType, setMessageType] = useState<MsgType>('text');
   const [text, setText] = useState('');
@@ -119,12 +142,18 @@ export function CampaignSchedulerTab({
   const [scheduledFor, setScheduledFor] = useState(() =>
     toLocalDatetimeInput(new Date(Date.now() + 60 * 60 * 1000)),
   );
-  const [recurrenceRule, setRecurrenceRule] = useState<'none' | 'daily' | 'weekdays'>('none');
+  const [recurrenceRule, setRecurrenceRule] = useState<'none' | 'daily' | 'weekdays' | 'weekly'>('none');
   const [submitting, setSubmitting] = useState(false);
 
-  function openNewMessage(prefill?: { title?: string; text?: string; type?: 'send_message' | 'open_group' | 'close_group' }) {
+  function openNewMessage(prefill?: {
+    title?: string;
+    text?: string;
+    phaseTag?: string;
+    type?: 'send_message' | 'open_group' | 'close_group';
+  }) {
     setEditingId(null);
     setTitle(prefill?.title || '');
+    setPhaseTag(prefill?.phaseTag || '');
     setActionType(prefill?.type || 'send_message');
     setMessageType('text');
     setText(prefill?.text || '');
@@ -153,6 +182,7 @@ export function CampaignSchedulerTab({
     const url = `${origin}/p/${campaign.surveySlug}`;
     openNewMessage({
       title: 'Enviar Pesquisa de Boas-vindas',
+      phaseTag: 'captacao',
       text: `{Oi|Olá}, pessoal! 🙌\n\nPara prepararmos as aulas e o conteúdo sob medida para você no *${campaign.name}*, responda nossa pesquisa rápida (leva menos de 1 minuto):\n\n👉 ${url}\n\n_Suas respostas nos ajudam a entregar exatamente o que você precisa._`,
     });
   }
@@ -164,13 +194,14 @@ export function CampaignSchedulerTab({
     }
     setEditingId(s.id);
     setTitle(s.payload?.title || '');
+    setPhaseTag(s.payload?.phaseTag || '');
     setActionType(s.actionType);
     setMessageType(
       s.payload?.messageType === 'audio'
         ? 'ptt'
         : (s.payload?.messageType as MsgType) || 'text',
     );
-    setText(s.payload?.text || '');
+    setText(s.payload?.text || s.payload?.followUpText || '');
     setFileUrl(s.payload?.fileUrl || '');
     setFileName(s.payload?.fileName || '');
     setChoices(
@@ -185,7 +216,11 @@ export function CampaignSchedulerTab({
     setSendMode('schedule');
     setScheduledFor(toLocalDatetimeInput(s.scheduledFor));
     setRecurrenceRule(
-      s.recurrenceRule === 'daily' || s.recurrenceRule === 'weekdays' ? s.recurrenceRule : 'none',
+      s.recurrenceRule === 'daily' ||
+        s.recurrenceRule === 'weekdays' ||
+        s.recurrenceRule === 'weekly'
+        ? s.recurrenceRule
+        : 'none',
     );
     setComposerOpen(true);
   }
@@ -252,8 +287,9 @@ export function CampaignSchedulerTab({
 
     const payload = {
       title: title.trim() || undefined,
+      phaseTag: phaseTag || undefined,
       messageType: actionType === 'send_message' ? messageType : undefined,
-      text: actionType === 'send_message' ? text.trim() || undefined : undefined,
+      text: text.trim() || undefined,
       fileUrl:
         actionType === 'send_message' && messageType !== 'text' && messageType !== 'poll'
           ? fileUrl.trim() || undefined
@@ -312,12 +348,21 @@ export function CampaignSchedulerTab({
     }
   }
 
-  async function handleScheduleAction(id: string, op: 'run-now' | 'duplicate' | 'retry' | 'delete') {
+  async function handleScheduleAction(
+    id: string,
+    op: 'run-now' | 'duplicate' | 'duplicate_day' | 'retry' | 'delete',
+  ) {
     if (op === 'delete' && !window.confirm('Excluir esta ação da Linha do Tempo?')) return;
     try {
       if (op === 'delete') {
         await apiFetch(`/api/schedules/${id}`, { method: 'DELETE' });
         onFeedback({ type: 'ok', text: 'Ação removida da Linha do Tempo.' });
+      } else if (op === 'duplicate_day') {
+        await apiFetch(`/api/schedules/${id}/duplicate`, {
+          method: 'POST',
+          body: JSON.stringify({ offsetDays: 1 }),
+        });
+        onFeedback({ type: 'ok', text: 'Ação duplicada para o dia seguinte (+24h).' });
       } else {
         await apiFetch(`/api/schedules/${id}/${op}`, { method: 'POST', body: JSON.stringify({}) });
         onFeedback({
@@ -336,15 +381,79 @@ export function CampaignSchedulerTab({
     }
   }
 
+  async function handleShiftPending(offsetDays: number) {
+    const label = offsetDays > 0 ? `+${offsetDays} dia(s)` : `${offsetDays} dia(s)`;
+    if (!window.confirm(`Deslocar TODOS os agendamentos pendentes em ${label}?`)) return;
+    setShifting(true);
+    try {
+      const res = await apiFetch<{ shifted: number }>(
+        `/api/campaigns/${campaign.id}/schedules/shift`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ offsetMinutes: offsetDays * 24 * 60 }),
+        },
+      );
+      onFeedback({ type: 'ok', text: `${res.shifted} agendamento(s) deslocado(s) em ${label}.` });
+      await onUpdated();
+    } catch (err) {
+      onFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Erro ao deslocar cronograma.' });
+    } finally {
+      setShifting(false);
+    }
+  }
+
+  async function handleBulkImport(e: React.FormEvent) {
+    e.preventDefault();
+    setBulkError(null);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(bulkJson);
+    } catch {
+      setBulkError('JSON inválido. Verifique as aspas, vírgulas e chaves.');
+      return;
+    }
+    const items = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === 'object' && Array.isArray((parsed as { items?: unknown }).items)
+        ? (parsed as { items: unknown[] }).items
+        : null;
+    if (!items || items.length === 0) {
+      setBulkError('Envie um array JSON com pelo menos 1 ação (ou { "items": [...] }).');
+      return;
+    }
+
+    setBulkSubmitting(true);
+    try {
+      const res = await apiFetch<{ count: number }>(
+        `/api/campaigns/${campaign.id}/schedules/bulk`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ items }),
+        },
+      );
+      setBulkOpen(false);
+      setBulkJson('');
+      onFeedback({ type: 'ok', text: `${res.count} ação(ões) agendada(s) em lote na Linha do Tempo!` });
+      await onUpdated();
+    } catch (err) {
+      setBulkError(err instanceof Error ? err.message : 'Erro ao importar lote.');
+    } finally {
+      setBulkSubmitting(false);
+    }
+  }
+
   const scheduledPhaseTags = useMemo(
     () => new Set(campaign.scheduledActions.map((s) => s.payload?.phaseTag).filter(Boolean)),
     [campaign.scheduledActions],
   );
 
   const groupedSchedules = useMemo(() => {
-    const filtered = campaign.scheduledActions.filter((s) =>
-      statusFilter === 'all' ? true : s.status === statusFilter,
-    );
+    const filtered = campaign.scheduledActions.filter((s) => {
+      const matchStatus = statusFilter === 'all' ? true : s.status === statusFilter;
+      const matchPhase =
+        phaseFilter === 'all' ? true : (s.payload?.phaseTag || '') === phaseFilter;
+      return matchStatus && matchPhase;
+    });
     const groups = new Map<string, ScheduleItem[]>();
     for (const item of filtered) {
       const dayKey = new Date(item.scheduledFor).toLocaleDateString('pt-BR', {
@@ -357,7 +466,7 @@ export function CampaignSchedulerTab({
       groups.set(dayKey, list);
     }
     return Array.from(groups.entries());
-  }, [campaign.scheduledActions, statusFilter]);
+  }, [campaign.scheduledActions, statusFilter, phaseFilter]);
 
   const previewGroup = campaign.groups[0] || { name: `${campaign.name} #01`, sortOrder: 1 };
 
@@ -460,9 +569,55 @@ export function CampaignSchedulerTab({
             <ClipboardList className="h-3.5 w-3.5 text-emerald-400" />
             Enviar Pesquisa
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              setBulkError(null);
+              setBulkOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800"
+          >
+            <Upload className="h-3.5 w-3.5 text-sky-400" />
+            Importar Lote
+          </button>
+          {campaign.scheduledActions.some((s) => s.status === 'pending') && (
+            <div className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-1.5 py-1 text-[10.5px] text-zinc-400">
+              <span className="px-1">Pendentes:</span>
+              <button
+                type="button"
+                disabled={shifting}
+                onClick={() => void handleShiftPending(-1)}
+                className="rounded px-1.5 py-0.5 text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
+              >
+                -1d
+              </button>
+              <button
+                type="button"
+                disabled={shifting}
+                onClick={() => void handleShiftPending(1)}
+                className="rounded px-1.5 py-0.5 text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
+              >
+                +1d
+              </button>
+            </div>
+          )}
         </div>
 
-        <div className="flex flex-wrap gap-1 rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-[11px]">
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={phaseFilter}
+            onChange={(e) => setPhaseFilter(e.target.value)}
+            aria-label="Filtrar por fase"
+            className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-[11px] text-zinc-200 focus:border-emerald-500/60 focus:outline-none"
+          >
+            <option value="all">Todas as fases</option>
+            {PHASE_TAG_OPTIONS.filter((o) => o.value).map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+          <div className="flex flex-wrap gap-1 rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-[11px]">
           {(
             [
               { id: 'all', label: `Todos (${campaign.scheduledActions.length})` },
@@ -491,6 +646,7 @@ export function CampaignSchedulerTab({
               {f.label}
             </button>
           ))}
+          </div>
         </div>
       </div>
 
@@ -604,7 +760,17 @@ export function CampaignSchedulerTab({
                                 {item.recurrenceRule && item.recurrenceRule !== 'none' && (
                                   <span className="inline-flex items-center gap-1 rounded-full bg-zinc-900 px-2 py-0.5 text-[10px] text-zinc-400">
                                     <Repeat className="h-2.5 w-2.5" />
-                                    {item.recurrenceRule === 'daily' ? 'Diário' : 'Seg–Sex'}
+                                    {item.recurrenceRule === 'daily'
+                                      ? 'Diário'
+                                      : item.recurrenceRule === 'weekly'
+                                        ? 'Semanal'
+                                        : 'Seg–Sex'}
+                                  </span>
+                                )}
+                                {item.payload?.phaseTag && (
+                                  <span className="rounded-full border border-zinc-800 bg-zinc-900/90 px-2 py-0.5 text-[10px] text-zinc-300">
+                                    {PHASE_TAG_OPTIONS.find((p) => p.value === item.payload?.phaseTag)?.label ||
+                                      item.payload.phaseTag}
                                   </span>
                                 )}
                               </div>
@@ -720,6 +886,14 @@ export function CampaignSchedulerTab({
                             )}
                             <button
                               type="button"
+                              onClick={() => void handleScheduleAction(item.id, 'duplicate_day')}
+                              title="Duplicar para o dia seguinte (+24h)"
+                              className="rounded-lg border border-zinc-800 bg-[#111114] px-2 py-1.5 text-[10.5px] font-medium text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
+                            >
+                              +1d
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => void handleScheduleAction(item.id, 'duplicate')}
                               title="Duplicar (+1h)"
                               className="rounded-lg border border-zinc-800 bg-[#111114] p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
@@ -819,16 +993,61 @@ export function CampaignSchedulerTab({
                   ))}
                 </div>
 
-                <div>
-                  <label className="mb-1 block text-[11px] text-zinc-400">Título interno (opcional)</label>
-                  <input
-                    type="text"
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    placeholder="Ex: Lembrete Aula 1 · 19h"
-                    className="w-full rounded-xl border border-zinc-800 bg-[#111114] px-3 py-2 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
-                  />
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="sm:col-span-2">
+                    <label className="mb-1 block text-[11px] text-zinc-400">Título interno (opcional)</label>
+                    <input
+                      type="text"
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                      placeholder="Ex: Lembrete Aula 1 · 19h"
+                      className="w-full rounded-xl border border-zinc-800 bg-[#111114] px-3 py-2 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-zinc-400">Fase</label>
+                    <select
+                      value={phaseTag}
+                      onChange={(e) => setPhaseTag(e.target.value)}
+                      className="w-full rounded-xl border border-zinc-800 bg-[#111114] px-2.5 py-2 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+                    >
+                      {PHASE_TAG_OPTIONS.map((o) => (
+                        <option key={o.value || 'none'} value={o.value}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
+
+                {(actionType === 'open_group' || actionType === 'close_group') && (
+                  <div className="space-y-1.5 rounded-xl border border-zinc-800/80 bg-[#111114] p-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="text-[11px] text-zinc-300">
+                        {actionType === 'open_group'
+                          ? 'Mensagem enviada logo após ABRIR os grupos (opcional)'
+                          : 'Mensagem enviada logo após FECHAR os grupos (opcional)'}
+                      </label>
+                      <div className="flex flex-wrap gap-1">
+                        <button type="button" onClick={() => insertTextToken('{{grupo}}')} className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-sky-400">+ Grupo</button>
+                        <button type="button" onClick={() => insertTextToken('{{link_pesquisa}}')} className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-emerald-400">+ Pesquisa</button>
+                        <button type="button" onClick={() => insertTextToken('{Oi|Olá|Fala}')} className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-emerald-400">+ Variação</button>
+                      </div>
+                    </div>
+                    <textarea
+                      ref={textAreaRef}
+                      rows={3}
+                      value={text}
+                      onChange={(e) => setText(e.target.value)}
+                      placeholder={
+                        actionType === 'open_group'
+                          ? 'Grupo aberto! Mandem suas dúvidas aqui até às 20h 👇'
+                          : 'Grupo fechado por hoje! Obrigado pela participação, amanhã voltamos com tudo!'
+                      }
+                      className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+                    />
+                  </div>
+                )}
 
                 {actionType === 'send_message' && (
                   <>
@@ -874,10 +1093,14 @@ export function CampaignSchedulerTab({
                         <label className="text-[11px] text-zinc-400">
                           {messageType === 'poll' ? 'Pergunta da enquete' : messageType === 'text' ? 'Mensagem' : 'Legenda (opcional)'}
                         </label>
-                        <div className="flex gap-1">
+                        <div className="flex flex-wrap gap-1">
                           <button type="button" onClick={() => wrapSelection('*')} className="rounded border border-zinc-800 bg-[#111114] px-1.5 py-0.5 text-[10px] font-bold text-zinc-300">B</button>
                           <button type="button" onClick={() => wrapSelection('_')} className="rounded border border-zinc-800 bg-[#111114] px-1.5 py-0.5 text-[10px] italic text-zinc-300">I</button>
                           <button type="button" onClick={() => insertTextToken('{{grupo}}')} className="rounded border border-zinc-800 bg-[#111114] px-1.5 py-0.5 text-[10px] text-sky-400">+ Grupo</button>
+                          <button type="button" onClick={() => insertTextToken('{{campanha}}')} className="rounded border border-zinc-800 bg-[#111114] px-1.5 py-0.5 text-[10px] text-sky-400">+ Campanha</button>
+                          <button type="button" onClick={() => insertTextToken('{{numero}}')} className="rounded border border-zinc-800 bg-[#111114] px-1.5 py-0.5 text-[10px] text-zinc-300">+ Nº</button>
+                          <button type="button" onClick={() => insertTextToken('{{link_pesquisa}}')} className="rounded border border-zinc-800 bg-[#111114] px-1.5 py-0.5 text-[10px] text-emerald-400">+ Pesquisa</button>
+                          <button type="button" onClick={() => insertTextToken('{{data}}')} className="rounded border border-zinc-800 bg-[#111114] px-1.5 py-0.5 text-[10px] text-zinc-300">+ Data</button>
                           <button type="button" onClick={() => insertTextToken('{Oi|Olá|Fala}')} className="rounded border border-zinc-800 bg-[#111114] px-1.5 py-0.5 text-[10px] text-emerald-400">+ Variação</button>
                         </div>
                       </div>
@@ -1012,15 +1235,18 @@ export function CampaignSchedulerTab({
                   {sendMode === 'schedule' && (
                     <div>
                       <label className="mb-1 block text-[11px] text-zinc-400">Repetir</label>
-                      <select
-                        value={recurrenceRule}
-                        onChange={(e) => setRecurrenceRule(e.target.value as 'none' | 'daily' | 'weekdays')}
-                        className="w-full rounded-lg border border-zinc-800 bg-[#111114] px-2.5 py-2 text-xs text-zinc-100"
-                      >
-                        <option value="none">Uma vez</option>
-                        <option value="daily">Todo dia</option>
-                        <option value="weekdays">Seg–Sex</option>
-                      </select>
+                        <select
+                          value={recurrenceRule}
+                          onChange={(e) =>
+                            setRecurrenceRule(e.target.value as 'none' | 'daily' | 'weekdays' | 'weekly')
+                          }
+                          className="w-full rounded-lg border border-zinc-800 bg-[#111114] px-2.5 py-2 text-xs text-zinc-100"
+                        >
+                          <option value="none">Uma vez</option>
+                          <option value="daily">Todo dia</option>
+                          <option value="weekdays">Seg–Sex</option>
+                          <option value="weekly">Semanal</option>
+                        </select>
                     </div>
                   )}
                 </div>
@@ -1078,6 +1304,64 @@ export function CampaignSchedulerTab({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Bulk JSON Sequence Import Modal */}
+      {bulkOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <form
+            onSubmit={handleBulkImport}
+            className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#111114] shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-4">
+              <div>
+                <h2 className="text-sm font-semibold text-zinc-100">Importar Sequência em Lote (JSON)</h2>
+                <p className="text-[11px] text-zinc-400">
+                  Agende até 60 ações de uma vez (mensagens, enquetes, aberturas/fechamentos e viradas de fase).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBulkOpen(false)}
+                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex-1 space-y-3 overflow-y-auto p-5">
+              {bulkError && (
+                <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-200">
+                  {bulkError}
+                </div>
+              )}
+              <textarea
+                rows={12}
+                required
+                value={bulkJson}
+                onChange={(e) => setBulkJson(e.target.value)}
+                placeholder={`[\n  {\n    "actionType": "send_message",\n    "scheduledFor": "2026-12-26T12:00:00.000Z",\n    "payload": {\n      "title": "Dia 01 — Boas-vindas",\n      "phaseTag": "captacao",\n      "messageType": "text",\n      "text": "{Oi|Olá}, pessoal!"\n    }\n  }\n]`}
+                className="w-full rounded-xl border border-zinc-800 bg-zinc-950 p-3 font-mono text-[11px] leading-relaxed text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+              />
+            </div>
+            <div className="flex justify-end gap-2 border-t border-zinc-800 px-5 py-3.5">
+              <button
+                type="button"
+                onClick={() => setBulkOpen(false)}
+                className="rounded-lg border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-xs text-zinc-300"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={bulkSubmitting}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                {bulkSubmitting ? 'Importando...' : 'Agendar Lote'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>
