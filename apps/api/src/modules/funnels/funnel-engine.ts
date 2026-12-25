@@ -453,6 +453,8 @@ export async function stepFunnelExecution(
         kind === 'document' ||
         kind === 'file'
       ) {
+        const { resolveMediaForProvider } = await import('../../lib/media-resolver.js');
+        const resolved = await resolveMediaForProvider(String(item.fileUrl || ''));
         await provider.sendMedia(instance.apiToken, {
           to: execution.contact.phone,
           type:
@@ -461,7 +463,9 @@ export async function stepFunnelExecution(
               : kind === 'file'
                 ? 'document'
                 : (kind as 'ptt' | 'image' | 'video' | 'document'),
-          fileUrl: String(item.fileUrl || ''),
+          fileUrl: resolved.source,
+          mimeType: resolved.mimeType,
+          docName: resolved.fileName,
           caption: item.text ? renderMessageTemplate(String(item.text), templateVars) : undefined,
         });
       } else if (kind === 'delay') {
@@ -522,10 +526,14 @@ export async function stepFunnelExecution(
     }
   } else if (currentNode.type === 'audio' && instance) {
     const provider = getProvider(instance.provider);
+    const { resolveMediaForProvider } = await import('../../lib/media-resolver.js');
+    const resolved = await resolveMediaForProvider(String(currentNode.data.fileUrl || ''));
     await provider.sendMedia(instance.apiToken, {
       to: execution.contact.phone,
       type: 'ptt',
-      fileUrl: String(currentNode.data.fileUrl || ''),
+      fileUrl: resolved.source,
+      mimeType: resolved.mimeType,
+      docName: resolved.fileName,
     });
   } else if (currentNode.type === 'menu' && instance) {
     const provider = getProvider(instance.provider);

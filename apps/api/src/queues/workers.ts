@@ -4,6 +4,8 @@ import { prisma } from '../lib/prisma.js';
 import { createBullMqConnection, redis } from '../lib/redis.js';
 import { getProvider } from '../providers/provider.factory.js';
 import { refreshRedirectCache } from '../modules/redirector/redirector.service.js';
+import { resolveMediaForProvider } from '../lib/media-resolver.js';
+import { renderMessageTemplate } from '../lib/text-utils.js';
 import { blastQueue, closeQueues } from './queues.js';
 import { formatMenuFallbackText, stepFunnelExecution } from '../modules/funnels/funnel-engine.js';
 import { runScheduledAzaMonitor } from '../modules/external/aza-monitor.service.js';
@@ -18,6 +20,15 @@ const workerConnections = [
 ];
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const sleepRandom = (minMs: number, maxMs: number) =>
+  sleep(Math.floor(Math.random() * (maxMs - minMs + 1)) + minMs);
+
+function getSchedulerDelayRange(speed?: string): [number, number] {
+  if (speed === 'safe') return [4000, 6500];
+  if (speed === 'fast') return [1000, 1800];
+  return [2000, 3500];
+}
 
 // 1. Group Operations Worker (Batch Create & Batch Update)
 export const groupOpsWorker = new Worker(
@@ -42,42 +53,55 @@ export const groupOpsWorker = new Worker(
       });
       if (!campaign) return;
       const provider = getProvider(campaign.instance.provider);
+      const resolvedPhoto = photoUrl ? await resolveMediaForProvider(photoUrl).catch(() => null) : null;
 
       for (let i = 0; i < count; i++) {
         const num = String(startIndex + i).padStart(2, '0');
         const groupName = `${prefix} #${num}`;
-        const created = await provider.createGroup(campaign.instance.apiToken, {
-          name: groupName,
-          participants,
-        });
-
-        if (description) {
-          await provider.updateGroupDescription(campaign.instance.apiToken, created.groupJid, description);
-        }
-        if (photoUrl) {
-          await provider.updateGroupPhoto(campaign.instance.apiToken, created.groupJid, photoUrl);
-        }
-        if (announceOnlyAdmins) {
-          await provider.setGroupAnnounce(campaign.instance.apiToken, created.groupJid, true);
-        }
-
-        const inviteUrl =
-          created.inviteUrl ||
-          (await provider.getGroupInviteLink(campaign.instance.apiToken, created.groupJid));
-
-        await prisma.whatsappGroup.create({
-          data: {
-            campaignId,
-            groupJid: created.groupJid,
+        try {
+          const created = await provider.createGroup(campaign.instance.apiToken, {
             name: groupName,
-            inviteUrl,
-            isClosed: announceOnlyAdmins,
-            sortOrder: startIndex + i,
-          },
-        });
+            participants,
+          });
+
+          if (description) {
+            await provider
+              .updateGroupDescription(campaign.instance.apiToken, created.groupJid, description)
+              .catch(() => {});
+          }
+          if (resolvedPhoto?.source) {
+            await provider
+              .updateGroupPhoto(campaign.instance.apiToken, created.groupJid, resolvedPhoto.source)
+              .catch(() => {});
+          }
+          if (announceOnlyAdmins) {
+            await provider
+              .setGroupAnnounce(campaign.instance.apiToken, created.groupJid, true)
+              .catch(() => {});
+          }
+
+          const inviteUrl =
+            created.inviteUrl ||
+            (await provider.getGroupInviteLink(campaign.instance.apiToken, created.groupJid).catch(() => ''));
+
+          await prisma.whatsappGroup.create({
+            data: {
+              campaignId,
+              groupJid: created.groupJid,
+              name: groupName,
+              inviteUrl,
+              isClosed: announceOnlyAdmins,
+              sortOrder: startIndex + i,
+            },
+          });
+        } catch (err) {
+          console.error(`[GroupOps] Failed creating "${groupName}":`, err);
+        }
 
         // Anti-ban pause between group creations
-        await sleep(3000);
+        if (i < count - 1) {
+          await sleepRandom(3000, 5000);
+        }
       }
 
       for (const link of campaign.redirectLinks) {
@@ -98,29 +122,37 @@ export const groupOpsWorker = new Worker(
       });
       if (!campaign) return;
       const provider = getProvider(campaign.instance.provider);
+      const resolvedPhoto =
+        action === 'photo' && value ? await resolveMediaForProvider(value).catch(() => null) : null;
 
       for (let i = 0; i < campaign.groups.length; i++) {
         const group = campaign.groups[i];
-        if (action === 'open' || action === 'close') {
-          const close = action === 'close';
-          await provider.setGroupAnnounce(campaign.instance.apiToken, group.groupJid, close);
-          await prisma.whatsappGroup.update({
-            where: { id: group.id },
-            data: { isClosed: close },
-          });
-        } else if (action === 'rename' && value) {
-          const newName = `${value} #${String(i + 1).padStart(2, '0')}`;
-          await provider.updateGroupName(campaign.instance.apiToken, group.groupJid, newName);
-          await prisma.whatsappGroup.update({
-            where: { id: group.id },
-            data: { name: newName },
-          });
-        } else if (action === 'description' && value) {
-          await provider.updateGroupDescription(campaign.instance.apiToken, group.groupJid, value);
-        } else if (action === 'photo' && value) {
-          await provider.updateGroupPhoto(campaign.instance.apiToken, group.groupJid, value);
+        try {
+          if (action === 'open' || action === 'close') {
+            const close = action === 'close';
+            await provider.setGroupAnnounce(campaign.instance.apiToken, group.groupJid, close);
+            await prisma.whatsappGroup.update({
+              where: { id: group.id },
+              data: { isClosed: close },
+            });
+          } else if (action === 'rename' && value) {
+            const newName = `${value} #${String(i + 1).padStart(2, '0')}`;
+            await provider.updateGroupName(campaign.instance.apiToken, group.groupJid, newName);
+            await prisma.whatsappGroup.update({
+              where: { id: group.id },
+              data: { name: newName },
+            });
+          } else if (action === 'description' && value) {
+            await provider.updateGroupDescription(campaign.instance.apiToken, group.groupJid, value);
+          } else if (action === 'photo' && resolvedPhoto?.source) {
+            await provider.updateGroupPhoto(campaign.instance.apiToken, group.groupJid, resolvedPhoto.source);
+          }
+        } catch (err) {
+          console.error(`[GroupOps] Failed action "${action}" on "${group.name}":`, err);
         }
-        await sleep(1500);
+        if (i < campaign.groups.length - 1) {
+          await sleepRandom(1500, 2600);
+        }
       }
     }
   },
@@ -144,49 +176,132 @@ export const schedulerWorker = new Worker(
 
     await prisma.scheduledAction.update({
       where: { id: action.id },
-      data: { status: 'processing' },
+      data: { status: 'processing', errorMessage: null },
     });
 
+    const payload = (action.payload && typeof action.payload === 'object'
+      ? action.payload
+      : {}) as Record<string, unknown>;
+    const provider = getProvider(action.campaign.instance.provider);
+    const token = action.campaign.instance.apiToken;
+
+    const targetGroupIds = Array.isArray(payload.targetGroupIds)
+      ? new Set(payload.targetGroupIds.map(String).filter(Boolean))
+      : null;
+    const targetGroups =
+      targetGroupIds && targetGroupIds.size > 0
+        ? action.campaign.groups.filter((g) => targetGroupIds.has(g.id))
+        : action.campaign.groups;
+
+    const results: Array<{ groupId: string; groupName: string; ok: boolean; error?: string }> = [];
+    const [delayMin, delayMax] = getSchedulerDelayRange(
+      typeof payload.speed === 'string' ? payload.speed : undefined,
+    );
+
     try {
-      const payload = action.payload as Record<string, unknown>;
-      const provider = getProvider(action.campaign.instance.provider);
-      const token = action.campaign.instance.apiToken;
-
-      for (const group of action.campaign.groups) {
-        if (action.actionType === 'open_group' || action.actionType === 'close_group') {
-          const close = action.actionType === 'close_group';
-          await provider.setGroupAnnounce(token, group.groupJid, close);
-          await prisma.whatsappGroup.update({ where: { id: group.id }, data: { isClosed: close } });
-        } else if (action.actionType === 'send_message') {
-          const msgType = String(payload.messageType || 'text');
-          const mentions = payload.mentionAll ? 'all' : undefined;
-          const text = String(payload.text || '');
-
-          if (msgType === 'text') {
-            await provider.sendText(token, { to: group.groupJid, text, mentions });
-          } else if (msgType === 'poll' || msgType === 'menu') {
-            await provider.sendMenu(token, {
-              to: group.groupJid,
-              type: msgType === 'poll' ? 'poll' : 'button',
-              text,
-              choices: Array.isArray(payload.choices) ? payload.choices.map(String) : [],
-            });
-          } else {
-            await provider.sendMedia(token, {
-              to: group.groupJid,
-              type: msgType as 'image' | 'video' | 'audio' | 'ptt' | 'document',
-              fileUrl: String(payload.fileUrl || ''),
-              caption: text,
-              mentions,
-            });
-          }
-        }
-        await sleep(2000);
+      if (targetGroups.length === 0) {
+        throw new Error('Nenhum grupo encontrado nesta campanha para executar a ação.');
       }
+
+      const msgType = String(payload.messageType || 'text');
+      const mediaFileUrl = String(payload.fileUrl || payload.photoUrl || '');
+      const needsMedia =
+        (action.actionType === 'send_message' && msgType !== 'text' && msgType !== 'poll' && msgType !== 'menu') ||
+        (action.actionType === 'update_meta' && (payload.metaKind === 'photo' || Boolean(payload.photoUrl)));
+
+      const resolvedMedia =
+        needsMedia && mediaFileUrl ? await resolveMediaForProvider(mediaFileUrl) : null;
+
+      for (let i = 0; i < targetGroups.length; i++) {
+        const group = targetGroups[i];
+        try {
+          if (action.actionType === 'open_group' || action.actionType === 'close_group') {
+            const close = action.actionType === 'close_group';
+            await provider.setGroupAnnounce(token, group.groupJid, close);
+            await prisma.whatsappGroup.update({ where: { id: group.id }, data: { isClosed: close } });
+          } else if (action.actionType === 'update_meta') {
+            const metaKind = String(payload.metaKind || '');
+            const namePrefix = String(payload.namePrefix || '').trim();
+            const description = String(payload.description || '').trim();
+
+            if (namePrefix && (metaKind === 'rename' || !metaKind)) {
+              const newName = `${namePrefix} #${String(i + 1).padStart(2, '0')}`;
+              await provider.updateGroupName(token, group.groupJid, newName);
+              await prisma.whatsappGroup.update({ where: { id: group.id }, data: { name: newName } });
+            }
+            if (description && (metaKind === 'description' || !metaKind)) {
+              await provider.updateGroupDescription(token, group.groupJid, description);
+            }
+            if (resolvedMedia?.source && (metaKind === 'photo' || (!metaKind && payload.photoUrl))) {
+              await provider.updateGroupPhoto(token, group.groupJid, resolvedMedia.source);
+            }
+          } else if (action.actionType === 'send_message') {
+            const rawText = String(payload.text || '');
+            const renderedText = renderMessageTemplate(rawText, {
+              grupo: group.name,
+              campanha: action.campaign.name,
+            });
+
+            // Never send mentions: 'all' on Evolution API v2 (prevents WhatsApp Web message disappearing bug)
+            if (msgType === 'text') {
+              await provider.sendText(token, { to: group.groupJid, text: renderedText });
+            } else if (msgType === 'poll' || msgType === 'menu') {
+              await provider.sendMenu(token, {
+                to: group.groupJid,
+                type: msgType === 'poll' ? 'poll' : 'button',
+                text: renderedText,
+                choices: Array.isArray(payload.choices) ? payload.choices.map(String).filter(Boolean) : [],
+              });
+            } else {
+              if (!resolvedMedia?.source) {
+                throw new Error('Mídia obrigatória não encontrada para este envio.');
+              }
+              await provider.sendMedia(token, {
+                to: group.groupJid,
+                type: msgType as 'image' | 'video' | 'audio' | 'ptt' | 'document',
+                fileUrl: resolvedMedia.source,
+                mimeType: resolvedMedia.mimeType,
+                docName: (typeof payload.fileName === 'string' && payload.fileName) || resolvedMedia.fileName,
+                caption: renderedText || undefined,
+              });
+            }
+          }
+
+          results.push({ groupId: group.id, groupName: group.name, ok: true });
+        } catch (groupErr) {
+          results.push({
+            groupId: group.id,
+            groupName: group.name,
+            ok: false,
+            error: groupErr instanceof Error ? groupErr.message : 'Falha ao enviar para o grupo',
+          });
+        }
+
+        if (i < targetGroups.length - 1) {
+          await sleepRandom(delayMin, delayMax);
+        }
+      }
+
+      const delivered = results.filter((r) => r.ok).length;
+      const failed = results.length - delivered;
+      const finalStatus = delivered > 0 ? 'done' : 'failed';
+      const executionReport = {
+        total: results.length,
+        delivered,
+        failed,
+        finishedAt: new Date().toISOString(),
+        results,
+      };
 
       await prisma.scheduledAction.update({
         where: { id: action.id },
-        data: { status: 'done', executedAt: new Date() },
+        data: {
+          status: finalStatus,
+          executedAt: new Date(),
+          errorMessage:
+            failed > 0 ? `${failed} de ${results.length} grupo(s) falharam no envio.` : null,
+          payload: { ...payload, executionReport } as object,
+        },
       });
 
       if (action.recurrenceRule === 'daily' || action.recurrenceRule === 'weekdays') {
@@ -197,11 +312,12 @@ export const schedulerWorker = new Worker(
             nextDate.setDate(nextDate.getDate() + 1);
           }
         }
+        const { executionReport: _prevReport, ...cleanPayload } = payload;
         const nextAction = await prisma.scheduledAction.create({
           data: {
             campaignId: action.campaignId,
             actionType: action.actionType,
-            payload: action.payload as object,
+            payload: cleanPayload as object,
             scheduledFor: nextDate,
             recurrenceRule: action.recurrenceRule,
             status: 'pending',
@@ -210,7 +326,7 @@ export const schedulerWorker = new Worker(
         const { schedulerQueue } = await import('./queues.js');
         const delay = Math.max(1000, nextDate.getTime() - Date.now());
         await schedulerQueue.add(
-          'execute-scheduled',
+          'execute-scheduled-action',
           { scheduledActionId: nextAction.id },
           { delay, jobId: `sched_${nextAction.id}` },
         );
@@ -297,10 +413,13 @@ export const blastWorker = new Worker(
           });
         }
       } else {
+        const resolved = await resolveMediaForProvider(String(payload.fileUrl || ''));
         await provider.sendMedia(nextItem.instance.apiToken, {
           to: nextItem.contact.phone,
           type: msgType as 'image' | 'video' | 'audio' | 'ptt' | 'document',
-          fileUrl: String(payload.fileUrl || ''),
+          fileUrl: resolved.source,
+          mimeType: resolved.mimeType,
+          docName: resolved.fileName,
           caption: rawText,
         });
       }

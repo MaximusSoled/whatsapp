@@ -5,6 +5,7 @@ import { EvolutionProvider } from '../../providers/evolution.provider.js';
 import { startFunnelExecution, stepFunnelExecution } from '../funnels/funnel-engine.js';
 import { extractTrackingFromMessage, trackLeadEvent } from '../leads/tracking.service.js';
 import { AUTOMATION_GROUP_JID, handleAutomationGroupCommand } from '../external/group-command.service.js';
+import { refreshRedirectCache } from '../redirector/redirector.service.js';
 import { verifyWebhookSecret } from './webhook-auth.js';
 
 interface EvolutionWebhookPayload {
@@ -80,7 +81,7 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
       const [dbGroup, inst] = await Promise.all([
         prisma.whatsappGroup.findFirst({
           where: { groupJid },
-          include: { campaign: true },
+          include: { campaign: { include: { redirectLinks: { select: { slug: true } } } } },
         }),
         prisma.instance.findFirst({ where: { apiToken: instanceName } }),
       ]);
@@ -90,6 +91,16 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
       const isLeave = action === 'remove';
 
       if (isJoin || isLeave) {
+        const validPhones = Array.from(
+          new Set(
+            data.participants
+              .map((raw) => String(raw).replace(/@.*$/, '').replace(/\D/g, ''))
+              .filter(Boolean),
+          ),
+        );
+
+        let deltaMembers = 0;
+
         const targetTrigger = isJoin ? 'group_join' : 'group_leave';
         const candidateFunnels = await prisma.funnel.findMany({
           where: { active: true, triggerType: targetTrigger },
@@ -101,14 +112,13 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
             (!f.campaignId && !f.triggerKey),
         );
 
-        for (const rawParticipant of data.participants) {
-          const phone = String(rawParticipant).replace(/@.*$/, '').replace(/\D/g, '');
-          if (!phone) continue;
-
+        for (const phone of validPhones) {
           if (isJoin && dbGroup?.campaign.blacklistPhones.includes(phone)) {
             await evolution.removeGroupParticipant(instanceName, dbGroup.groupJid, phone).catch(() => {});
             continue;
           }
+
+          deltaMembers += isJoin ? 1 : -1;
 
           await trackLeadEvent({
             phone,
@@ -147,6 +157,20 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
             for (const f of matchingFunnels) {
               await startFunnelExecution(f.id, contact.id, inst?.id).catch(() => {});
             }
+          }
+        }
+
+        if (dbGroup && deltaMembers !== 0) {
+          const nextCount = Math.max(0, dbGroup.memberCount + deltaMembers);
+          const nextIsFull = nextCount >= dbGroup.campaign.maxMembersPerGroup;
+          await prisma.whatsappGroup
+            .update({
+              where: { id: dbGroup.id },
+              data: { memberCount: nextCount, isFull: nextIsFull },
+            })
+            .catch(() => {});
+          for (const link of dbGroup.campaign.redirectLinks) {
+            await refreshRedirectCache(link.slug).catch(() => {});
           }
         }
       }
