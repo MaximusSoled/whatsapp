@@ -1,16 +1,32 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { MessageSquare, Lock } from 'lucide-react';
+import { MessageSquare, Lock, Eye, EyeOff } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
+
+function getSafeNextPath(): string | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const next = params.get('next');
+  if (next && next.startsWith('/') && !next.startsWith('//') && next !== '/login') {
+    return next;
+  }
+  return null;
+}
 
 export default function LoginPage() {
   const router = useRouter();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [nextPath, setNextPath] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    setNextPath(getSafeNextPath());
+  }, []);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -21,9 +37,9 @@ export default function LoginPage() {
         method: 'POST',
         body: JSON.stringify({ email, password }),
       });
-      router.push('/dashboard');
+      router.push(nextPath || '/dashboard');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao entrar');
+      setError(err instanceof Error ? err.message : 'E-mail ou senha inválidos.');
     } finally {
       setLoading(false);
     }
@@ -38,9 +54,15 @@ export default function LoginPage() {
           </div>
           <div>
             <h1 className="text-base font-semibold text-zinc-100">ZapLaunch</h1>
-            <p className="text-xs text-zinc-500">Workspace de Automação WhatsApp</p>
+            <p className="text-xs text-zinc-500">Automação de Grupos e WhatsApp 1x1</p>
           </div>
         </div>
+
+        {nextPath && (
+          <p className="mb-4 rounded-lg border border-sky-500/25 bg-sky-500/10 px-3 py-2 text-xs text-sky-300">
+            Entre para continuar de onde você parou.
+          </p>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
@@ -48,22 +70,34 @@ export default function LoginPage() {
             <input
               type="email"
               required
+              autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="admin@example.com"
+              placeholder="voce@suaempresa.com"
               className="w-full rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-sm text-zinc-100 outline-none focus:border-emerald-500"
             />
           </div>
           <div>
             <label className="mb-1.5 block text-xs font-medium text-zinc-400">Senha</label>
-            <input
-              type="password"
-              required
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••"
-              className="w-full rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-sm text-zinc-100 outline-none focus:border-emerald-500"
-            />
+            <div className="relative">
+              <input
+                type={showPassword ? 'text' : 'password'}
+                required
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full rounded-lg border border-zinc-800 bg-[#09090b] py-2 pl-3 pr-10 text-sm text-zinc-100 outline-none focus:border-emerald-500"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((v) => !v)}
+                aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-zinc-500 hover:text-zinc-200"
+              >
+                {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
           </div>
 
           {error && (

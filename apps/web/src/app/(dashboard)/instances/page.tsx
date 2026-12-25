@@ -1,8 +1,19 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Plus, QrCode, RefreshCw, Trash2, Smartphone } from 'lucide-react';
+import {
+  Plus,
+  QrCode,
+  RefreshCw,
+  Trash2,
+  Smartphone,
+  ChevronDown,
+  ChevronUp,
+  CheckCircle2,
+  X,
+} from 'lucide-react';
 import { apiFetch } from '@/lib/api';
+import { formatInstanceStatus } from '@/lib/labels';
 
 interface Instance {
   id: string;
@@ -19,8 +30,10 @@ export default function InstancesPage() {
   const [name, setName] = useState('');
   const [provider, setProvider] = useState<'evolution' | 'uazapi' | 'meta_cloud'>('evolution');
   const [apiToken, setApiToken] = useState('');
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
 
   const [qrModal, setQrModal] = useState<{
     instanceId: string;
@@ -35,40 +48,45 @@ export default function InstancesPage() {
       const data = await apiFetch<{ instances: Instance[] }>('/api/instances');
       setInstances(data.instances);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao carregar instâncias');
+      setError(err instanceof Error ? err.message : 'Erro ao carregar números do WhatsApp.');
     } finally {
       setLoading(false);
     }
   }
 
   useEffect(() => {
-    loadInstances();
+    void loadInstances();
   }, []);
 
-  async function handleCreate(e: React.FormEvent) {
-    e.preventDefault();
-    setError('');
-    setCreating(true);
-    try {
-      await apiFetch('/api/instances', {
-        method: 'POST',
-        body: JSON.stringify({
-          name,
-          provider,
-          apiToken: provider === 'evolution' ? undefined : apiToken.trim() || undefined,
-        }),
-      });
-      setName('');
-      setApiToken('');
-      await loadInstances();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao criar instância');
-    } finally {
-      setCreating(false);
-    }
-  }
+  // Poll QR modal automatically every 3 seconds until connected
+  useEffect(() => {
+    if (!qrModal) return;
+    const currentId = qrModal.instanceId;
+    const currentName = qrModal.name;
+    let active = true;
 
-  async function handleConnect(instance: Instance) {
+    const timer = setInterval(async () => {
+      try {
+        const res = await apiFetch<{ status: string }>(`/api/instances/${currentId}/status`);
+        if (!active) return;
+        if (res.status === 'connected') {
+          setQrModal(null);
+          setSuccessMsg(`WhatsApp "${currentName}" conectado com sucesso!`);
+          setTimeout(() => setSuccessMsg(''), 4500);
+          await loadInstances();
+        }
+      } catch {
+        // Ignore transient poll errors while waiting for scan
+      }
+    }, 3000);
+
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [qrModal]);
+
+  async function handleConnect(instance: Pick<Instance, 'id' | 'name'>) {
     setError('');
     try {
       const res = await apiFetch<{ status: string; qrcode?: string; paircode?: string }>(
@@ -76,6 +94,8 @@ export default function InstancesPage() {
         { method: 'POST', body: JSON.stringify({}) },
       );
       if (res.status === 'connected') {
+        setSuccessMsg(`WhatsApp "${instance.name}" já está conectado!`);
+        setTimeout(() => setSuccessMsg(''), 3500);
         await loadInstances();
         return;
       }
@@ -86,7 +106,37 @@ export default function InstancesPage() {
         paircode: res.paircode,
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao gerar QR Code');
+      setError(err instanceof Error ? err.message : 'Erro ao gerar QR Code.');
+    }
+  }
+
+  async function handleCreate(e: React.FormEvent) {
+    e.preventDefault();
+    setError('');
+    setSuccessMsg('');
+    setCreating(true);
+    try {
+      const res = await apiFetch<{ instance?: Instance }>('/api/instances', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: name.trim(),
+          provider,
+          apiToken: provider === 'evolution' ? undefined : apiToken.trim() || undefined,
+        }),
+      });
+      setName('');
+      setApiToken('');
+      await loadInstances();
+      if (provider === 'evolution' && res.instance?.id) {
+        await handleConnect({ id: res.instance.id, name: res.instance.name });
+      } else {
+        setSuccessMsg('WhatsApp adicionado! Agora conecte ou verifique o status abaixo.');
+        setTimeout(() => setSuccessMsg(''), 3500);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao adicionar WhatsApp.');
+    } finally {
+      setCreating(false);
     }
   }
 
@@ -95,102 +145,171 @@ export default function InstancesPage() {
       const res = await apiFetch<{ status: string }>(`/api/instances/${id}/status`);
       if (res.status === 'connected') {
         setQrModal(null);
+        setSuccessMsg('WhatsApp conectado com sucesso!');
+        setTimeout(() => setSuccessMsg(''), 4000);
       }
       await loadInstances();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao verificar status');
+      setError(err instanceof Error ? err.message : 'Erro ao verificar status.');
     }
   }
 
-  async function handleDelete(id: string) {
+  async function handleDelete(inst: Instance) {
+    if (
+      !window.confirm(
+        `Remover o WhatsApp "${inst.name}" do ZapLaunch?\n\nAs campanhas vinculadas perderão a conexão até você escolher outro número.`,
+      )
+    ) {
+      return;
+    }
     setError('');
     try {
-      await apiFetch(`/api/instances/${id}`, { method: 'DELETE' });
+      await apiFetch(`/api/instances/${inst.id}`, { method: 'DELETE' });
       await loadInstances();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao excluir instância');
+      setError(err instanceof Error ? err.message : 'Erro ao remover WhatsApp.');
     }
   }
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-6">
       <div>
-        <h1 className="text-lg font-semibold tracking-tight text-zinc-100">Conexão QR Code (Chips)</h1>
-        <p className="text-xs text-zinc-500">
-          Conecte seus números via Evolution API v2 (Grátis na VPS) ou Uazapi para grupos e disparos 1x1.
+        <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
+          WhatsApp Conectado
+        </h1>
+        <p className="mt-0.5 text-xs text-zinc-500">
+          Conecte seu celular escaneando o QR Code — leva menos de 30 segundos.
         </p>
       </div>
 
+      {/* Simplified 1-Field Connect Form */}
       <form
         onSubmit={handleCreate}
-        className="grid gap-3 rounded-xl border border-zinc-800/80 bg-[#111113] p-4 md:grid-cols-4"
+        className="space-y-3 rounded-2xl border border-zinc-800/80 bg-[#111113] p-5"
       >
-        <input
-          type="text"
-          required
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder="Nome do chip (ex: Chip Lançamento 01)"
-          className="rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500"
-        />
-        <select
-          value={provider}
-          onChange={(e) => setProvider(e.target.value as typeof provider)}
-          className="rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500"
-        >
-          <option value="evolution">Evolution API v2 (Grátis na VPS)</option>
-          <option value="uazapi">Uazapi.dev</option>
-          <option value="meta_cloud">Meta Cloud API (Oficial 1x1)</option>
-        </select>
-        <input
-          type="text"
-          disabled={provider === 'evolution'}
-          value={provider === 'evolution' ? '' : apiToken}
-          onChange={(e) => setApiToken(e.target.value)}
-          placeholder={
-            provider === 'evolution'
-              ? 'Automático na VPS (não precisa preencher)'
-              : 'Token da instância'
-          }
-          className="rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
-        />
-        <button
-          type="submit"
-          disabled={creating}
-          className="flex items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-50"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          {creating ? 'Criando...' : 'Adicionar Chip'}
-        </button>
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+          <div className="min-w-0 flex-1">
+            <label className="mb-1.5 block text-xs font-medium text-zinc-300">
+              Nome para identificar este WhatsApp
+            </label>
+            <input
+              type="text"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Ex: WhatsApp Comercial"
+              className="w-full rounded-xl border border-zinc-800 bg-[#09090b] px-3.5 py-2.5 text-xs text-zinc-100 outline-none focus:border-emerald-500"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={creating}
+            className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-50"
+          >
+            <Plus className="h-4 w-4" />
+            {creating
+              ? 'Gerando QR Code...'
+              : provider === 'evolution'
+                ? 'Conectar WhatsApp'
+                : 'Adicionar WhatsApp'}
+          </button>
+        </div>
+
+        {/* Progressive Disclosure for Advanced Providers */}
+        <div className="pt-1">
+          <button
+            type="button"
+            onClick={() => setShowAdvanced((v) => !v)}
+            className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-500 hover:text-zinc-300"
+          >
+            {showAdvanced ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+            Opções avançadas de conexão (Uazapi / API Oficial Meta)
+          </button>
+
+          {showAdvanced && (
+            <div className="mt-3 grid gap-3 rounded-xl border border-zinc-800/80 bg-[#09090b] p-3.5 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-[11px] text-zinc-400">Tipo de conexão</label>
+                <select
+                  value={provider}
+                  onChange={(e) => setProvider(e.target.value as typeof provider)}
+                  className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500"
+                >
+                  <option value="evolution">Padrão — QR Code Direto (Recomendado)</option>
+                  <option value="uazapi">Uazapi.dev (com token)</option>
+                  <option value="meta_cloud">API Oficial da Meta (apenas 1x1)</option>
+                </select>
+              </div>
+              {provider !== 'evolution' && (
+                <div>
+                  <label className="mb-1 block text-[11px] text-zinc-400">Token da conta</label>
+                  <input
+                    type="text"
+                    required
+                    value={apiToken}
+                    onChange={(e) => setApiToken(e.target.value)}
+                    placeholder="Cole o token fornecido pelo provedor"
+                    className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </form>
 
+      {successMsg && (
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300">
+          <span className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            {successMsg}
+          </span>
+          <button type="button" onClick={() => setSuccessMsg('')}>
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {error && (
-        <div className="rounded-lg border border-rose-500/20 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-400">
-          {error}
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-rose-500/20 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-400">
+          <span>{error}</span>
+          <button type="button" onClick={() => setError('')}>
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 
       {loading ? (
-        <p className="text-xs text-zinc-500">Carregando instâncias...</p>
+        <p className="text-xs text-zinc-500">Carregando seus números...</p>
       ) : instances.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-zinc-800 bg-[#111113] p-10 text-center text-xs text-zinc-500">
-          Nenhum chip cadastrado ainda. Adicione seu primeiro chip acima.
+        <div className="rounded-2xl border border-dashed border-zinc-800 bg-[#111113] p-12 text-center">
+          <Smartphone className="mx-auto h-8 w-8 text-zinc-600" />
+          <p className="mt-3 text-sm font-medium text-zinc-200">
+            Nenhum WhatsApp conectado ainda
+          </p>
+          <p className="mt-1 text-xs text-zinc-500">
+            Digite um nome acima e clique em &ldquo;Conectar WhatsApp&rdquo; para gerar o QR Code.
+          </p>
         </div>
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {instances.map((inst) => (
             <div
               key={inst.id}
-              className="flex flex-col justify-between rounded-xl border border-zinc-800/80 bg-[#111113] p-5"
+              className="flex flex-col justify-between rounded-2xl border border-zinc-800/80 bg-[#111113] p-5"
             >
               <div>
                 <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Smartphone className="h-4 w-4 text-emerald-400" />
-                    <h2 className="text-sm font-semibold text-zinc-100">{inst.name}</h2>
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Smartphone
+                      className={`h-4 w-4 shrink-0 ${
+                        inst.status === 'connected' ? 'text-emerald-400' : 'text-zinc-500'
+                      }`}
+                    />
+                    <h2 className="truncate text-sm font-semibold text-zinc-100">{inst.name}</h2>
                   </div>
                   <span
-                    className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+                    className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10.5px] font-medium ${
                       inst.status === 'connected'
                         ? 'bg-emerald-500/15 text-emerald-400'
                         : inst.status === 'qr_pending'
@@ -198,32 +317,37 @@ export default function InstancesPage() {
                           : 'bg-zinc-800 text-zinc-400'
                     }`}
                   >
-                    {inst.status}
+                    {formatInstanceStatus(inst.status)}
                   </span>
                 </div>
-                <p className="mt-2 text-xs text-zinc-500">
-                  Número: {inst.phoneNumber || 'Aguardando conexão'}
+                <p className="mt-2 font-mono text-xs text-zinc-500">
+                  {inst.phoneNumber || 'Aguardando leitura do QR Code'}
                 </p>
               </div>
 
               <div className="mt-5 flex items-center gap-2">
                 {inst.status !== 'connected' && (
                   <button
-                    onClick={() => handleConnect(inst)}
+                    type="button"
+                    onClick={() => void handleConnect(inst)}
                     className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-500/15 px-3 py-2 text-xs font-medium text-emerald-400 hover:bg-emerald-500/25"
                   >
                     <QrCode className="h-3.5 w-3.5" />
-                    Conectar QR
+                    Escanear QR Code
                   </button>
                 )}
                 <button
-                  onClick={() => handleCheckStatus(inst.id)}
+                  type="button"
+                  onClick={() => void handleCheckStatus(inst.id)}
+                  title="Atualizar status da conexão"
                   className="flex items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-300 hover:bg-zinc-800"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
                 </button>
                 <button
-                  onClick={() => handleDelete(inst.id)}
+                  type="button"
+                  onClick={() => void handleDelete(inst)}
+                  title="Remover WhatsApp"
                   className="flex items-center justify-center rounded-lg bg-rose-500/10 px-3 py-2 text-xs text-rose-400 hover:bg-rose-500/20"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
@@ -236,10 +360,11 @@ export default function InstancesPage() {
 
       {qrModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-sm rounded-xl border border-zinc-800 bg-[#111113] p-6 text-center shadow-2xl">
+          <div className="max-h-[90vh] w-full max-w-sm overflow-y-auto rounded-2xl border border-zinc-800 bg-[#111113] p-6 text-center shadow-2xl">
             <h3 className="text-base font-semibold text-zinc-100">Conectar {qrModal.name}</h3>
-            <p className="mt-1 text-xs text-zinc-400">
-              Abra o WhatsApp no celular → Aparelhos conectados → Conectar aparelho
+            <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
+              No celular, abra o <strong>WhatsApp</strong> → <strong>Aparelhos conectados</strong> →{' '}
+              <strong>Conectar aparelho</strong> e aponte a câmera:
             </p>
 
             {qrModal.qrcode ? (
@@ -247,25 +372,34 @@ export default function InstancesPage() {
                 <img src={qrModal.qrcode} alt="QR Code WhatsApp" className="h-56 w-56" />
               </div>
             ) : (
-              <p className="my-6 text-sm text-amber-400">QR Code não retornado pela instância.</p>
+              <p className="my-6 text-sm text-amber-400">
+                QR Code ainda não disponível. Tente clicar em &ldquo;Verificar agora&rdquo;.
+              </p>
             )}
+
+            <p className="mb-4 inline-flex items-center gap-1.5 rounded-full bg-zinc-900 px-3 py-1 text-[11px] text-zinc-400">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+              Detectando conexão automaticamente...
+            </p>
 
             {qrModal.paircode && (
               <p className="mb-4 rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-3 py-2 font-mono text-sm text-emerald-400">
-                Pair Code: {qrModal.paircode}
+                Código: {qrModal.paircode}
               </p>
             )}
 
             <div className="flex gap-2">
               <button
-                onClick={() => handleCheckStatus(qrModal.instanceId)}
-                className="flex-1 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-zinc-950 hover:bg-emerald-400"
+                type="button"
+                onClick={() => void handleCheckStatus(qrModal.instanceId)}
+                className="flex-1 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
               >
-                Já escaneei
+                Verificar agora
               </button>
               <button
+                type="button"
                 onClick={() => setQrModal(null)}
-                className="rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-2 text-sm text-zinc-300 hover:bg-zinc-800"
+                className="rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-2 text-xs text-zinc-300 hover:bg-zinc-800"
               >
                 Fechar
               </button>

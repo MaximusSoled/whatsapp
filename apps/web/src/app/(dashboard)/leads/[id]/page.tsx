@@ -25,6 +25,7 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
+import { formatExecutionStatus, formatLeadEventType } from '@/lib/labels';
 
 interface LeadEventItem {
   id: string;
@@ -128,6 +129,7 @@ export default function LeadProfilePage() {
   const [newTag, setNewTag] = useState('');
   const [noteText, setNoteText] = useState('');
   const [editingName, setEditingName] = useState('');
+  const [showAllTracking, setShowAllTracking] = useState(false);
   const [editingEmail, setEditingEmail] = useState('');
   const [editingStage, setEditingStage] = useState('new');
   const [msg, setMsg] = useState('');
@@ -410,35 +412,61 @@ export default function LeadProfilePage() {
           </div>
 
           {/* Atribuição & UTMs */}
-          <div className="space-y-2.5 rounded-xl border border-zinc-800/80 bg-[#111113] p-5">
-            <h2 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
-              <Globe className="h-3.5 w-3.5 text-sky-400" /> Rastreamento &amp; UTMs
-            </h2>
-            <div className="space-y-1.5 text-xs">
-              {[
-                ['Origem', lead.origin],
-                ['utm_source', lead.utmSource],
-                ['utm_medium', lead.utmMedium],
-                ['utm_campaign', lead.utmCampaign],
-                ['utm_content', lead.utmContent],
-                ['utm_term', lead.utmTerm],
-                ['fbclid / Meta', lead.fbclid],
-                ['gclid / Google', lead.gclid],
-                ['Referrer', lead.referrer],
-                ['Landing URL', lead.landingUrl],
-              ].map(([label, val]) => (
-                <div
-                  key={label}
-                  className="flex items-center justify-between gap-2 border-b border-zinc-800/50 py-1 last:border-0"
-                >
-                  <span className="text-zinc-500">{label}</span>
-                  <span className="max-w-[180px] truncate font-mono text-[11px] text-zinc-200">
-                    {val || '—'}
-                  </span>
+          {(() => {
+            const trackingEntries: Array<[string, string | null | undefined]> = [
+              ['Origem', lead.origin],
+              ['utm_source', lead.utmSource],
+              ['utm_medium', lead.utmMedium],
+              ['utm_campaign', lead.utmCampaign],
+              ['utm_content', lead.utmContent],
+              ['utm_term', lead.utmTerm],
+              ['fbclid / Meta', lead.fbclid],
+              ['gclid / Google', lead.gclid],
+              ['Referrer', lead.referrer],
+              ['Landing URL', lead.landingUrl],
+            ];
+            const filledEntries = trackingEntries.filter(([, val]) => Boolean(val && String(val).trim()));
+            const visibleEntries = showAllTracking ? trackingEntries : filledEntries;
+            const hasEmpty = filledEntries.length < trackingEntries.length;
+
+            return (
+              <div className="space-y-2.5 rounded-xl border border-zinc-800/80 bg-[#111113] p-5">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                    <Globe className="h-3.5 w-3.5 text-sky-400" /> Rastreamento &amp; UTMs
+                  </h2>
+                  {hasEmpty && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllTracking((v) => !v)}
+                      className="text-[11px] font-medium text-emerald-400 hover:text-emerald-300"
+                    >
+                      {showAllTracking ? 'Ocultar campos vazios' : 'Ver todos os campos'}
+                    </button>
+                  )}
                 </div>
-              ))}
-            </div>
-          </div>
+                {visibleEntries.length === 0 ? (
+                  <p className="text-xs leading-relaxed text-zinc-500">
+                    Entrada orgânica / direta — sem link de anúncio registrado.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5 text-xs">
+                    {visibleEntries.map(([label, val]) => (
+                      <div
+                        key={label}
+                        className="flex items-center justify-between gap-2 border-b border-zinc-800/50 py-1 last:border-0"
+                      >
+                        <span className="text-zinc-500">{label}</span>
+                        <span className="max-w-[180px] truncate font-mono text-[11px] text-zinc-200">
+                          {val || '—'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Funis Executados */}
           <div className="space-y-2.5 rounded-xl border border-zinc-800/80 bg-[#111113] p-5">
@@ -461,7 +489,7 @@ export default function LeadProfilePage() {
                       {exec.funnel.name}
                     </Link>
                     <span className="shrink-0 rounded border border-zinc-800 bg-[#111113] px-2 py-0.5 text-[10px] text-zinc-400">
-                      {exec.status}
+                      {formatExecutionStatus(exec.status)}
                     </span>
                   </div>
                 ))}
@@ -605,8 +633,8 @@ export default function LeadProfilePage() {
                         </div>
 
                         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                          <span className="rounded border border-zinc-800 bg-[#111113] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
-                            {ev.eventType}
+                          <span className="rounded border border-zinc-800 bg-[#111113] px-1.5 py-0.5 text-[10px] font-medium text-zinc-300">
+                            {formatLeadEventType(ev.eventType)}
                           </span>
                           {platformLabel && (
                             <span className="rounded bg-teal-500/10 px-1.5 py-0.5 text-[10px] text-teal-300">

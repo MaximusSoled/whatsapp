@@ -110,7 +110,14 @@ export default function FunnelsDirectoryPage() {
     await loadFunnels();
   }
 
-  async function handleDelete(id: string) {
+  async function handleDelete(id: string, name: string) {
+    if (
+      !window.confirm(
+        `Excluir o fluxo "${name}"?\n\nTodas as etapas e conexões deste funil serão removidas.`,
+      )
+    ) {
+      return;
+    }
     await apiFetch(`/api/funnels/${id}`, { method: 'DELETE' });
     await loadFunnels();
   }
@@ -275,7 +282,7 @@ export default function FunnelsDirectoryPage() {
         body: JSON.stringify({
           name: newName,
           folder: newFolder,
-          triggerType: tpl.defaultTrigger,
+          triggerType: newTrigger,
           active: true,
           nodes: tpl.nodes,
           edges: tpl.edges,
@@ -524,7 +531,7 @@ export default function FunnelsDirectoryPage() {
                               <Copy className="h-3.5 w-3.5" />
                             </button>
                             <button
-                              onClick={() => handleDelete(f.id)}
+                              onClick={() => handleDelete(f.id, f.name)}
                               className="rounded-md p-1.5 text-rose-400 hover:bg-rose-500/10"
                               title="Excluir"
                             >
@@ -616,7 +623,14 @@ export default function FunnelsDirectoryPage() {
                   <button
                     type="button"
                     key={key}
-                    onClick={() => setNewTemplate(key)}
+                    onClick={() => {
+                      setNewTemplate(key);
+                      if (key === 'pix') setNewTrigger('checkout_pix');
+                      else if (key === 'abandoned') setNewTrigger('checkout_abandoned');
+                      else if (key === 'post_purchase') setNewTrigger('checkout_approved');
+                      else if (key === 'welcome') setNewTrigger('welcome');
+                      else if (key === 'meteoric_open') setNewTrigger('manual');
+                    }}
                     className={`rounded-lg border px-2.5 py-2 text-xs font-medium transition ${
                       newTemplate === key
                         ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-400'

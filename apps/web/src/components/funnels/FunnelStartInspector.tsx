@@ -144,18 +144,26 @@ export function FunnelStartInspector({
           <span className={`rounded border px-2 py-0.5 text-[10.5px] font-semibold ${activeMeta.badgeClass}`}>
             {activeMeta.label}
           </span>
-          <div className="flex items-center gap-1.5 text-[10px] text-zinc-500">
-            <span>Prioridade</span>
+        </div>
+
+        <details className="text-[10.5px] text-zinc-500">
+          <summary className="cursor-pointer select-none hover:text-zinc-300">
+            Ordem de prioridade ({priority})
+          </summary>
+          <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-2">
+            <span className="text-[10px] leading-snug text-zinc-400">
+              Se dois funis tiverem o mesmo gatilho, o menor número roda primeiro.
+            </span>
             <input
               type="number"
               min={1}
               max={9999}
               value={priority}
               onChange={(e) => onChangePriority(Math.max(1, Number(e.target.value) || 100))}
-              className="w-14 rounded border border-zinc-800 bg-[#111113] px-1.5 py-0.5 text-center font-mono text-[10.5px] text-zinc-200"
+              className="w-16 shrink-0 rounded border border-zinc-700 bg-zinc-950 px-1.5 py-1 text-center font-mono text-[10.5px] text-zinc-200"
             />
           </div>
-        </div>
+        </details>
 
         {/* Keyword Config */}
         {triggerType === 'keyword' && (

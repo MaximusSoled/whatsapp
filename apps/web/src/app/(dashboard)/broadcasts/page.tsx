@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Play,
   Pause,
@@ -24,6 +24,7 @@ import {
   FileSpreadsheet,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
+import { formatBroadcastStatus } from '@/lib/labels';
 
 interface Instance {
   id: string;
@@ -96,6 +97,8 @@ export default function BroadcastsPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [infoMsg, setInfoMsg] = useState('');
+  const prefilledRef = useRef(false);
+  const didAutoLoadContactsRef = useRef(false);
 
   async function loadData() {
     const [bRes, iRes, fRes] = await Promise.all([
@@ -124,6 +127,7 @@ export default function BroadcastsPage() {
         const parsed = JSON.parse(raw) as { name?: string; phones?: string[] };
         if (parsed.name) setName(parsed.name);
         if (Array.isArray(parsed.phones) && parsed.phones.length > 0) {
+          prefilledRef.current = true;
           const preMap: Record<string, ContactOption> = {};
           for (const p of parsed.phones) {
             const clean = p.replace(/\D/g, '');
@@ -150,6 +154,20 @@ export default function BroadcastsPage() {
   }, [broadcasts]);
 
   const activeInstanceId = selectedInstances[0] || instances[0]?.id;
+
+  useEffect(() => {
+    if (
+      !activeInstanceId ||
+      audienceTab !== 'whatsapp' ||
+      prefilledRef.current ||
+      didAutoLoadContactsRef.current ||
+      availableContacts.length > 0
+    ) {
+      return;
+    }
+    didAutoLoadContactsRef.current = true;
+    void loadWhatsappContacts();
+  }, [activeInstanceId, audienceTab, availableContacts.length]);
 
   async function loadWhatsappContacts() {
     if (!activeInstanceId) return;
@@ -394,7 +412,10 @@ export default function BroadcastsPage() {
     await loadData();
   }
 
-  async function handleDeleteBroadcast(id: string) {
+  async function handleDeleteBroadcast(id: string, broadcastName: string) {
+    if (!window.confirm(`Tem certeza que deseja excluir o disparo "${broadcastName}"?`)) {
+      return;
+    }
     await apiFetch(`/api/broadcasts/${id}`, { method: 'DELETE' });
     await loadData();
   }
@@ -775,9 +796,10 @@ export default function BroadcastsPage() {
                   <button
                     type="button"
                     onClick={() => setText((t) => `${t} {Oi|Olá|Tudo bem?}`)}
+                    title="Alterna automaticamente entre Oi / Olá / Tudo bem? para evitar bloqueio"
                     className="flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-300 hover:border-emerald-500/40"
                   >
-                    <Sparkles className="h-3 w-3 text-amber-400" /> + Spintax
+                    <Sparkles className="h-3 w-3 text-amber-400" /> + Variar saudação (Anti-ban)
                   </button>
                 </div>
 
@@ -836,13 +858,30 @@ export default function BroadcastsPage() {
                     {p.label}
                   </button>
                 ))}
-                <input
-                  type="datetime-local"
-                  value={scheduledFor}
-                  onChange={(e) => setScheduledFor(e.target.value)}
-                  title="Agendar disparo para depois (opcional)"
-                  className="rounded-lg border border-zinc-800 bg-[#09090b] px-2.5 py-1 text-[11px] text-zinc-200 outline-none focus:border-emerald-500"
-                />
+                <label className="flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-400">
+                  <span>Agendar envio (opcional):</span>
+                  <input
+                    type="datetime-local"
+                    value={scheduledFor}
+                    onChange={(e) => setScheduledFor(e.target.value)}
+                    title="Agendar disparo para depois (opcional)"
+                    className="rounded-lg border border-zinc-800 bg-[#09090b] px-2.5 py-1 text-[11px] text-zinc-200 outline-none focus:border-emerald-500"
+                  />
+                </label>
+                {selectedList.length > 0 && (
+                  <span className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-300">
+                    Tempo estimado: ~
+                    {Math.max(
+                      1,
+                      Math.ceil(
+                        ((selectedList.length * ((minDelay + maxDelay) / 2)) /
+                          Math.max(1, selectedInstances.length)) /
+                          60,
+                      ),
+                    )}{' '}
+                    min
+                  </span>
+                )}
               </div>
 
               <div className="flex gap-2">
@@ -994,7 +1033,7 @@ export default function BroadcastsPage() {
                             : 'bg-zinc-800 text-zinc-400'
                       }`}
                     >
-                      {b.status}
+                      {formatBroadcastStatus(b.status)}
                     </span>
                     {b.status !== 'running' && b.status !== 'completed' && (
                       <button
@@ -1015,7 +1054,7 @@ export default function BroadcastsPage() {
                       </button>
                     )}
                     <button
-                      onClick={() => handleDeleteBroadcast(b.id)}
+                      onClick={() => handleDeleteBroadcast(b.id, b.name)}
                       className="rounded-lg bg-rose-500/10 p-1.5 text-rose-400 hover:bg-rose-500/20"
                       title="Excluir"
                     >

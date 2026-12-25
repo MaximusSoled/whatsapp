@@ -2,8 +2,23 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ArrowRight, CheckCircle2, Clock, AlertCircle, Plus, Send, Smartphone, CheckCheck, Bot, User } from 'lucide-react';
+import {
+  ArrowRight,
+  CheckCircle2,
+  Clock,
+  AlertCircle,
+  Plus,
+  Send,
+  Smartphone,
+  CheckCheck,
+  Bot,
+  User,
+  Circle,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import { apiFetch } from '@/lib/api';
+import { formatExecutionStatus } from '@/lib/labels';
 
 interface DayMetric {
   label: string;
@@ -81,7 +96,7 @@ function MiniBarChart({
 }) {
   const max = Math.max(...values, 1);
   return (
-    <div className="rounded-xl border border-zinc-800/80 bg-[#111113] p-4">
+    <div className="min-w-0 rounded-xl border border-zinc-800/80 bg-[#111113] p-4">
       <div className="text-[13px] font-medium text-zinc-200">{title}</div>
       <div className="text-[11px] text-zinc-500">{subtitle}</div>
       <div className="mt-5 flex h-24 items-end gap-1.5">
@@ -100,7 +115,7 @@ function MiniBarChart({
         })}
       </div>
       <div className="mt-2 flex items-center justify-between text-[10px] text-zinc-600">
-        <span>14d atrás</span>
+        <span>14 dias atrás</span>
         <span>Hoje</span>
       </div>
       {legend && <div className="mt-2 text-[10px] text-zinc-500">{legend}</div>}
@@ -112,42 +127,69 @@ const STATUS_BADGE: Record<string, string> = {
   completed: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/20',
   running: 'bg-sky-500/15 text-sky-400 border-sky-500/20',
   waiting_reply: 'bg-amber-500/15 text-amber-400 border-amber-500/20',
-  waiting_delay: 'bg-purple-500/15 text-purple-400 border-purple-500/20',
+  waiting_delay: 'bg-teal-500/15 text-teal-300 border-teal-500/20',
+  paused: 'bg-zinc-800 text-zinc-300 border-zinc-700',
   failed: 'bg-rose-500/15 text-rose-400 border-rose-500/20',
-};
-
-const STATUS_LABEL: Record<string, string> = {
-  completed: 'done',
-  running: 'running',
-  waiting_reply: 'aguardando resposta',
-  waiting_delay: 'follow-up agendado',
-  failed: 'failed',
 };
 
 export default function DashboardPage() {
   const [data, setData] = useState<DashboardData | null>(null);
+  const [campaignsCount, setCampaignsCount] = useState(0);
+  const [connectedIntegrations, setConnectedIntegrations] = useState(0);
+  const [onboardingDismissed, setOnboardingDismissed] = useState(true);
 
   useEffect(() => {
-    apiFetch<DashboardData>('/api/analytics/dashboard')
-      .then(setData)
+    try {
+      setOnboardingDismissed(localStorage.getItem('zl_onboarding_dismissed') === '1');
+    } catch {
+      setOnboardingDismissed(false);
+    }
+
+    Promise.all([
+      apiFetch<DashboardData>('/api/analytics/dashboard'),
+      apiFetch<{ campaigns?: Array<unknown> }>('/api/campaigns').catch(() => ({ campaigns: [] })),
+      apiFetch<{ summary?: { connectedCount?: number } }>('/api/integrations').catch(() => ({
+        summary: { connectedCount: 0 },
+      })),
+    ])
+      .then(([dash, camp, intg]) => {
+        setData(dash);
+        setCampaignsCount(camp.campaigns?.length || 0);
+        setConnectedIntegrations(intg.summary?.connectedCount || 0);
+      })
       .catch(() => {});
   }, []);
+
+  function dismissOnboarding() {
+    setOnboardingDismissed(true);
+    try {
+      localStorage.setItem('zl_onboarding_dismissed', '1');
+    } catch {
+      // ignore storage errors
+    }
+  }
 
   const summary = data?.summary;
   const days = data?.last14Days || [];
 
+  const step1Done = (summary?.connectedChips ?? 0) > 0;
+  const step2Done = campaignsCount > 0 || (summary?.activeFunnels ?? 0) > 0;
+  const step3Done = connectedIntegrations > 0;
+  const completedSteps = [step1Done, step2Done, step3Done].filter(Boolean).length;
+  const showOnboarding = Boolean(data) && !onboardingDismissed && (!step1Done || !step2Done);
+
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-6">
       {/* Top Action Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <h1 className="text-lg font-semibold tracking-tight text-zinc-100">
-            Dashboard de Automação
+            Visão Geral
           </h1>
           <p className="text-xs text-zinc-500">
             {summary
-              ? `${summary.activeFunnels} fluxos ativos · ${summary.totalExecutions} execuções · ${summary.replyRate}% taxa de resposta`
-              : 'Carregando métricas...'}
+              ? `${summary.activeFunnels} funis ativos · ${summary.totalExecutions} execuções · ${summary.replyRate}% taxa de resposta`
+              : 'Carregando seu painel...'}
           </p>
         </div>
 
@@ -156,7 +198,7 @@ export default function DashboardPage() {
             href="/funnels"
             className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
           >
-            <Plus className="h-3.5 w-3.5" /> Novo Fluxo
+            <Plus className="h-3.5 w-3.5" /> Novo Funil
           </Link>
           <Link
             href="/broadcasts"
@@ -168,36 +210,151 @@ export default function DashboardPage() {
             href="/instances"
             className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
           >
-            <Smartphone className="h-3.5 w-3.5 text-emerald-400" />
-            {summary?.connectedChips ?? 0}/{summary?.totalChips ?? 0} Chips
+            <Smartphone className={`h-3.5 w-3.5 ${(summary?.connectedChips ?? 0) > 0 ? 'text-emerald-400' : 'text-amber-400'}`} />
+            {summary?.connectedChips ?? 0}/{summary?.totalChips ?? 0} WhatsApp
           </Link>
         </div>
       </div>
+
+      {/* Onboarding Checklist (Progressive Disclosure) */}
+      {showOnboarding && (
+        <section className="rounded-2xl border border-emerald-500/25 bg-[#111113] p-5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-emerald-400" />
+                <h2 className="text-sm font-semibold text-zinc-100">
+                  Primeiros Passos para colocar tudo no ar
+                </h2>
+                <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                  {completedSteps} de 3
+                </span>
+              </div>
+              <p className="mt-1 text-xs text-zinc-400">
+                Siga esta ordem simples para ativar seus grupos ou automações 1x1 em poucos minutos.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={dismissOnboarding}
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-zinc-500 hover:bg-zinc-900 hover:text-zinc-200"
+            >
+              Ocultar <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+            <div
+              className="h-full rounded-full bg-emerald-500 transition-all"
+              style={{ width: `${Math.round((completedSteps / 3) * 100)}%` }}
+            />
+          </div>
+
+          <div className="mt-4 grid gap-3 md:grid-cols-3">
+            <div className={`flex flex-col justify-between gap-3 rounded-xl border p-4 ${step1Done ? 'border-emerald-500/30 bg-emerald-500/[0.04]' : 'border-zinc-800 bg-zinc-950'}`}>
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 text-xs font-semibold text-zinc-100">
+                  {step1Done ? (
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                  ) : (
+                    <Circle className="h-4 w-4 shrink-0 text-amber-400" />
+                  )}
+                  1. Conectar seu WhatsApp
+                </div>
+                <p className="text-[11px] text-zinc-400">
+                  Escaneie o QR Code com o celular para enviar mensagens e gerenciar grupos.
+                </p>
+              </div>
+              <Link
+                href="/instances"
+                className="inline-flex w-fit items-center gap-1 rounded-lg bg-emerald-500 px-3 py-1.5 text-[11px] font-semibold text-zinc-950 hover:bg-emerald-400"
+              >
+                {step1Done ? 'Gerenciar WhatsApp' : 'Conectar agora'} <ArrowRight className="h-3 w-3" />
+              </Link>
+            </div>
+
+            <div className={`flex flex-col justify-between gap-3 rounded-xl border p-4 ${step2Done ? 'border-emerald-500/30 bg-emerald-500/[0.04]' : 'border-zinc-800 bg-zinc-950'}`}>
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 text-xs font-semibold text-zinc-100">
+                  {step2Done ? (
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                  ) : (
+                    <Circle className="h-4 w-4 shrink-0 text-zinc-500" />
+                  )}
+                  2. Criar sua 1ª automação
+                </div>
+                <p className="text-[11px] text-zinc-400">
+                  Monte um lançamento em grupos ou um funil automático no privado.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                <Link
+                  href="/campaigns"
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1.5 text-[11px] font-medium text-zinc-100 hover:bg-zinc-700"
+                >
+                  Grupos
+                </Link>
+                <Link
+                  href="/funnels"
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1.5 text-[11px] font-medium text-zinc-100 hover:bg-zinc-700"
+                >
+                  Funil 1x1
+                </Link>
+              </div>
+            </div>
+
+            <div className={`flex flex-col justify-between gap-3 rounded-xl border p-4 ${step3Done ? 'border-emerald-500/30 bg-emerald-500/[0.04]' : 'border-zinc-800 bg-zinc-950'}`}>
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 text-xs font-semibold text-zinc-100">
+                  {step3Done ? (
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                  ) : (
+                    <Circle className="h-4 w-4 shrink-0 text-zinc-500" />
+                  )}
+                  3. Conectar checkout (opcional)
+                </div>
+                <p className="text-[11px] text-zinc-400">
+                  Integre Hotmart, Kiwify ou Ticto para recuperar PIX e carrinhos sozinho.
+                </p>
+              </div>
+              <Link
+                href="/integrations"
+                className="inline-flex w-fit items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-[11px] font-medium text-zinc-100 hover:bg-zinc-700"
+              >
+                {step3Done ? 'Ver integrações' : 'Configurar checkout'} <ArrowRight className="h-3 w-3" />
+              </Link>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Latest Run */}
       <div className="space-y-2">
         <div className="flex items-center justify-between">
           <span className="text-xs font-medium text-zinc-400">Última Execução</span>
           <Link href="/funnels" className="inline-flex items-center gap-1 text-xs text-zinc-500 hover:text-zinc-300">
-            Ver fluxos <ArrowRight className="h-3 w-3" />
+            Ver funis <ArrowRight className="h-3 w-3" />
           </Link>
         </div>
         <div className="rounded-xl border border-zinc-800/80 bg-[#111113] p-4">
           {data?.latestRun ? (
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5">
+              <div className="flex min-w-0 flex-wrap items-center gap-2.5">
                 {data.latestRun.status === 'failed' ? (
-                  <AlertCircle className="h-4 w-4 text-rose-400" />
+                  <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
                 ) : data.latestRun.status === 'completed' ? (
-                  <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
                 ) : (
-                  <Clock className="h-4 w-4 text-amber-400" />
+                  <Clock className="h-4 w-4 shrink-0 text-amber-400" />
                 )}
-                <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-400">
-                  {STATUS_LABEL[data.latestRun.status] || data.latestRun.status}
+                <span
+                  className={`shrink-0 rounded border px-2 py-0.5 text-[11px] font-medium ${
+                    STATUS_BADGE[data.latestRun.status] || 'border-zinc-700 bg-zinc-800 text-zinc-300'
+                  }`}
+                >
+                  {formatExecutionStatus(data.latestRun.status)}
                 </span>
-                <span className="font-mono text-xs text-zinc-500">{data.latestRun.id}</span>
-                <span className="text-xs font-medium text-zinc-200">
+                <span className="truncate text-xs font-medium text-zinc-200">
                   {data.latestRun.funnelName} ({data.latestRun.folder})
                 </span>
               </div>
@@ -208,7 +365,7 @@ export default function DashboardPage() {
             </div>
           ) : (
             <p className="text-xs text-zinc-500">
-              Nenhuma execução registrada ainda. Dispare um fluxo ou teste no Simulador.
+              Nenhuma execução registrada ainda. Ative um funil ou faça um teste no Simulador.
             </p>
           )}
         </div>
@@ -217,18 +374,18 @@ export default function DashboardPage() {
       {/* 4 Mini Bar Charts (Last 14 days) */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <MiniBarChart
-          title="Fluxos Executados"
+          title="Funis Executados"
           subtitle={`Total: ${summary?.totalExecutions ?? 0} (últimos 14 dias)`}
           values={days.map((d) => d.executed)}
           colorFn={(_v, i) => (days[i]?.failed > 0 ? 'bg-rose-500' : 'bg-emerald-500')}
           legend="● Concluídos  ● Falhas"
         />
         <MiniBarChart
-          title="Follow-ups Agendados"
+          title="Envios Agendados"
           subtitle={`Em espera agora: ${summary?.followUpsPending ?? 0}`}
           values={days.map((d) => d.followUps)}
           colorFn={() => 'bg-amber-400'}
-          legend="● Aguardando delay / horário"
+          legend="● Aguardando horário ou pausa"
         />
         <MiniBarChart
           title="Leads que Responderam"
@@ -242,14 +399,13 @@ export default function DashboardPage() {
           subtitle={`Concluídos: ${summary?.completed ?? 0} · Falhas: ${summary?.failed ?? 0}`}
           values={days.map((d) => d.successRate)}
           colorFn={(v) => (v >= 80 ? 'bg-emerald-500' : v >= 50 ? 'bg-amber-400' : 'bg-rose-500')}
-          legend="● >=80%  ● 50–79%  ● <50%"
+          legend="● ≥80%  ● 50–79%  ● <50%"
         />
       </div>
 
-      {/* Analytics Row inspired by reference (Donut + Hourly Heatmap + Recent Inbox) */}
+      {/* Analytics Row */}
       <div className="grid gap-4 lg:grid-cols-12">
-        {/* Chatbots x Manual Donut + Hourly Heatmap */}
-        <div className="space-y-4 lg:col-span-7">
+        <div className="min-w-0 space-y-4 lg:col-span-7">
           {/* Donut Card */}
           {(() => {
             const auto = data?.automationSplit?.automated ?? 0;
@@ -262,12 +418,14 @@ export default function DashboardPage() {
 
             return (
               <div className="rounded-xl border border-zinc-800/80 bg-[#111113] p-5">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h3 className="text-sm font-semibold text-zinc-100">Chatbots x Manual</h3>
-                    <p className="text-[11px] text-zinc-500">Proporção de interações automáticas vs disparos manuais</p>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-semibold text-zinc-100">Automático vs Manual</h3>
+                    <p className="text-[11px] text-zinc-500">
+                      Proporção de envios feitos por funis vs disparos manuais
+                    </p>
                   </div>
-                  <span className="rounded-full border border-orange-500/25 bg-orange-500/10 px-2.5 py-0.5 text-[11px] font-medium text-orange-400">
+                  <span className="shrink-0 rounded-full border border-orange-500/25 bg-orange-500/10 px-2.5 py-0.5 text-[11px] font-medium text-orange-400">
                     {autoPct}% automático
                   </span>
                 </div>
@@ -293,10 +451,10 @@ export default function DashboardPage() {
                     </div>
                   </div>
 
-                  <div className="flex-1 space-y-2.5 text-xs">
+                  <div className="min-w-[180px] flex-1 space-y-2.5 text-xs">
                     <div className="flex items-center justify-between rounded-lg border border-zinc-800/80 bg-zinc-950 px-3 py-2">
                       <span className="flex items-center gap-2 text-zinc-300">
-                        <Bot className="h-3.5 w-3.5 text-orange-400" /> Funis &amp; Chatbots
+                        <Bot className="h-3.5 w-3.5 text-orange-400" /> Funis Automáticos
                       </span>
                       <span className="font-semibold text-zinc-100">{auto}</span>
                     </div>
@@ -320,44 +478,50 @@ export default function DashboardPage() {
 
             return (
               <div className="rounded-xl border border-zinc-800/80 bg-[#111113] p-5">
-                <div className="mb-3 flex items-center justify-between">
-                  <div>
-                    <h3 className="text-sm font-semibold text-zinc-100">Atendimentos por horário do dia</h3>
-                    <p className="text-[11px] text-zinc-500">Mapa de calor de interações e entradas (00h às 23h)</p>
-                  </div>
+                <div className="mb-3">
+                  <h3 className="text-sm font-semibold text-zinc-100">
+                    Horários com mais movimentação
+                  </h3>
+                  <p className="text-[11px] text-zinc-500">
+                    Interações e entradas de leads ao longo da semana (00h às 23h)
+                  </p>
                 </div>
-                <div className="space-y-1 overflow-x-auto">
-                  {matrix.map((hours, dIdx) => (
-                    <div key={dIdx} className="flex items-center gap-1.5">
-                      <span className="w-7 text-[10px] text-zinc-500">{dayLabels[dIdx]}</span>
-                      <div className="grid flex-1 grid-cols-24 gap-1">
-                        {hours.map((val, hIdx) => {
-                          const ratio = val / maxVal;
-                          const cellClass =
-                            val === 0
-                              ? 'bg-zinc-900'
-                              : ratio > 0.7
-                                ? 'bg-orange-500'
-                                : ratio > 0.4
-                                  ? 'bg-orange-500/65'
-                                  : 'bg-orange-500/30';
-                          return (
-                            <div
-                              key={hIdx}
-                              title={`${dayLabels[dIdx]} ${String(hIdx).padStart(2, '0')}h: ${val}`}
-                              className={`h-3.5 rounded-[3px] ${cellClass}`}
-                            />
-                          );
-                        })}
+                <div className="overflow-x-auto pb-1">
+                  <div className="min-w-[420px] space-y-1">
+                    {matrix.map((hours, dIdx) => (
+                      <div key={dIdx} className="flex items-center gap-1.5">
+                        <span className="w-7 shrink-0 text-[10px] text-zinc-500">
+                          {dayLabels[dIdx]}
+                        </span>
+                        <div className="grid flex-1 grid-cols-24 gap-1">
+                          {hours.map((val, hIdx) => {
+                            const ratio = val / maxVal;
+                            const cellClass =
+                              val === 0
+                                ? 'bg-zinc-900'
+                                : ratio > 0.7
+                                  ? 'bg-orange-500'
+                                  : ratio > 0.4
+                                    ? 'bg-orange-500/65'
+                                    : 'bg-orange-500/30';
+                            return (
+                              <div
+                                key={hIdx}
+                                title={`${dayLabels[dIdx]} ${String(hIdx).padStart(2, '0')}h: ${val}`}
+                                className={`h-3.5 rounded-[3px] ${cellClass}`}
+                              />
+                            );
+                          })}
+                        </div>
                       </div>
+                    ))}
+                    <div className="flex items-center justify-between pl-8 pt-1 text-[9px] text-zinc-600">
+                      <span>00h</span>
+                      <span>06h</span>
+                      <span>12h</span>
+                      <span>18h</span>
+                      <span>23h</span>
                     </div>
-                  ))}
-                  <div className="flex items-center justify-between pl-8 pt-1 text-[9px] text-zinc-600">
-                    <span>00h</span>
-                    <span>06h</span>
-                    <span>12h</span>
-                    <span>18h</span>
-                    <span>23h</span>
                   </div>
                 </div>
               </div>
@@ -365,15 +529,15 @@ export default function DashboardPage() {
           })()}
         </div>
 
-        {/* Recent Inbox / Conversations with Tags (right list from reference) */}
-        <div className="rounded-xl border border-zinc-800/80 bg-[#111113] p-5 lg:col-span-5 flex flex-col">
+        {/* Recent Inbox */}
+        <div className="flex min-w-0 flex-col rounded-xl border border-zinc-800/80 bg-[#111113] p-5 lg:col-span-5">
           <div className="mb-3 flex items-center justify-between">
             <div>
               <h3 className="text-sm font-semibold text-zinc-100">Conversas &amp; Leads Recentes</h3>
-              <p className="text-[11px] text-zinc-500">Clique para abrir a ficha 360° do lead</p>
+              <p className="text-[11px] text-zinc-500">Clique para abrir a ficha completa do lead</p>
             </div>
             <Link href="/leads" className="inline-flex items-center gap-1 text-xs text-zinc-400 hover:text-zinc-200">
-              CRM <ArrowRight className="h-3 w-3" />
+              Ver todos <ArrowRight className="h-3 w-3" />
             </Link>
           </div>
 
@@ -387,7 +551,7 @@ export default function DashboardPage() {
                 <Link
                   key={item.id}
                   href={`/leads/${item.id}`}
-                  className="flex items-start gap-3 py-3 transition hover:bg-zinc-900/40 rounded-lg px-2 -mx-2"
+                  className="-mx-2 flex items-start gap-3 rounded-lg px-2 py-3 transition hover:bg-zinc-900/40"
                 >
                   <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-zinc-700 bg-zinc-800 text-xs font-semibold text-zinc-200">
                     {item.name.slice(0, 2).toUpperCase()}
@@ -397,7 +561,10 @@ export default function DashboardPage() {
                     <div className="flex items-center justify-between gap-2">
                       <p className="truncate text-xs font-semibold text-zinc-100">{item.name}</p>
                       <span className="shrink-0 text-[10px] text-zinc-500">
-                        {new Date(item.lastAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
+                        {new Date(item.lastAt).toLocaleTimeString('pt-BR', {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
                       </span>
                     </div>
                     <p className="mt-0.5 flex items-center gap-1 truncate text-[11px] text-zinc-400">
@@ -432,9 +599,9 @@ export default function DashboardPage() {
       {/* Recent Executions List */}
       <div className="space-y-2">
         <div className="flex items-center justify-between">
-          <span className="text-xs font-medium text-zinc-400">Execuções Recentes &amp; Follow-ups</span>
+          <span className="text-xs font-medium text-zinc-400">Atividades Recentes dos Funis</span>
           <Link href="/funnels" className="inline-flex items-center gap-1 text-xs text-zinc-500 hover:text-zinc-300">
-            Ver todos <ArrowRight className="h-3 w-3" />
+            Ver funis <ArrowRight className="h-3 w-3" />
           </Link>
         </div>
         <div className="divide-y divide-zinc-800/70 rounded-xl border border-zinc-800/80 bg-[#111113]">
@@ -448,26 +615,23 @@ export default function DashboardPage() {
                 key={exec.id}
                 className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs hover:bg-zinc-900/50"
               >
-                <div className="flex items-center gap-3 min-w-0">
-                  <span className="font-mono text-[11px] text-zinc-500 shrink-0">
-                    FUN-{exec.id.slice(0, 4)}
-                  </span>
+                <div className="flex min-w-0 items-center gap-2.5">
                   <Link
                     href={`/funnels/${exec.funnelId}`}
                     className="truncate font-medium text-zinc-200 hover:text-emerald-400"
                   >
                     {exec.funnelName}
                   </Link>
-                  <span className="hidden sm:inline text-zinc-500 truncate">
+                  <span className="hidden truncate text-zinc-500 sm:inline">
                     · {exec.contact}
                   </span>
                 </div>
                 <span
                   className={`shrink-0 rounded-md border px-2 py-0.5 text-[11px] font-medium ${
-                    STATUS_BADGE[exec.status] || 'bg-zinc-800 text-zinc-400 border-zinc-700'
+                    STATUS_BADGE[exec.status] || 'border-zinc-700 bg-zinc-800 text-zinc-400'
                   }`}
                 >
-                  {STATUS_LABEL[exec.status] || exec.status}
+                  {formatExecutionStatus(exec.status)}
                 </span>
               </div>
             ))

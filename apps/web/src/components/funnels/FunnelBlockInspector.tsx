@@ -774,15 +774,54 @@ export function FunnelBlockInspector({
           </div>
           <div>
             <label className="text-[11px] font-medium text-zinc-400">
-              Salvar resposta no campo do CRM
+              Onde salvar a resposta do lead?
             </label>
-            <input
-              type="text"
-              value={String(data.saveToField || '')}
-              onChange={(e) => onUpdateData('saveToField', e.target.value)}
-              placeholder="name, email ou customFields.cidade"
-              className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
-            />
+            {(() => {
+              const rawSave = String(data.saveToField || '');
+              const saveMode =
+                rawSave === ''
+                  ? 'none'
+                  : rawSave === 'name'
+                    ? 'name'
+                    : rawSave === 'email'
+                      ? 'email'
+                      : 'custom';
+              const customKey = rawSave.replace(/^customFields\./, '');
+              return (
+                <div className="mt-1 space-y-2">
+                  <select
+                    value={saveMode}
+                    onChange={(e) => {
+                      const mode = e.target.value;
+                      if (mode === 'none') onUpdateData('saveToField', '');
+                      else if (mode === 'name') onUpdateData('saveToField', 'name');
+                      else if (mode === 'email') onUpdateData('saveToField', 'email');
+                      else onUpdateData('saveToField', `customFields.${customKey || 'cidade'}`);
+                    }}
+                    className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
+                  >
+                    <option value="none">Não salvar em campo específico</option>
+                    <option value="name">Salvar como Nome do Lead</option>
+                    <option value="email">Salvar como E-mail do Lead</option>
+                    <option value="custom">Salvar em campo personalizado...</option>
+                  </select>
+                  {saveMode === 'custom' && (
+                    <input
+                      type="text"
+                      value={customKey}
+                      onChange={(e) =>
+                        onUpdateData(
+                          'saveToField',
+                          `customFields.${e.target.value.replace(/[^a-zA-Z0-9_]/g, '')}`,
+                        )
+                      }
+                      placeholder="Ex: cidade, profissao, objetivo"
+                      className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-1.5 text-xs text-zinc-100"
+                    />
+                  )}
+                </div>
+              );
+            })()}
           </div>
           <div>
             <label className="text-[11px] font-medium text-zinc-400">Validação da resposta</label>
@@ -1005,6 +1044,62 @@ export function FunnelBlockInspector({
                             </option>
                           ))}
                         </select>
+                      ) : r.field === 'day_of_week' ? (
+                        <div className="col-span-2 space-y-1.5">
+                          <div className="flex flex-wrap gap-1">
+                            {[
+                              { id: 'weekday', label: 'Dias úteis (Seg–Sex)' },
+                              { id: 'weekend', label: 'Fim de semana' },
+                            ].map((preset) => (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                onClick={() => {
+                                  const next = [...rules];
+                                  next[idx] = { ...r, value: preset.id };
+                                  updateRules(next);
+                                }}
+                                className={`rounded-md border px-2 py-1 text-[10px] font-medium ${
+                                  (r.value || '') === preset.id
+                                    ? 'border-sky-500/50 bg-sky-500/15 text-sky-300'
+                                    : 'border-zinc-800 bg-[#111113] text-zinc-400 hover:text-zinc-200'
+                                }`}
+                              >
+                                {preset.label}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="flex flex-wrap gap-1">
+                            {(['seg', 'ter', 'qua', 'qui', 'sex', 'sab', 'dom'] as const).map((day) => {
+                              const currentDays =
+                                r.value === 'weekday' || r.value === 'weekend' || !r.value
+                                  ? []
+                                  : r.value.split(',').map((s) => s.trim()).filter(Boolean);
+                              const active = currentDays.includes(day);
+                              return (
+                                <button
+                                  key={day}
+                                  type="button"
+                                  onClick={() => {
+                                    const toggled = active
+                                      ? currentDays.filter((d) => d !== day)
+                                      : [...currentDays, day];
+                                    const next = [...rules];
+                                    next[idx] = { ...r, value: toggled.join(',') };
+                                    updateRules(next);
+                                  }}
+                                  className={`rounded border px-1.5 py-0.5 text-[10px] uppercase ${
+                                    active
+                                      ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                                      : 'border-zinc-800 bg-[#111113] text-zinc-500 hover:text-zinc-300'
+                                  }`}
+                                >
+                                  {day}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
                       ) : (
                         <input
                           type="text"
@@ -1017,11 +1112,9 @@ export function FunnelBlockInspector({
                           placeholder={
                             r.field === 'business_hours'
                               ? '08:00-18:00'
-                              : r.field === 'day_of_week'
-                                ? 'weekday, weekend ou seg,ter'
-                                : r.field === 'ltv_reais'
-                                  ? '497'
-                                  : 'Valor...'
+                              : r.field === 'ltv_reais'
+                                ? '497'
+                                : 'Valor...'
                           }
                           className="rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1.5 text-xs text-zinc-100"
                         />
@@ -1281,7 +1374,7 @@ export function FunnelBlockInspector({
       {data.nodeType === 'webhook' && (
         <div className="space-y-3 rounded-xl border border-zinc-800 bg-[#09090b] p-3">
           <div>
-            <label className="text-[11px] font-medium text-zinc-400">URL do Webhook (POST HTTPS)</label>
+            <label className="text-[11px] font-medium text-zinc-400">URL de destino (HTTPS)</label>
             <input
               type="url"
               value={data.webhookUrl || ''}
@@ -1289,26 +1382,36 @@ export function FunnelBlockInspector({
               placeholder="https://n8n.seudominio.com/webhook/..."
               className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
             />
+            <p className="mt-1 text-[10px] text-zinc-500">
+              Envia os dados do lead e da última compra para outro sistema (n8n, Make ou Zapier).
+            </p>
           </div>
-          <div>
-            <label className="text-[11px] font-medium text-zinc-400">
-              Header Authorization (opcional)
-            </label>
-            <input
-              type="text"
-              value={String(data.authHeader || '')}
-              onChange={(e) => onUpdateData('authHeader', e.target.value)}
-              placeholder="Bearer SEU_TOKEN"
-              className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
-            />
-          </div>
-          <pre className="rounded-lg border border-zinc-800 bg-[#111113] p-2.5 text-[10px] text-zinc-400 overflow-x-auto">
+          <details className="rounded-lg border border-zinc-800/80 bg-[#111113] px-3 py-2 text-[11px]">
+            <summary className="cursor-pointer select-none font-medium text-zinc-400 hover:text-zinc-200">
+              Opções avançadas &amp; formato dos dados
+            </summary>
+            <div className="mt-2.5 space-y-2.5">
+              <div>
+                <label className="text-[10.5px] text-zinc-400">
+                  Header Authorization (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={String(data.authHeader || '')}
+                  onChange={(e) => onUpdateData('authHeader', e.target.value)}
+                  placeholder="Bearer SEU_TOKEN"
+                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100"
+                />
+              </div>
+              <pre className="overflow-x-auto rounded-lg border border-zinc-800 bg-zinc-950 p-2 text-[10px] text-zinc-400">
 {`{
   "funnelId": "...",
   "contact": { "phone", "name", "email", "ltvCents", "tags", "customFields" },
   "purchase": { "plataforma", "produto", "valor", "codigo_pedido" }
 }`}
-          </pre>
+              </pre>
+            </div>
+          </details>
         </div>
       )}
 

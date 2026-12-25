@@ -18,8 +18,11 @@ import {
   Activity,
   Sparkles,
   Trash2,
+  Search,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
+
+const POPULAR_PLATFORM_IDS = new Set(['hotmart', 'kiwify', 'ticto', 'eduzz']);
 
 interface IntegrationView {
   id: string;
@@ -137,6 +140,8 @@ export default function IntegrationsPage() {
   const [data, setData] = useState<IntegrationsResponse | null>(null);
   const [logs, setLogs] = useState<WebhookLogEntry[]>([]);
   const [logFilter, setLogFilter] = useState('');
+  const [platformFilterMode, setPlatformFilterMode] = useState<'popular' | 'all'>('popular');
+  const [platformSearch, setPlatformSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -278,6 +283,20 @@ export default function IntegrationsPage() {
 
   const platforms = data?.platforms || [];
   const summary = data?.summary;
+  const searchQuery = platformSearch.trim().toLowerCase();
+  const filteredPlatforms = platforms.filter((p) => {
+    if (searchQuery) {
+      return (
+        p.name.toLowerCase().includes(searchQuery) ||
+        p.shortDesc.toLowerCase().includes(searchQuery) ||
+        p.category.toLowerCase().includes(searchQuery)
+      );
+    }
+    if (platformFilterMode === 'popular') {
+      return POPULAR_PLATFORM_IDS.has(p.id);
+    }
+    return true;
+  });
 
   return (
     <div className="min-w-0 space-y-6">
@@ -384,19 +403,64 @@ export default function IntegrationsPage() {
 
       {/* Platforms Grid */}
       <div className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-zinc-100">Catálogo de Plataformas</h2>
-          <Link
-            href="/funnels"
-            className="inline-flex items-center gap-1 text-xs font-medium text-emerald-400 hover:text-emerald-300"
-          >
-            Ir para Funis 1x1 <ExternalLink className="h-3 w-3" />
-          </Link>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-sm font-semibold text-zinc-100">Catálogo de Plataformas</h2>
+            <div className="inline-flex rounded-lg border border-zinc-800 bg-[#09090b] p-0.5">
+              <button
+                type="button"
+                onClick={() => setPlatformFilterMode('popular')}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+                  platformFilterMode === 'popular' && !searchQuery
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                Mais usadas ({POPULAR_PLATFORM_IDS.size})
+              </button>
+              <button
+                type="button"
+                onClick={() => setPlatformFilterMode('all')}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+                  platformFilterMode === 'all' && !searchQuery
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                Todas ({platforms.length || 10})
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+              <input
+                type="text"
+                value={platformSearch}
+                onChange={(e) => setPlatformSearch(e.target.value)}
+                placeholder="Buscar plataforma..."
+                className="w-48 rounded-lg border border-zinc-800 bg-[#09090b] py-1.5 pl-8 pr-3 text-xs text-zinc-200 outline-none placeholder:text-zinc-600 focus:border-emerald-500"
+              />
+            </div>
+            <Link
+              href="/funnels"
+              className="inline-flex items-center gap-1 text-xs font-medium text-emerald-400 hover:text-emerald-300"
+            >
+              Ir para Funis 1x1 <ExternalLink className="h-3 w-3" />
+            </Link>
+          </div>
         </div>
 
+        {filteredPlatforms.length === 0 ? (
+          <div className="rounded-xl border border-zinc-800/80 bg-[#111113] p-6 text-center text-xs text-zinc-500">
+            Nenhuma plataforma encontrada para &ldquo;{platformSearch}&rdquo;.
+          </div>
+        ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {platforms.map((platform) => {
+          {filteredPlatforms.map((platform) => {
             const isCopied = copiedId === `card-${platform.id}`;
+            const isPopular = POPULAR_PLATFORM_IDS.has(platform.id);
             return (
               <div
                 key={platform.id}
@@ -409,9 +473,16 @@ export default function IntegrationsPage() {
                         {platform.name.slice(0, 2)}
                       </div>
                       <div className="min-w-0">
-                        <h3 className="truncate text-sm font-semibold text-zinc-100">
-                          {platform.name}
-                        </h3>
+                        <div className="flex items-center gap-1.5">
+                          <h3 className="truncate text-sm font-semibold text-zinc-100">
+                            {platform.name}
+                          </h3>
+                          {isPopular && (
+                            <span className="shrink-0 rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[9.5px] font-medium text-amber-300">
+                              Popular
+                            </span>
+                          )}
+                        </div>
                         <p className="text-[10.5px] text-zinc-500">{platform.category}</p>
                       </div>
                     </div>
@@ -488,6 +559,7 @@ export default function IntegrationsPage() {
             );
           })}
         </div>
+        )}
       </div>
 
       {/* Variables Reference Strip */}
@@ -918,14 +990,22 @@ export default function IntegrationsPage() {
                     {simResult.normalized.productName} · {simResult.normalized.amountFormatted} · {simResult.normalized.paymentMethod} · {simResult.normalized.transactionId}
                   </p>
                 )}
-                {simResult.contactId && (
+                <div className="flex flex-wrap items-center gap-4 pt-1">
+                  {simResult.contactId && (
+                    <Link
+                      href={`/leads/${simResult.contactId}`}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-300 hover:underline"
+                    >
+                      Ver Ficha 360° do Lead <ExternalLink className="h-3 w-3" />
+                    </Link>
+                  )}
                   <Link
-                    href={`/leads/${simResult.contactId}`}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-300 hover:underline"
+                    href="/funnels"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-300 hover:underline"
                   >
-                    Ver Ficha 360° do Lead <ExternalLink className="h-3 w-3" />
+                    Criar Funil para este Evento →
                   </Link>
-                )}
+                </div>
               </div>
             )}
 

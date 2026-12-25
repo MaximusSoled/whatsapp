@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
   ReactFlow,
@@ -34,6 +34,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
+import { formatExecutionStatus } from '@/lib/labels';
 import {
   FunnelNodeCard,
   type CustomNodeData,
@@ -69,6 +70,7 @@ function resolveSimTemplate(text: string, ctx: SimContext): string {
 
 export default function FunnelEditorPage() {
   const { id } = useParams<{ id: string }>();
+  const router = useRouter();
   const [name, setName] = useState('Carregando...');
   const [folder, setFolder] = useState('Geral');
   const [triggerType, setTriggerType] = useState('keyword');
@@ -79,6 +81,7 @@ export default function FunnelEditorPage() {
   const [webhookToken, setWebhookToken] = useState('');
   const [productFilter, setProductFilter] = useState('');
   const [active, setActive] = useState(true);
+  const [isDirty, setIsDirty] = useState(false);
 
   const [campaigns, setCampaigns] = useState<Array<{ id: string; name: string }>>([]);
   const [instances, setInstances] = useState<Array<{ id: string; name: string; status: string }>>([]);
@@ -122,6 +125,16 @@ export default function FunnelEditorPage() {
     setFeedback(msg);
     setTimeout(() => setFeedback(''), 2600);
   }
+
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (!isDirty) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [isDirty]);
 
   useEffect(() => {
     Promise.all([
@@ -203,6 +216,7 @@ export default function FunnelEditorPage() {
           })),
         );
         if (loadedNodes[0]) setSelectedNodeId(loadedNodes[0].id);
+        setIsDirty(false);
       })
       .catch(() => {
         notify('Erro ao carregar o funil.');
@@ -232,16 +246,19 @@ export default function FunnelEditorPage() {
   }, [id, setNodes, setEdges]);
 
   const onConnect = useCallback(
-    (params: Connection) =>
+    (params: Connection) => {
+      setIsDirty(true);
       setEdges((eds) =>
         addEdge({ ...params, animated: true, style: { stroke: '#10b981', strokeWidth: 2 } }, eds),
-      ),
+      );
+    },
     [setEdges],
   );
 
   // Sync start node badge whenever top-level trigger metadata changes
   const syncStartNodeData = useCallback(
     (patch: Partial<CustomNodeData>) => {
+      setIsDirty(true);
       setNodes((nds) =>
         nds.map((n) =>
           n.data.nodeType === 'start' ? { ...n, data: { ...n.data, ...patch } } : n,
@@ -338,6 +355,7 @@ export default function FunnelEditorPage() {
       );
     }
 
+    setIsDirty(true);
     setSelectedNodeId(nid);
     setRightTab('inspector');
     setInspectorOpen(true);
@@ -347,6 +365,7 @@ export default function FunnelEditorPage() {
 
   function updateSelectedData(key: string, value: unknown) {
     if (!selectedNodeId) return;
+    setIsDirty(true);
     setNodes((nds) =>
       nds.map((n) => (n.id === selectedNodeId ? { ...n, data: { ...n.data, [key]: value } } : n)),
     );
@@ -354,6 +373,7 @@ export default function FunnelEditorPage() {
 
   function deleteSelectedNode() {
     if (!selectedNodeId || selectedNode?.data.nodeType === 'start') return;
+    setIsDirty(true);
     setNodes((nds) => nds.filter((n) => n.id !== selectedNodeId));
     setEdges((eds) =>
       eds.filter((e) => e.source !== selectedNodeId && e.target !== selectedNodeId),
@@ -361,7 +381,7 @@ export default function FunnelEditorPage() {
     setSelectedNodeId(null);
   }
 
-  async function handleSave() {
+  const handleSave = useCallback(async () => {
     setSaving(true);
     try {
       await apiFetch(`/api/funnels/${id}`, {
@@ -390,12 +410,31 @@ export default function FunnelEditorPage() {
           })),
         }),
       });
+      setIsDirty(false);
       notify('Funil salvo!');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Erro ao salvar funil.');
     } finally {
       setSaving(false);
     }
+  }, [id, name, folder, triggerType, triggerKey, priority, campaignId, instanceId, productFilter, active, nodes, edges]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void handleSave();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleSave]);
+
+  function handleBack() {
+    if (isDirty && !window.confirm('Você tem alterações não salvas. Deseja sair mesmo assim?')) {
+      return;
+    }
+    router.push('/funnels');
   }
 
   async function loadExecutions() {
@@ -610,28 +649,38 @@ export default function FunnelEditorPage() {
       {/* Top Bar */}
       <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-zinc-800/80 bg-[#0c0c0e] px-3">
         <div className="flex min-w-0 items-center gap-2">
-          <Link
-            href="/funnels"
+          <button
+            type="button"
+            onClick={handleBack}
             className="shrink-0 rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
             title="Voltar para Funis"
           >
             <ArrowLeft className="h-4 w-4" />
-          </Link>
+          </button>
 
           <input
             type="text"
             value={name}
-            onChange={(e) => setName(e.target.value)}
-            className="w-40 min-w-0 rounded-lg border border-transparent bg-transparent px-2 py-1 text-sm font-semibold text-zinc-100 hover:border-zinc-800 focus:border-zinc-700 focus:bg-zinc-950 focus:outline-none sm:w-56"
+            onChange={(e) => {
+              setIsDirty(true);
+              setName(e.target.value);
+            }}
+            className="w-40 min-w-0 rounded-lg border border-transparent bg-transparent px-2 py-1 text-sm font-semibold text-zinc-100 hover:border-zinc-800 focus:border-zinc-700 focus:bg-zinc-950 focus:outline-none sm:w-52"
           />
 
-          <input
-            type="text"
-            value={folder}
-            onChange={(e) => setFolder(e.target.value)}
-            title="Pasta / Campanha"
-            className="hidden w-28 rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 text-[11px] text-zinc-400 lg:block"
-          />
+          <div className="hidden items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 lg:flex">
+            <span className="text-[10px] text-zinc-500">Pasta:</span>
+            <input
+              type="text"
+              value={folder}
+              onChange={(e) => {
+                setIsDirty(true);
+                setFolder(e.target.value);
+              }}
+              title="Pasta / Campanha"
+              className="w-24 bg-transparent text-[11px] text-zinc-300 focus:outline-none"
+            />
+          </div>
 
           <button
             type="button"
@@ -653,13 +702,22 @@ export default function FunnelEditorPage() {
             </span>
           )}
 
+          {isDirty && !feedback && (
+            <span className="hidden rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10.5px] font-medium text-amber-300 xl:inline">
+              Não salvo
+            </span>
+          )}
+
           <select
             value={instanceId || ''}
-            onChange={(e) => setInstanceId(e.target.value || null)}
+            onChange={(e) => {
+              setIsDirty(true);
+              setInstanceId(e.target.value || null);
+            }}
             className="hidden max-w-[140px] rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-[11px] text-zinc-300 lg:block"
-            title="Chip do WhatsApp"
+            title="WhatsApp responsável por este funil"
           >
-            <option value="">Qualquer Chip</option>
+            <option value="">Qualquer WhatsApp</option>
             {instances.map((inst) => (
               <option key={inst.id} value={inst.id}>
                 {inst.name}
@@ -671,7 +729,10 @@ export default function FunnelEditorPage() {
             <input
               type="checkbox"
               checked={active}
-              onChange={(e) => setActive(e.target.checked)}
+              onChange={(e) => {
+                setIsDirty(true);
+                setActive(e.target.checked);
+              }}
               className="accent-emerald-500"
             />
             {active ? 'Ativo' : 'Pausado'}
@@ -682,7 +743,7 @@ export default function FunnelEditorPage() {
             className="hidden items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 hover:bg-zinc-900 xl:inline-flex"
           >
             <Plug className="h-3.5 w-3.5 text-amber-400" />
-            Integrações
+            Pagamentos
           </Link>
 
           <button
@@ -707,10 +768,13 @@ export default function FunnelEditorPage() {
             type="button"
             onClick={() => void handleSave()}
             disabled={saving}
-            className="inline-flex items-center gap-1 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
+            title="Salvar funil (Ctrl+S)"
+            className={`relative inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold text-zinc-950 disabled:opacity-50 ${
+              isDirty ? 'bg-amber-400 hover:bg-amber-300' : 'bg-emerald-500 hover:bg-emerald-400'
+            }`}
           >
             <Save className="h-3.5 w-3.5" />
-            {saving ? 'Salvando...' : 'Salvar'}
+            {saving ? 'Salvando...' : isDirty ? 'Salvar*' : 'Salvar'}
           </button>
 
           <button
@@ -728,12 +792,31 @@ export default function FunnelEditorPage() {
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* React Flow Canvas */}
         <div className="relative min-w-0 flex-1 bg-[#09090b]">
+          {nodes.length <= 2 && (
+            <div className="pointer-events-none absolute left-1/2 top-3 z-20 hidden -translate-x-1/2 rounded-full border border-zinc-800/90 bg-[#111113]/90 px-3.5 py-1.5 text-[11px] text-zinc-400 backdrop-blur-sm sm:block">
+              Clique em um bloco para editar · Arraste da bolinha verde até a cinza para conectar
+            </div>
+          )}
+
           <ReactFlow
             nodes={nodes}
             edges={edges}
             nodeTypes={nodeTypes}
-            onNodesChange={onNodesChange}
-            onEdgesChange={onEdgesChange}
+            onNodesChange={(changes) => {
+              if (
+                changes.getByType('position').length > 0 ||
+                changes.getByType('remove').length > 0
+              ) {
+                setIsDirty(true);
+              }
+              onNodesChange(changes);
+            }}
+            onEdgesChange={(changes) => {
+              if (changes.getByType('remove').length > 0) {
+                setIsDirty(true);
+              }
+              onEdgesChange(changes);
+            }}
             onConnect={onConnect}
             onInit={setRfInstance}
             onNodeClick={(_e, node) => {
@@ -745,7 +828,7 @@ export default function FunnelEditorPage() {
             className="bg-[#09090b]"
           >
             <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="#27272a" />
-            <Controls className="!border-zinc-800 !bg-[#111113]" />
+            <Controls position="top-left" className="!border-zinc-800 !bg-[#111113]" />
             <MiniMap
               className="!hidden !border-zinc-800 !bg-[#111113] lg:!block"
               nodeColor="#27272a"
@@ -936,7 +1019,7 @@ export default function FunnelEditorPage() {
                         {ex.contact.name || ex.contact.phone}
                       </Link>
                       <p className="font-mono text-[10px] text-zinc-500">
-                        {ex.contact.phone} · {ex.status}
+                        {ex.contact.phone} · {formatExecutionStatus(ex.status)}
                       </p>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
