@@ -1,59 +1,60 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Plus, Users, ExternalLink, Copy, Trash2, RefreshCw, Send, Lock, Unlock, Search } from 'lucide-react';
+import {
+  ArrowRight,
+  CalendarClock,
+  Check,
+  Copy,
+  Lock,
+  Plus,
+  RefreshCw,
+  Search,
+  Send,
+  Trash2,
+  Unlock,
+  Users,
+  X,
+} from 'lucide-react';
 import { apiFetch } from '@/lib/api';
-
-interface Instance {
-  id: string;
-  name: string;
-  status: string;
-}
-
-interface RemoteGroup {
-  groupJid: string;
-  name: string;
-  memberCount: number;
-  isClosed: boolean;
-}
-
-interface Campaign {
-  id: string;
-  name: string;
-  status: string;
-  maxMembersPerGroup: number;
-  maxClicksPerGroup: number;
-  antiSpamEnabled: boolean;
-  instance: { id: string; name: string; status: string };
-  redirectLinks: Array<{ id: string; slug: string; totalClicks: number }>;
-  _count: { groups: number; scheduledActions: number };
-}
+import { copyToClipboard } from '@/lib/format';
+import type { CampaignSummary, InstanceOption, RemoteGroup } from '@/components/campaigns/types';
 
 export default function CampaignsPage() {
   const router = useRouter();
-  const [campaigns, setCampaigns] = useState<Campaign[]>([]);
-  const [instances, setInstances] = useState<Instance[]>([]);
+  const [campaigns, setCampaigns] = useState<CampaignSummary[]>([]);
+  const [instances, setInstances] = useState<InstanceOption[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  // Remote groups browser
+  const [selectedInstanceId, setSelectedInstanceId] = useState('');
+  const [targetCampaignId, setTargetCampaignId] = useState('');
   const [remoteGroups, setRemoteGroups] = useState<RemoteGroup[]>([]);
   const [loadingGroups, setLoadingGroups] = useState(false);
   const [groupSearch, setGroupSearch] = useState('');
-  const [actionMsg, setActionMsg] = useState('');
+
+  // New Launch Wizard modal
+  const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState('');
-  const [instanceId, setInstanceId] = useState('');
+  const [wizardInstanceId, setWizardInstanceId] = useState('');
   const [slug, setSlug] = useState('');
+  const [maxMembers, setMaxMembers] = useState(1000);
   const [maxClicks, setMaxClicks] = useState(1800);
+  const [fallbackUrl, setFallbackUrl] = useState('');
   const [creating, setCreating] = useState(false);
-  const [error, setError] = useState('');
 
   async function loadRemoteGroups(instId: string) {
     if (!instId) return;
     setLoadingGroups(true);
     try {
       const res = await apiFetch<{ groups: RemoteGroup[] }>(`/api/instances/${instId}/groups`);
-      setRemoteGroups(res.groups);
+      setRemoteGroups(res.groups || []);
     } catch {
-      // ignore if instance disconnected
+      setRemoteGroups([]);
     } finally {
       setLoadingGroups(false);
     }
@@ -62,297 +63,626 @@ export default function CampaignsPage() {
   async function loadData() {
     try {
       const [cRes, iRes] = await Promise.all([
-        apiFetch<{ campaigns: Campaign[] }>('/api/campaigns'),
-        apiFetch<{ instances: Instance[] }>('/api/instances'),
+        apiFetch<{ campaigns: CampaignSummary[] }>('/api/campaigns'),
+        apiFetch<{ instances: InstanceOption[] }>('/api/instances'),
       ]);
-      setCampaigns(cRes.campaigns);
-      setInstances(iRes.instances);
-      const activeInst =
-        iRes.instances.find((i) => i.status === 'connected') || iRes.instances[0];
-      if (!instanceId && activeInst) {
-        setInstanceId(activeInst.id);
-        loadRemoteGroups(activeInst.id);
-      } else if (instanceId) {
-        loadRemoteGroups(instanceId);
+      const loadedCampaigns = cRes.campaigns || [];
+      const loadedInstances = iRes.instances || [];
+      setCampaigns(loadedCampaigns);
+      setInstances(loadedInstances);
+
+      setTargetCampaignId((prev) =>
+        prev && loadedCampaigns.some((c) => c.id === prev) ? prev : loadedCampaigns[0]?.id || '',
+      );
+
+      const defaultInst =
+        loadedInstances.find((i) => i.status === 'connected') || loadedInstances[0];
+      if (defaultInst) {
+        if (!selectedInstanceId) {
+          setSelectedInstanceId(defaultInst.id);
+          void loadRemoteGroups(defaultInst.id);
+        }
+        if (!wizardInstanceId) {
+          setWizardInstanceId(defaultInst.id);
+        }
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao carregar campanhas');
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao carregar lançamentos.',
+      });
+    } finally {
+      setLoading(false);
     }
   }
 
   useEffect(() => {
-    loadData();
+    void loadData();
   }, []);
 
-  async function handleCreate(e: React.FormEvent) {
+  async function handleCreateCampaign(e: React.FormEvent) {
     e.preventDefault();
-    if (!instanceId) {
-      setError('Cadastre e selecione uma instância primeiro.');
+    if (!wizardInstanceId) {
+      setFeedback({ type: 'err', text: 'Conecte e selecione um chip do WhatsApp primeiro.' });
       return;
     }
-    setError('');
+
     setCreating(true);
+    setFeedback(null);
     try {
-      await apiFetch('/api/campaigns', {
+      const res = await apiFetch<{ campaign: { id: string } }>('/api/campaigns', {
         method: 'POST',
         body: JSON.stringify({
-          name,
-          instanceId,
-          maxMembersPerGroup: 1000,
+          name: name.trim(),
+          instanceId: wizardInstanceId,
+          maxMembersPerGroup: Number(maxMembers),
           maxClicksPerGroup: Number(maxClicks),
           slug: slug.trim() || undefined,
+          fallbackUrl: fallbackUrl.trim() || undefined,
         }),
       });
+      setCreateOpen(false);
       setName('');
       setSlug('');
-      await loadData();
+      setFallbackUrl('');
+      router.push(`/campaigns/${res.campaign.id}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao criar campanha');
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao criar lançamento.',
+      });
     } finally {
       setCreating(false);
     }
   }
 
-  async function handleDelete(id: string) {
-    await apiFetch(`/api/campaigns/${id}`, { method: 'DELETE' });
-    await loadData();
+  async function handleDelete(c: CampaignSummary) {
+    if (!window.confirm(`Excluir o lançamento "${c.name}" e todos os seus agendamentos? (Os grupos no WhatsApp não serão apagados.)`)) {
+      return;
+    }
+    try {
+      await apiFetch(`/api/campaigns/${c.id}`, { method: 'DELETE' });
+      setFeedback({ type: 'ok', text: `Lançamento "${c.name}" removido.` });
+      await loadData();
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao excluir lançamento.',
+      });
+    }
   }
+
+  const filteredRemoteGroups = useMemo(() => {
+    const q = groupSearch.trim().toLowerCase();
+    if (!q) return remoteGroups;
+    return remoteGroups.filter((g) => g.name.toLowerCase().includes(q));
+  }, [remoteGroups, groupSearch]);
+
+  const targetCampaign = campaigns.find((c) => c.id === targetCampaignId);
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-lg font-semibold tracking-tight text-zinc-100">
-          Grupos &amp; Lançamentos Meteóricos
-        </h1>
-        <p className="text-xs text-zinc-500">
-          Campanhas com link único mobile-first (/g/slug), limite de cliques + membros, Guardiã e agendamentos.
-        </p>
+      {/* Header */}
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
+            Grupos &amp; Lançamentos
+          </h1>
+          <p className="mt-0.5 text-xs text-zinc-400">
+            Crie campanhas com link único que nunca lota, agende mensagens com prévia real e proteja seus grupos.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            if (!wizardInstanceId && instances[0]) setWizardInstanceId(instances[0].id);
+            setCreateOpen(true);
+          }}
+          className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400"
+        >
+          <Plus className="h-4 w-4" />
+          Novo Lançamento
+        </button>
       </div>
 
-      <form
-        onSubmit={handleCreate}
-        className="grid gap-3 rounded-xl border border-zinc-800/80 bg-[#111113] p-4 md:grid-cols-6"
-      >
-        <input
-          type="text"
-          required
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder="Nome (ex: VIP Abril)"
-          className="rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 md:col-span-2 outline-none focus:border-emerald-500"
-        />
-        <select
-          value={instanceId}
-          onChange={(e) => setInstanceId(e.target.value)}
-          className="rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500"
+      {/* Feedback Banner */}
+      {feedback && (
+        <div
+          className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-xs ${
+            feedback.type === 'ok'
+              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+              : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+          }`}
         >
-          <option value="">Selecione o chip...</option>
-          {instances.map((i) => (
-            <option key={i.id} value={i.id}>
-              {i.name} ({i.status})
-            </option>
-          ))}
-        </select>
-        <input
-          type="text"
-          value={slug}
-          onChange={(e) => setSlug(e.target.value)}
-          placeholder="Slug (vip-abril)"
-          className="rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500"
-        />
-        <input
-          type="number"
-          min={10}
-          max={10000}
-          value={maxClicks}
-          onChange={(e) => setMaxClicks(Number(e.target.value))}
-          placeholder="Máx. cliques"
-          className="rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500"
-        />
-        <button
-          type="submit"
-          disabled={creating}
-          className="flex items-center justify-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          {creating ? 'Criando...' : 'Criar'}
-        </button>
-      </form>
-
-      {error && (
-        <div className="rounded-lg border border-rose-500/20 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-400">
-          {error}
+          <span>{feedback.text}</span>
+          <button type="button" onClick={() => setFeedback(null)} className="opacity-70 hover:opacity-100">
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 
-      <div className="grid gap-4 md:grid-cols-2">
-        {campaigns.map((c) => {
-          const link = c.redirectLinks[0];
-          const fullUrl = link ? `${typeof window !== 'undefined' ? window.location.origin : ''}/g/${link.slug}` : '';
-          return (
-            <div
-              key={c.id}
-              className="flex flex-col justify-between rounded-xl border border-zinc-800/80 bg-[#111113] p-5"
-            >
-              <div>
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Users className="h-4 w-4 text-emerald-400" />
-                    <h2 className="text-sm font-semibold text-zinc-100">{c.name}</h2>
-                  </div>
-                  <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-400">
-                    {c._count.groups} grupos
-                  </span>
-                </div>
-                <p className="mt-1 text-xs text-zinc-500">
-                  Chip: {c.instance.name} · Virada: {c.maxMembersPerGroup} membros ou {c.maxClicksPerGroup} cliques
-                </p>
+      {/* Campaigns Grid */}
+      {loading ? (
+        <div className="rounded-2xl border border-zinc-800/80 bg-[#111114] p-10 text-center text-xs text-zinc-500">
+          Carregando lançamentos...
+        </div>
+      ) : campaigns.length === 0 ? (
+        <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-800 bg-[#111114]/60 px-6 py-14 text-center">
+          <Users className="h-9 w-9 text-zinc-600" />
+          <h2 className="mt-3 text-sm font-semibold text-zinc-200">
+            Nenhum lançamento criado ainda
+          </h2>
+          <p className="mt-1 max-w-md text-xs text-zinc-500">
+            Comece criando sua primeira campanha para gerar o Link Inteligente, importar ou criar grupos em lote e programar todo o cronograma.
+          </p>
+          <button
+            type="button"
+            onClick={() => setCreateOpen(true)}
+            className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
+          >
+            <Plus className="h-4 w-4" />
+            Criar primeiro lançamento
+          </button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {campaigns.map((c) => {
+            const link = c.redirectLinks[0];
+            const fullUrl =
+              link && typeof window !== 'undefined' ? `${window.location.origin}/g/${link.slug}` : '';
+            const totalMembers = (c.groups || []).reduce((acc, g) => acc + g.memberCount, 0);
+            const totalCap = Math.max(1, (c.groups?.length || 0) * c.maxMembersPerGroup);
+            const totalClicks = Math.max(
+              c.redirectLinks.reduce((acc, l) => acc + l.totalClicks, 0),
+              (c.groups || []).reduce((acc, g) => acc + g.clickCount, 0),
+            );
+            const occupancyPct =
+              c.groups && c.groups.length > 0
+                ? Math.min(100, Math.round((totalMembers / totalCap) * 100))
+                : 0;
+            const pendingCount = c.scheduledActions?.length || 0;
 
-                {link && (
-                  <div className="mt-4 flex items-center justify-between rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2">
-                    <span className="truncate font-mono text-xs text-sky-400">{fullUrl}</span>
+            return (
+              <div
+                key={c.id}
+                className="flex min-w-0 flex-col justify-between rounded-2xl border border-zinc-800/80 bg-[#111114] p-5 transition hover:border-zinc-700"
+              >
+                <div className="space-y-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="truncate text-sm font-semibold text-zinc-100">{c.name}</h2>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                            c.status === 'active'
+                              ? 'bg-emerald-500/15 text-emerald-400'
+                              : c.status === 'finished'
+                                ? 'bg-zinc-800 text-zinc-400'
+                                : 'bg-amber-500/15 text-amber-400'
+                          }`}
+                        >
+                          {c.status === 'active'
+                            ? 'Ativo'
+                            : c.status === 'finished'
+                              ? 'Encerrado'
+                              : 'Rascunho'}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 truncate text-xs text-zinc-500">
+                        Chip: {c.instance.name} · Virada em {c.maxMembersPerGroup} membros ou{' '}
+                        {c.maxClicksPerGroup} cliques
+                      </p>
+                    </div>
+
                     <button
-                      onClick={() => navigator.clipboard.writeText(fullUrl)}
-                      className="ml-2 text-zinc-500 hover:text-zinc-200"
+                      type="button"
+                      onClick={() => void handleDelete(c)}
+                      title="Excluir lançamento"
+                      className="shrink-0 rounded-lg border border-zinc-800 p-1.5 text-zinc-500 transition hover:border-rose-500/30 hover:bg-rose-500/10 hover:text-rose-400"
                     >
-                      <Copy className="h-3.5 w-3.5" />
+                      <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   </div>
-                )}
-              </div>
 
-              <div className="mt-5 flex items-center gap-2">
-                <Link
-                  href={`/campaigns/${c.id}`}
-                  className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
-                >
-                  Gerenciar Grupos, Guardiã &amp; Agendamentos
-                  <ExternalLink className="h-3.5 w-3.5" />
-                </Link>
-                <button
-                  onClick={() => handleDelete(c.id)}
-                  className="rounded-lg bg-rose-500/10 px-3 py-2 text-xs text-rose-400 hover:bg-rose-500/20"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+                  {/* Mini KPIs */}
+                  <div className="grid grid-cols-3 gap-2.5 text-xs">
+                    <div className="rounded-xl border border-zinc-800/70 bg-zinc-950 p-2.5">
+                      <p className="text-[10px] text-zinc-500">Grupos</p>
+                      <p className="mt-0.5 font-semibold tabular-nums text-zinc-100">
+                        {c._count.groups}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-zinc-800/70 bg-zinc-950 p-2.5">
+                      <p className="text-[10px] text-zinc-500">Membros</p>
+                      <p className="mt-0.5 font-semibold tabular-nums text-zinc-100">
+                        {totalMembers}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-zinc-800/70 bg-zinc-950 p-2.5">
+                      <p className="text-[10px] text-zinc-500">Cliques</p>
+                      <p className="mt-0.5 font-semibold tabular-nums text-sky-400">
+                        {totalClicks}
+                      </p>
+                    </div>
+                  </div>
 
-      {/* Live WhatsApp Groups from Connected Number */}
-      <div className="space-y-4 rounded-2xl border border-zinc-800/80 bg-[#111113] p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
+                  {/* Occupancy bar */}
+                  {c._count.groups > 0 && (
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-[10px] tabular-nums text-zinc-500">
+                        <span>Ocupação total</span>
+                        <span className="text-zinc-300">{occupancyPct}%</span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                        <div
+                          className="h-full rounded-full bg-emerald-500 transition-all"
+                          style={{ width: `${occupancyPct}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Copyable Smart Link */}
+                  {link && (
+                    <div className="flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2">
+                      <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-sky-400">
+                        {fullUrl}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const ok = await copyToClipboard(fullUrl);
+                          if (ok) {
+                            setCopiedId(c.id);
+                            setTimeout(() => setCopiedId(null), 1800);
+                          }
+                        }}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md bg-zinc-900 px-2 py-1 text-[10px] font-medium text-zinc-200 hover:bg-zinc-800"
+                      >
+                        {copiedId === c.id ? (
+                          <>
+                            <Check className="h-3 w-3 text-emerald-400" /> Copiado
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" /> Copiar
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="mt-4 flex items-center justify-between gap-3 border-t border-zinc-800/60 pt-3.5">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] text-zinc-400">
+                    <CalendarClock className="h-3.5 w-3.5 text-amber-400" />
+                    {pendingCount > 0
+                      ? `${pendingCount} ação(ões) agendada(s)`
+                      : 'Sem ações pendentes'}
+                  </span>
+
+                  <Link
+                    href={`/campaigns/${c.id}`}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 px-3.5 py-2 text-xs font-semibold text-zinc-100 transition hover:bg-zinc-700"
+                  >
+                    Abrir Cockpit
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </Link>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Live WhatsApp Groups Explorer */}
+      <section className="space-y-4 rounded-2xl border border-zinc-800/80 bg-[#111114] p-5">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="min-w-0">
             <h2 className="text-sm font-semibold text-zinc-100">
-              Grupos Encontrados no Seu WhatsApp ({remoteGroups.length})
+              Grupos Conectados no WhatsApp ({remoteGroups.length})
             </h2>
-            <p className="text-xs text-zinc-500">
-              Grupos puxados direto do número conectado. Vincule a uma campanha ou dispare no 1x1 para os membros.
+            <p className="text-xs text-zinc-400">
+              Escolha o lançamento de destino antes de vincular qualquer grupo, ou puxe os membros direto para um disparo 1x1.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={selectedInstanceId}
+              onChange={(e) => {
+                setSelectedInstanceId(e.target.value);
+                void loadRemoteGroups(e.target.value);
+              }}
+              className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-emerald-500/60 focus:outline-none"
+            >
+              <option value="">Chip...</option>
+              {instances.map((i) => (
+                <option key={i.id} value={i.id}>
+                  {i.name}
+                </option>
+              ))}
+            </select>
+
+            {campaigns.length > 0 && (
+              <select
+                value={targetCampaignId}
+                onChange={(e) => setTargetCampaignId(e.target.value)}
+                className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-emerald-500/60 focus:outline-none"
+                aria-label="Campanha de destino para vincular"
+              >
+                {campaigns.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    Vincular em: {c.name}
+                  </option>
+                ))}
+              </select>
+            )}
+
             <div className="relative">
-              <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-zinc-500" />
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
               <input
                 type="text"
                 value={groupSearch}
                 onChange={(e) => setGroupSearch(e.target.value)}
                 placeholder="Filtrar grupo..."
-                className="rounded-lg border border-zinc-800 bg-[#09090b] py-1.5 pl-8 pr-3 text-xs text-zinc-100 outline-none focus:border-emerald-500"
+                className="w-44 rounded-lg border border-zinc-800 bg-zinc-950 py-1.5 pl-8 pr-3 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
               />
             </div>
+
             <button
               type="button"
-              onClick={() => loadRemoteGroups(instanceId)}
-              disabled={loadingGroups || !instanceId}
-              className="flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
+              onClick={() => void loadRemoteGroups(selectedInstanceId)}
+              disabled={loadingGroups || !selectedInstanceId}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loadingGroups ? 'animate-spin' : ''}`} />
-              {loadingGroups ? 'Puxando...' : 'Atualizar Grupos'}
+              Atualizar
             </button>
           </div>
         </div>
 
-        {actionMsg && (
-          <p className="rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-400">
-            {actionMsg}
-          </p>
-        )}
-
-        {remoteGroups.length === 0 ? (
-          <p className="py-6 text-center text-xs text-zinc-500">
+        {filteredRemoteGroups.length === 0 ? (
+          <p className="py-8 text-center text-xs text-zinc-500">
             {loadingGroups
-              ? 'Buscando grupos do seu WhatsApp...'
-              : 'Nenhum grupo carregado ainda. Clique em "Atualizar Grupos" acima.'}
+              ? 'Buscando grupos do WhatsApp...'
+              : 'Nenhum grupo encontrado para o filtro atual.'}
           </p>
         ) : (
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {remoteGroups
-              .filter((g) => !groupSearch || g.name.toLowerCase().includes(groupSearch.toLowerCase()))
-              .map((g) => (
-                <div
-                  key={g.groupJid}
-                  className="flex flex-col justify-between rounded-xl border border-zinc-800 bg-[#09090b] p-4"
-                >
-                  <div>
-                    <div className="flex items-start justify-between gap-2">
-                      <h3 className="text-xs font-semibold text-zinc-100 line-clamp-2">{g.name}</h3>
-                      <span
-                        className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                          g.isClosed
-                            ? 'bg-amber-500/15 text-amber-400'
-                            : 'bg-emerald-500/15 text-emerald-400'
-                        }`}
-                      >
-                        {g.isClosed ? <Lock className="h-2.5 w-2.5" /> : <Unlock className="h-2.5 w-2.5" />}
-                        {g.isClosed ? 'Fechado' : 'Aberto'}
-                      </span>
-                    </div>
-                    <p className="mt-1.5 text-[11px] text-zinc-500">{g.memberCount} participantes</p>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {filteredRemoteGroups.map((g) => (
+              <div
+                key={g.groupJid}
+                className="flex min-w-0 flex-col justify-between rounded-xl border border-zinc-800 bg-zinc-950 p-3.5"
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-2">
+                    <h3 className="line-clamp-2 min-w-0 text-xs font-semibold text-zinc-100">
+                      {g.name}
+                    </h3>
+                    <span
+                      className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                        g.isClosed
+                          ? 'bg-amber-500/15 text-amber-400'
+                          : 'bg-emerald-500/15 text-emerald-400'
+                      }`}
+                    >
+                      {g.isClosed ? <Lock className="h-2.5 w-2.5" /> : <Unlock className="h-2.5 w-2.5" />}
+                      {g.isClosed ? 'Fechado' : 'Aberto'}
+                    </span>
                   </div>
+                  <p className="mt-1 text-[11px] tabular-nums text-zinc-500">
+                    {g.memberCount} participantes
+                  </p>
+                </div>
 
-                  <div className="mt-3 flex gap-1.5">
-                    {campaigns[0] && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await apiFetch(`/api/campaigns/${campaigns[0].id}/groups/import`, {
-                            method: 'POST',
-                            body: JSON.stringify({ groupJids: [g.groupJid] }),
-                          });
-                          setActionMsg(`Grupo "${g.name}" vinculado à campanha "${campaigns[0].name}"!`);
-                          loadData();
-                        }}
-                        className="flex-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/20"
-                      >
-                        + Vincular
-                      </button>
-                    )}
+                <div className="mt-3 flex gap-1.5">
+                  {targetCampaign && (
                     <button
                       type="button"
                       onClick={async () => {
-                        if (!instanceId) return;
+                        try {
+                          await apiFetch(`/api/campaigns/${targetCampaign.id}/groups/import`, {
+                            method: 'POST',
+                            body: JSON.stringify({ groupJids: [g.groupJid] }),
+                          });
+                          setFeedback({
+                            type: 'ok',
+                            text: `"${g.name}" vinculado ao lançamento "${targetCampaign.name}"!`,
+                          });
+                          await loadData();
+                        } catch (err) {
+                          setFeedback({
+                            type: 'err',
+                            text: err instanceof Error ? err.message : 'Erro ao vincular grupo.',
+                          });
+                        }
+                      }}
+                      className="flex-1 truncate rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-500/20"
+                    >
+                      + Vincular
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!selectedInstanceId) return;
+                      try {
                         const res = await apiFetch<{ phones: string[] }>(
-                          `/api/instances/${instanceId}/groups/${encodeURIComponent(g.groupJid)}/participants`,
+                          `/api/instances/${selectedInstanceId}/groups/${encodeURIComponent(g.groupJid)}/participants`,
                         );
                         sessionStorage.setItem(
                           'broadcast_prefill',
                           JSON.stringify({ name: `1x1 — ${g.name}`, phones: res.phones }),
                         );
                         router.push('/broadcasts');
-                      }}
-                      className="flex items-center justify-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 hover:bg-zinc-800"
-                    >
-                      <Send className="h-3 w-3" /> 1x1
-                    </button>
-                  </div>
+                      } catch (err) {
+                        setFeedback({
+                          type: 'err',
+                          text: err instanceof Error ? err.message : 'Erro ao buscar participantes.',
+                        });
+                      }
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:bg-zinc-800"
+                  >
+                    <Send className="h-3 w-3" />
+                    1x1
+                  </button>
                 </div>
-              ))}
+              </div>
+            ))}
           </div>
         )}
-      </div>
+      </section>
+
+      {/* New Launch Wizard Modal */}
+      {createOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#111114] shadow-2xl">
+            <div className="flex shrink-0 items-center justify-between border-b border-zinc-800/80 px-5 py-4">
+              <div>
+                <h2 className="text-sm font-semibold text-zinc-100">Novo Lançamento de Grupos</h2>
+                <p className="text-[11px] text-zinc-400">
+                  Depois de criar, você importa ou gera os grupos e agenda toda a sequência.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCreateOpen(false)}
+                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateCampaign} className="flex-1 space-y-4 overflow-y-auto p-5">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-zinc-300">
+                  Nome da campanha / lançamento
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={name}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    if (!slug) {
+                      setSlug(
+                        e.target.value
+                          .toLowerCase()
+                          .normalize('NFD')
+                          .replace(/[\u0300-\u036f]/g, '')
+                          .replace(/[^a-z0-9]+/g, '-')
+                          .replace(/^-|-$/g, '')
+                          .slice(0, 40),
+                      );
+                    }
+                  }}
+                  placeholder="Ex: Lançamento VIP Janeiro"
+                  className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-zinc-300">
+                  Chip do WhatsApp responsável
+                </label>
+                <select
+                  required
+                  value={wizardInstanceId}
+                  onChange={(e) => setWizardInstanceId(e.target.value)}
+                  className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+                >
+                  <option value="">Selecione um chip...</option>
+                  {instances.map((i) => (
+                    <option key={i.id} value={i.id}>
+                      {i.name} ({i.status === 'connected' ? 'Conectado' : 'Desconectado'})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-zinc-300">
+                  Endereço do Link Inteligente
+                </label>
+                <div className="flex items-center overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
+                  <span className="shrink-0 border-r border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-[11px] text-zinc-400">
+                    /g/
+                  </span>
+                  <input
+                    type="text"
+                    value={slug}
+                    onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))}
+                    placeholder="vip-janeiro"
+                    className="min-w-0 flex-1 bg-transparent px-3 py-2 font-mono text-xs text-zinc-100 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-zinc-300">
+                    Virar grupo ao atingir (membros)
+                  </label>
+                  <input
+                    type="number"
+                    min={10}
+                    max={1024}
+                    value={maxMembers}
+                    onChange={(e) => setMaxMembers(Number(e.target.value))}
+                    className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs tabular-nums text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-zinc-300">
+                    Virar grupo ao atingir (cliques)
+                  </label>
+                  <input
+                    type="number"
+                    min={10}
+                    max={10000}
+                    value={maxClicks}
+                    onChange={(e) => setMaxClicks(Number(e.target.value))}
+                    className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs tabular-nums text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-zinc-300">
+                  Link reserva se todos lotarem (opcional)
+                </label>
+                <input
+                  type="url"
+                  value={fallbackUrl}
+                  onChange={(e) => setFallbackUrl(e.target.value)}
+                  placeholder="https://seusite.com/lista-espera"
+                  className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 border-t border-zinc-800/80 pt-3">
+                <button
+                  type="button"
+                  onClick={() => setCreateOpen(false)}
+                  className="rounded-lg border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-xs text-zinc-300"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={creating}
+                  className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
+                >
+                  {creating ? 'Criando...' : 'Criar e Abrir Cockpit'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

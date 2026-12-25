@@ -105,7 +105,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
       {/* Linear / Paperclip-inspired Sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex w-60 flex-col border-r border-zinc-800/80 bg-[#0c0c0e] transition-transform md:static md:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 flex w-60 shrink-0 flex-col border-r border-zinc-800/80 bg-[#0c0c0e] transition-transform md:static md:translate-x-0 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
@@ -258,7 +258,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       </aside>
 
       {/* Main content */}
-      <main className="flex-1 p-6 pt-20 md:p-8 md:pt-7 max-w-7xl">{children}</main>
+      <main className="flex-1 min-w-0 w-full max-w-[1320px] px-4 py-6 pt-20 sm:px-6 md:px-8 md:pt-7">{children}</main>
     </div>
   );
 }
