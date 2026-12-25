@@ -1,28 +1,124 @@
 'use client';
 
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
-  Award,
+  Check,
+  ClipboardList,
+  Copy,
   Download,
+  ExternalLink,
+  Eye,
+  Flame,
   Send,
+  Settings2,
+  Snowflake,
+  Thermometer,
   TrendingUp,
+  X,
 } from 'lucide-react';
-import { getApiBaseUrl } from '@/lib/api';
-import type { CampaignAnalytics, CampaignDetail } from './types';
+import { apiFetch, getApiBaseUrl } from '@/lib/api';
+import { copyToClipboard } from '@/lib/format';
+import type {
+  CampaignAnalytics,
+  CampaignDetail,
+  LeadTemperature,
+  SurveyRespondentRow,
+} from './types';
 
 interface CampaignAnalyticsTabProps {
   campaign: CampaignDetail;
   analytics: CampaignAnalytics | null;
   onFeedback: (fb: { type: 'ok' | 'err'; text: string }) => void;
+  onOpenSurveyDrawer: () => void;
+}
+
+type LeadFilter = 'all' | 'hot' | 'warm' | 'cold' | 'surveyed' | 'not_surveyed' | 'left';
+
+function getTempBadge(temp: LeadTemperature | null) {
+  if (temp === 'hot') {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+        <Flame className="h-2.5 w-2.5" /> Quente
+      </span>
+    );
+  }
+  if (temp === 'warm') {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+        <Thermometer className="h-2.5 w-2.5" /> Morno
+      </span>
+    );
+  }
+  if (temp === 'cold') {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full border border-zinc-700 bg-zinc-800/80 px-2 py-0.5 text-[10px] font-medium text-zinc-400">
+        <Snowflake className="h-2.5 w-2.5" /> Frio
+      </span>
+    );
+  }
+  return <span className="text-[10.5px] text-zinc-600">Sem pesquisa</span>;
 }
 
 export function CampaignAnalyticsTab({
   campaign,
   analytics,
   onFeedback,
+  onOpenSurveyDrawer,
 }: CampaignAnalyticsTabProps) {
   const router = useRouter();
+  const [rows, setRows] = useState<SurveyRespondentRow[]>([]);
+  const [stats, setStats] = useState<{
+    totalLeads: number;
+    surveyCompletedCount: number;
+    hotCount: number;
+    warmCount: number;
+    coldCount: number;
+    leftCount: number;
+  } | null>(null);
+  const [loadingRows, setLoadingRows] = useState(true);
+  const [filter, setFilter] = useState<LeadFilter>('all');
+  const [copiedSlug, setCopiedSlug] = useState(false);
+  const [selectedLead, setSelectedLead] = useState<SurveyRespondentRow | null>(null);
+
+  useEffect(() => {
+    setLoadingRows(true);
+    apiFetch<{
+      leads: SurveyRespondentRow[];
+      stats: {
+        totalLeads: number;
+        surveyCompletedCount: number;
+        hotCount: number;
+        warmCount: number;
+        coldCount: number;
+        leftCount: number;
+      };
+    }>(`/api/campaigns/${campaign.id}/survey/responses`)
+      .then((res) => {
+        setRows(res.leads || []);
+        setStats(res.stats);
+      })
+      .catch(() => {
+        setRows([]);
+      })
+      .finally(() => setLoadingRows(false));
+  }, [campaign.id, campaign.surveySlug]);
+
+  const filteredRows = useMemo(() => {
+    return rows.filter((r) => {
+      if (filter === 'hot') return r.temperature === 'hot';
+      if (filter === 'warm') return r.temperature === 'warm';
+      if (filter === 'cold') return r.temperature === 'cold';
+      if (filter === 'surveyed') return r.surveyCompleted;
+      if (filter === 'not_surveyed') return !r.surveyCompleted;
+      if (filter === 'left') return r.groupStatus === 'left';
+      return true;
+    });
+  }, [rows, filter]);
+
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://zap.fluxohub.tech';
+  const surveyUrl = campaign.surveySlug ? `${origin}/p/${campaign.surveySlug}` : '';
 
   function sendToBroadcast(phones: string[], label: string) {
     if (phones.length === 0) return;
@@ -33,17 +129,20 @@ export function CampaignAnalyticsTab({
     router.push('/broadcasts');
   }
 
-  async function handleExportCsv() {
+  async function handleExport(kind: 'contacts' | 'survey') {
+    const endpoint =
+      kind === 'survey'
+        ? `/api/campaigns/${campaign.id}/survey/export`
+        : `/api/campaigns/${campaign.id}/export-contacts`;
+    const filePrefix = kind === 'survey' ? 'pesquisa-score' : 'contatos';
     try {
-      const res = await fetch(`${getApiBaseUrl()}/api/campaigns/${campaign.id}/export-contacts`, {
-        credentials: 'include',
-      });
-      if (!res.ok) throw new Error('Falha ao exportar contatos.');
+      const res = await fetch(`${getApiBaseUrl()}${endpoint}`, { credentials: 'include' });
+      if (!res.ok) throw new Error('Falha ao exportar CSV.');
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `contatos-${campaign.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.csv`;
+      a.download = `${filePrefix}-${campaign.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.csv`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -53,200 +152,341 @@ export function CampaignAnalyticsTab({
     }
   }
 
-  if (!analytics) {
-    return (
-      <div className="rounded-2xl border border-zinc-800/80 bg-[#111114] p-10 text-center text-xs text-zinc-500">
-        Carregando métricas da campanha...
-      </div>
-    );
-  }
-
-  const { clicks, joins, leaves, activeMembers, retentionRate } = analytics.funnel;
-  const maxBar = Math.max(1, clicks, joins, activeMembers);
+  const funnel = analytics?.funnel || {
+    clicks: 0,
+    joins: 0,
+    leaves: 0,
+    activeMembers: 0,
+    retentionRate: 0,
+  };
+  const maxBar = Math.max(1, funnel.clicks, funnel.joins, funnel.activeMembers);
 
   return (
-    <div className="space-y-6">
-      {/* Funnel + Quick 1x1 Actions */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <section className="min-w-0 space-y-5 rounded-2xl border border-zinc-800/80 bg-[#111114] p-5 lg:col-span-7">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
-              <TrendingUp className="h-4 w-4 text-emerald-400" />
-              Funil de Captação &amp; Retenção
-            </h2>
+    <div className="space-y-5">
+      {/* Survey Command Card */}
+      <section className="flex flex-col gap-4 rounded-2xl border border-zinc-800/80 bg-[#111114] p-5 lg:flex-row lg:items-center lg:justify-between">
+        <div className="min-w-0 space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <ClipboardList className="h-4 w-4 text-emerald-400" />
+            <h2 className="text-sm font-semibold text-zinc-100">Pesquisa do Lançamento &amp; Auto-Vínculo</h2>
+            <span
+              className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                campaign.surveySlug
+                  ? 'bg-emerald-500/15 text-emerald-300'
+                  : 'bg-zinc-800 text-zinc-400'
+              }`}
+            >
+              {campaign.surveySlug ? 'Link ativo' : 'Não configurada'}
+            </span>
+          </div>
+          <p className="text-xs text-zinc-400">
+            Quem responde pelo WhatsApp é cruzado automaticamente com o membro do grupo, recebe Lead Score e tags de temperatura.
+          </p>
+          {surveyUrl && (
+            <div className="flex max-w-xl items-center gap-2 pt-1">
+              <code className="min-w-0 flex-1 truncate rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 font-mono text-[11px] text-emerald-400">
+                {surveyUrl}
+              </code>
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await copyToClipboard(surveyUrl);
+                  if (ok) {
+                    setCopiedSlug(true);
+                    setTimeout(() => setCopiedSlug(false), 1800);
+                  }
+                }}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-zinc-800 px-2.5 py-1.5 text-[11px] font-medium text-zinc-100 hover:bg-zinc-700"
+              >
+                {copiedSlug ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                {copiedSlug ? 'Copiado' : 'Copiar'}
+              </button>
+              <a
+                href={surveyUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex shrink-0 items-center rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 text-zinc-300 hover:bg-zinc-800"
+                title="Abrir pesquisa pública"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            </div>
+          )}
+        </div>
+
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenSurveyDrawer}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
+          >
+            <Settings2 className="h-3.5 w-3.5" />
+            Configurar Pesquisa
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleExport('survey')}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+          >
+            <Download className="h-3.5 w-3.5 text-sky-400" />
+            Exportar Score CSV
+          </button>
+        </div>
+      </section>
+
+      {/* Compact Retention Funnel */}
+      <section className="grid grid-cols-1 gap-4 rounded-2xl border border-zinc-800/80 bg-[#111114] p-5 lg:grid-cols-12">
+        <div className="min-w-0 space-y-2.5 lg:col-span-8">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
+              <TrendingUp className="h-3.5 w-3.5 text-emerald-400" />
+              Funil de Captação &amp; Pesquisa
+            </h3>
             <button
               type="button"
-              onClick={() => void handleExportCsv()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+              onClick={() => void handleExport('contacts')}
+              className="text-[11px] font-medium text-zinc-400 hover:text-zinc-200"
             >
-              <Download className="h-3.5 w-3.5 text-emerald-400" />
-              Exportar CSV
+              Exportar todos os contatos CSV
             </button>
           </div>
 
-          <div className="space-y-3.5">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             {[
-              { label: 'Cliques no Link Inteligente', value: clicks, color: 'bg-sky-500' },
-              { label: 'Entradas registradas', value: joins, color: 'bg-emerald-500' },
-              { label: 'Membros ativos nos grupos', value: activeMembers, color: 'bg-emerald-400' },
-              { label: 'Saídas registradas', value: leaves, color: 'bg-rose-500' },
-            ].map((row) => (
-              <div key={row.label} className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-zinc-400">{row.label}</span>
-                  <span className="font-semibold tabular-nums text-zinc-100">{row.value}</span>
-                </div>
-                <div className="h-2.5 w-full overflow-hidden rounded-full bg-zinc-900">
+              { label: 'Cliques', value: funnel.clicks, color: 'bg-sky-500' },
+              { label: 'Entradas', value: funnel.joins, color: 'bg-emerald-500' },
+              { label: 'Responderam', value: stats?.surveyCompletedCount ?? 0, color: 'bg-teal-400' },
+              { label: 'Saídas', value: funnel.leaves, color: 'bg-rose-500' },
+            ].map((item) => (
+              <div key={item.label} className="rounded-xl border border-zinc-800/80 bg-zinc-950 p-3">
+                <p className="text-[10.5px] text-zinc-500">{item.label}</p>
+                <p className="mt-1 text-lg font-semibold tabular-nums text-zinc-100">{item.value}</p>
+                <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-zinc-900">
                   <div
-                    className={`h-full rounded-full transition-all ${row.color}`}
-                    style={{ width: `${Math.min(100, Math.round((row.value / maxBar) * 100))}%` }}
+                    className={`h-full rounded-full ${item.color}`}
+                    style={{ width: `${Math.min(100, Math.round((item.value / maxBar) * 100))}%` }}
                   />
                 </div>
               </div>
             ))}
           </div>
+        </div>
 
-          <div className="flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-3 text-xs">
-            <span className="text-zinc-400">Taxa de retenção (entradas vs. saídas)</span>
-            <span className="text-base font-semibold tabular-nums text-emerald-400">
-              {retentionRate}%
-            </span>
+        <div className="flex flex-col justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-950 p-4 lg:col-span-4">
+          <div className="flex items-center justify-between text-xs">
+            <span className="text-zinc-400">Retenção nos grupos</span>
+            <span className="font-semibold tabular-nums text-emerald-400">{funnel.retentionRate}%</span>
           </div>
-        </section>
+          <div className="grid grid-cols-3 gap-2 pt-1 text-center text-[11px]">
+            <div className="rounded-lg border border-emerald-500/20 bg-emerald-500/10 py-1.5">
+              <p className="font-semibold tabular-nums text-emerald-300">{stats?.hotCount ?? 0}</p>
+              <p className="text-[10px] text-zinc-400">Quentes</p>
+            </div>
+            <div className="rounded-lg border border-amber-500/20 bg-amber-500/10 py-1.5">
+              <p className="font-semibold tabular-nums text-amber-300">{stats?.warmCount ?? 0}</p>
+              <p className="text-[10px] text-zinc-400">Mornos</p>
+            </div>
+            <div className="rounded-lg border border-zinc-800 bg-zinc-900 py-1.5">
+              <p className="font-semibold tabular-nums text-zinc-300">{stats?.coldCount ?? 0}</p>
+              <p className="text-[10px] text-zinc-400">Frios</p>
+            </div>
+          </div>
+        </div>
+      </section>
 
-        <section className="min-w-0 space-y-3 rounded-2xl border border-zinc-800/80 bg-[#111114] p-5 lg:col-span-5">
-          <h2 className="text-sm font-semibold text-zinc-100">Ações Rápidas no 1x1</h2>
-          <p className="text-xs text-zinc-400">
-            Envie uma lista pronta direto para o Disparador 1x1 com proteção anti-banimento.
+      {/* Filterable Leads & Score Table */}
+      <section className="space-y-4 rounded-2xl border border-zinc-800/80 bg-[#111114] p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap gap-1.5 text-[11px]">
+            {(
+              [
+                { id: 'all', label: `Todos (${rows.length})` },
+                { id: 'hot', label: `Quentes (${stats?.hotCount ?? 0})` },
+                { id: 'warm', label: `Mornos (${stats?.warmCount ?? 0})` },
+                { id: 'cold', label: `Frios (${stats?.coldCount ?? 0})` },
+                { id: 'surveyed', label: `Responderam (${stats?.surveyCompletedCount ?? 0})` },
+                { id: 'not_surveyed', label: 'Sem pesquisa' },
+                { id: 'left', label: `Saíram (${stats?.leftCount ?? 0})` },
+              ] as const
+            ).map((pill) => (
+              <button
+                key={pill.id}
+                type="button"
+                onClick={() => setFilter(pill.id)}
+                className={`rounded-lg border px-2.5 py-1.5 font-medium transition ${
+                  filter === pill.id
+                    ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                    : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {pill.label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            disabled={filteredRows.length === 0}
+            onClick={() =>
+              sendToBroadcast(
+                filteredRows.map((r) => r.phone),
+                `Filtro: ${filter}`,
+              )
+            }
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-zinc-800 px-3 py-2 text-xs font-semibold text-zinc-100 transition hover:bg-zinc-700 disabled:opacity-40"
+          >
+            <Send className="h-3.5 w-3.5 text-emerald-400" />
+            Chamar filtro no 1x1 ({filteredRows.length})
+          </button>
+        </div>
+
+        {loadingRows ? (
+          <p className="py-10 text-center text-xs text-zinc-500">Carregando leads e respostas...</p>
+        ) : filteredRows.length === 0 ? (
+          <p className="py-10 text-center text-xs text-zinc-500">
+            Nenhum lead encontrado para este filtro. Compartilhe o link da pesquisa nos grupos para qualificar automaticamente.
           </p>
-
-          <div className="space-y-2.5 pt-1">
-            <button
-              type="button"
-              disabled={analytics.joinPhones.length === 0}
-              onClick={() => sendToBroadcast(analytics.joinPhones, 'Entradas nos Grupos')}
-              className="flex w-full items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-3 text-left text-xs transition hover:border-emerald-500/40 hover:bg-emerald-500/5 disabled:opacity-40"
-            >
-              <div>
-                <p className="font-semibold text-zinc-100">Chamar quem entrou</p>
-                <p className="text-[11px] text-zinc-500">
-                  {analytics.joinPhones.length} contato(s) registrados
-                </p>
-              </div>
-              <Send className="h-4 w-4 shrink-0 text-emerald-400" />
-            </button>
-
-            <button
-              type="button"
-              disabled={analytics.leavePhones.length === 0}
-              onClick={() => sendToBroadcast(analytics.leavePhones, 'Recuperação de Saídas')}
-              className="flex w-full items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-3 text-left text-xs transition hover:border-rose-500/40 hover:bg-rose-500/5 disabled:opacity-40"
-            >
-              <div>
-                <p className="font-semibold text-zinc-100">Recuperar quem saiu</p>
-                <p className="text-[11px] text-zinc-500">
-                  {analytics.leavePhones.length} contato(s) saíram
-                </p>
-              </div>
-              <Send className="h-4 w-4 shrink-0 text-rose-400" />
-            </button>
-
-            <button
-              type="button"
-              disabled={analytics.topLeads.length === 0}
-              onClick={() =>
-                sendToBroadcast(
-                  analytics.topLeads.map((l) => l.phone),
-                  'Top SuperLeads',
-                )
-              }
-              className="flex w-full items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-3 text-left text-xs transition hover:border-amber-500/40 hover:bg-amber-500/5 disabled:opacity-40"
-            >
-              <div>
-                <p className="font-semibold text-zinc-100">Falar com os SuperLeads</p>
-                <p className="text-[11px] text-zinc-500">
-                  {analytics.topLeads.length} leads mais engajados
-                </p>
-              </div>
-              <Award className="h-4 w-4 shrink-0 text-amber-400" />
-            </button>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-zinc-800/80 text-[10.5px] uppercase tracking-wider text-zinc-500">
+                <tr>
+                  <th className="py-2.5 pr-4">Lead</th>
+                  <th className="px-3 py-2.5">Score</th>
+                  <th className="px-3 py-2.5">Temperatura</th>
+                  <th className="px-3 py-2.5">Resumo da Pesquisa</th>
+                  <th className="px-3 py-2.5">Status</th>
+                  <th className="py-2.5 pl-3 text-right">Ações</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-800/60">
+                {filteredRows.map((lead) => (
+                  <tr key={lead.contactId} className="hover:bg-zinc-900/40">
+                    <td className="py-3 pr-4">
+                      <Link
+                        href={`/leads/${lead.contactId}`}
+                        className="font-semibold text-zinc-100 hover:text-emerald-400"
+                      >
+                        {lead.name || 'Sem nome'}
+                      </Link>
+                      <p className="font-mono text-[10.5px] text-zinc-500">{lead.phone}</p>
+                    </td>
+                    <td className="px-3 py-3">
+                      <span className="inline-flex rounded-md border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-emerald-300">
+                        {lead.leadScore} pts
+                      </span>
+                    </td>
+                    <td className="px-3 py-3">{getTempBadge(lead.temperature)}</td>
+                    <td className="max-w-[260px] truncate px-3 py-3 text-[11px] text-zinc-400">
+                      {lead.surveySummary || lead.lastAction}
+                    </td>
+                    <td className="px-3 py-3">
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                          lead.groupStatus === 'left'
+                            ? 'bg-rose-500/15 text-rose-400'
+                            : lead.groupStatus === 'joined'
+                              ? 'bg-emerald-500/15 text-emerald-400'
+                              : 'bg-sky-500/15 text-sky-300'
+                        }`}
+                      >
+                        {lead.groupStatus === 'left'
+                          ? 'Saiu do grupo'
+                          : lead.groupStatus === 'joined'
+                            ? 'No grupo'
+                            : 'Só pesquisa'}
+                      </span>
+                    </td>
+                    <td className="py-3 pl-3 text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        {lead.surveyCompleted && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedLead(lead)}
+                            className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 text-[10.5px] text-zinc-200 hover:bg-zinc-800"
+                          >
+                            <Eye className="h-3 w-3 text-sky-400" />
+                            Respostas
+                          </button>
+                        )}
+                        <Link
+                          href={`/leads/${lead.contactId}`}
+                          className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 text-[10.5px] text-zinc-300 hover:bg-zinc-800"
+                        >
+                          Ficha
+                        </Link>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-        </section>
-      </div>
+        )}
+      </section>
 
-      {/* SuperLeads + Recent Join/Leave Log */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <section className="min-w-0 space-y-3 rounded-2xl border border-zinc-800/80 bg-[#111114] p-5 lg:col-span-6">
-          <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
-            <Award className="h-4 w-4 text-amber-400" />
-            SuperLeads (Ranking de Engajamento)
-          </h2>
-          {analytics.topLeads.length === 0 ? (
-            <p className="py-8 text-center text-xs text-zinc-500">
-              Sem interações registradas nesta campanha ainda.
-            </p>
-          ) : (
-            <div className="max-h-80 space-y-2 overflow-y-auto pr-1">
-              {analytics.topLeads.map((lead, idx) => (
-                <Link
-                  key={lead.contactId}
-                  href={`/leads/${lead.contactId}`}
-                  className="flex items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-xs transition hover:border-zinc-700"
-                >
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-zinc-900 font-mono text-[10px] font-semibold text-zinc-400">
-                      {idx + 1}
-                    </span>
-                    <div className="min-w-0">
-                      <p className="truncate font-semibold text-zinc-100">
-                        {lead.name || lead.phone}
-                      </p>
-                      <p className="truncate text-[11px] text-zinc-500">{lead.lastAction}</p>
-                    </div>
-                  </div>
-                  <span className="shrink-0 rounded-md bg-emerald-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-400">
-                    {lead.score} pts
+      {/* Ver Respostas Modal */}
+      {selectedLead && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#111114] shadow-2xl">
+            <div className="flex shrink-0 items-center justify-between border-b border-zinc-800/80 px-5 py-4">
+              <div className="min-w-0">
+                <h3 className="truncate text-sm font-semibold text-zinc-100">
+                  {selectedLead.name || selectedLead.phone}
+                </h3>
+                <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
+                  <span className="font-mono text-zinc-400">{selectedLead.phone}</span>
+                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono font-semibold text-emerald-300">
+                    {selectedLead.leadScore} pts
                   </span>
-                </Link>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <section className="min-w-0 space-y-3 rounded-2xl border border-zinc-800/80 bg-[#111114] p-5 lg:col-span-6">
-          <h2 className="text-sm font-semibold text-zinc-100">Entradas &amp; Saídas Recentes</h2>
-          {analytics.recentActivities.length === 0 ? (
-            <p className="py-8 text-center text-xs text-zinc-500">
-              Nenhuma atividade registrada nesta campanha ainda.
-            </p>
-          ) : (
-            <div className="max-h-80 space-y-2 overflow-y-auto pr-1">
-              {analytics.recentActivities.map((act) => (
-                <div
-                  key={act.id}
-                  className="flex items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-xs"
-                >
-                  <div className="min-w-0">
-                    <p className="truncate font-medium text-zinc-200">{act.title}</p>
-                    <p className="truncate text-[11px] text-zinc-500">
-                      {act.name ? `${act.name} · ${act.phone}` : act.phone}
-                    </p>
-                  </div>
-                  <span
-                    className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                      act.eventType === 'group_leave'
-                        ? 'bg-rose-500/15 text-rose-400'
-                        : 'bg-emerald-500/15 text-emerald-400'
-                    }`}
-                  >
-                    {act.eventType === 'group_leave' ? 'Saiu' : 'Entrou'}
-                  </span>
+                  {getTempBadge(selectedLead.temperature)}
                 </div>
-              ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedLead(null)}
+                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
             </div>
-          )}
-        </section>
-      </div>
+            <div className="flex-1 space-y-3 overflow-y-auto p-5">
+              {selectedLead.surveyResponses.length === 0 ? (
+                <p className="text-xs text-zinc-500">Nenhuma resposta detalhada gravada.</p>
+              ) : (
+                selectedLead.surveyResponses.map((ans) => (
+                  <div key={ans.questionId} className="rounded-xl border border-zinc-800 bg-zinc-950 p-3.5 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="font-medium text-zinc-400">{ans.label}</p>
+                      {ans.points > 0 && (
+                        <span className="shrink-0 font-mono text-[10px] font-semibold text-emerald-400">
+                          +{ans.points} pts
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1.5 font-medium text-zinc-100">{ans.answer}</p>
+                  </div>
+                ))
+              )}
+            </div>
+            <div className="flex shrink-0 justify-end gap-2 border-t border-zinc-800/80 px-5 py-3">
+              <Link
+                href={`/leads/${selectedLead.contactId}`}
+                className="rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+              >
+                Abrir Ficha 360°
+              </Link>
+              <button
+                type="button"
+                onClick={() => setSelectedLead(null)}
+                className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950"
+              >
+                Fechar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

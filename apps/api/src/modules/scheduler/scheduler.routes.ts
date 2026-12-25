@@ -12,6 +12,7 @@ const mediaRefSchema = z
 
 const schedulePayloadSchema = z.object({
   title: z.string().max(120).optional(),
+  phaseTag: z.string().max(60).optional(),
   messageType: z
     .enum(['text', 'image', 'video', 'audio', 'ptt', 'document', 'poll'])
     .optional(),
@@ -19,10 +20,13 @@ const schedulePayloadSchema = z.object({
   fileUrl: mediaRefSchema.optional(),
   fileName: z.string().max(180).optional(),
   choices: z.array(z.string().min(1).max(100)).max(12).optional(),
-  metaKind: z.enum(['rename', 'description', 'photo']).optional(),
+  metaKind: z.enum(['rename', 'description', 'photo', 'bundle']).optional(),
   namePrefix: z.string().max(80).optional(),
+  nameTemplate: z.string().max(120).optional(),
   description: z.string().max(512).optional(),
   photoUrl: mediaRefSchema.optional(),
+  groupAccess: z.enum(['keep', 'open', 'close']).optional(),
+  followUpText: z.string().max(4000).optional(),
   targetGroupIds: z.array(z.string().uuid()).max(200).optional(),
   speed: z.enum(['safe', 'normal', 'fast']).optional(),
 });
@@ -43,14 +47,33 @@ const updateScheduleSchema = z.object({
   payload: schedulePayloadSchema.optional(),
 });
 
+const optionalHttpUrl = z
+  .string()
+  .url()
+  .refine((v) => /^https?:\/\//i.test(v), 'Informe um link http:// ou https:// válido')
+  .optional()
+  .or(z.literal(''));
+
 const playbookSchema = z.object({
+  launchType: z.enum(['free_cpls', 'paid_immersion', 'meteoric']).default('meteoric'),
   launchAt: z.string().datetime(),
+  closeAt: z.string().datetime().optional(),
+  classDates: z.array(z.string().datetime()).max(4).optional(),
+  day1At: z.string().datetime().optional(),
+  day2At: z.string().datetime().optional(),
   productName: z.string().trim().min(2).max(100),
+  classUrl: optionalHttpUrl,
   offerUrl: z
     .string()
     .url()
     .refine((v) => /^https?:\/\//i.test(v), 'Informe um link http:// ou https:// válido'),
-  openGroupPrefix: z.string().trim().max(70).optional(),
+  openGroupPrefix: z.string().trim().max(90).optional(),
+  openDescription: z.string().max(512).optional(),
+  openPhotoUrl: mediaRefSchema.optional().or(z.literal('')),
+  livePhotoUrl: mediaRefSchema.optional().or(z.literal('')),
+  closeGroupPrefix: z.string().trim().max(90).optional(),
+  closeDescription: z.string().max(512).optional(),
+  closePhotoUrl: mediaRefSchema.optional().or(z.literal('')),
   includeWarmup: z.boolean().default(true),
   includeMetaChanges: z.boolean().default(true),
   speed: z.enum(['safe', 'normal', 'fast']).default('normal'),
@@ -267,18 +290,39 @@ export async function schedulerRoutes(app: FastifyInstance) {
     });
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
 
-    const { launchAt, productName, offerUrl, openGroupPrefix, includeWarmup, includeMetaChanges, speed } =
-      parsed.data;
+    const {
+      launchType,
+      launchAt,
+      closeAt,
+      classDates,
+      day1At,
+      day2At,
+      productName,
+      classUrl,
+      offerUrl,
+      openGroupPrefix,
+      openDescription,
+      openPhotoUrl,
+      livePhotoUrl,
+      closeGroupPrefix,
+      closeDescription,
+      closePhotoUrl,
+      includeWarmup,
+      includeMetaChanges,
+      speed,
+    } = parsed.data;
     const launchMs = new Date(launchAt).getTime();
     const minValidMs = Date.now() + 60_000;
     const hour = 3600_000;
     const day = 24 * hour;
 
-    const launchTimeLabel = new Date(launchMs).toLocaleTimeString('pt-BR', {
-      hour: '2-digit',
-      minute: '2-digit',
-      timeZone: 'America/Sao_Paulo',
-    });
+    const fmtTime = (ms: number) =>
+      new Date(ms).toLocaleTimeString('pt-BR', {
+        hour: '2-digit',
+        minute: '2-digit',
+        timeZone: 'America/Sao_Paulo',
+      });
+    const launchTimeLabel = fmtTime(launchMs);
 
     const blueprints: Array<{
       at: number;
@@ -286,95 +330,410 @@ export async function schedulerRoutes(app: FastifyInstance) {
       payload: Record<string, unknown>;
     }> = [];
 
-    if (includeWarmup) {
+    const makeIdentityBundle = (opts: {
+      title: string;
+      phaseTag: string;
+      nameTemplate: string;
+      description?: string;
+      photoUrl?: string;
+      groupAccess?: 'keep' | 'open' | 'close';
+      followUpText?: string;
+    }) => ({
+      title: opts.title,
+      phaseTag: opts.phaseTag,
+      metaKind: 'bundle',
+      nameTemplate: opts.nameTemplate,
+      ...(opts.description ? { description: opts.description } : {}),
+      ...(opts.photoUrl ? { photoUrl: opts.photoUrl } : {}),
+      groupAccess: opts.groupAccess || 'keep',
+      ...(opts.followUpText ? { followUpText: opts.followUpText } : {}),
+      speed,
+    });
+
+    const cleanOpenPhoto = openPhotoUrl?.trim() || undefined;
+    const cleanLivePhoto = livePhotoUrl?.trim() || cleanOpenPhoto;
+    const cleanClosePhoto = closePhotoUrl?.trim() || undefined;
+    const effectiveClassUrl = classUrl?.trim() || offerUrl;
+
+    if (launchType === 'free_cpls') {
+      const sortedClasses = (classDates || [])
+        .map((d) => new Date(d).getTime())
+        .filter((ms) => Number.isFinite(ms))
+        .sort((a, b) => a - b);
+
+      if (includeWarmup && sortedClasses[0]) {
+        blueprints.push({
+          at: sortedClasses[0] - day,
+          actionType: 'send_message',
+          payload: {
+            title: 'D-1 · Véspera + Enquete',
+            phaseTag: 'Aquecimento',
+            messageType: 'poll',
+            speed,
+            text: `Amanhã começam as aulas gratuitas de *${productName}*! Você já ativou as notificações do grupo?`,
+            choices: ['Já estou pronto(a)!', 'Me avise 1h antes', 'Vou assistir pelo celular'],
+          },
+        });
+      }
+
+      sortedClasses.forEach((clsMs, idx) => {
+        const aulaNum = idx + 1;
+        const hora = fmtTime(clsMs);
+        if (includeMetaChanges) {
+          blueprints.push({
+            at: clsMs - 3 * hour,
+            actionType: 'update_meta',
+            payload: makeIdentityBundle({
+              title: `Aula ${aulaNum} · Capa/Título do Dia`,
+              phaseTag: `Aula ${aulaNum}`,
+              nameTemplate: `📅 AULA ${aulaNum} ÀS ${hora} | {{campanha}} #{{numero}}`,
+              description: `Aula ${aulaNum} de ${productName} hoje às ${hora}. Link oficial: ${effectiveClassUrl}`,
+              photoUrl: cleanLivePhoto,
+              followUpText: `Faltam *3 horas* para a *Aula ${aulaNum}* de *${productName}* (às *${hora}*)!\n\nJá deixa o link salvo:\n${effectiveClassUrl}`,
+            }),
+          });
+          blueprints.push({
+            at: clsMs - 10 * 60_000,
+            actionType: 'update_meta',
+            payload: makeIdentityBundle({
+              title: `Aula ${aulaNum} · Virada AO VIVO`,
+              phaseTag: 'Ao Vivo',
+              nameTemplate: `🔴 AO VIVO AULA ${aulaNum} | {{campanha}} #{{numero}}`,
+              description: `ESTAMOS AO VIVO na Aula ${aulaNum}! Entre agora: ${effectiveClassUrl}`,
+              photoUrl: cleanLivePhoto,
+              followUpText: `🔴 *ESTAMOS AO VIVO — AULA ${aulaNum}!*\n\nEntre agora para não perder o conteúdo de *${productName}*:\n${effectiveClassUrl}`,
+            }),
+          });
+        } else {
+          blueprints.push({
+            at: clsMs - 10 * 60_000,
+            actionType: 'send_message',
+            payload: {
+              title: `Aula ${aulaNum} · Estamos AO VIVO`,
+              phaseTag: 'Ao Vivo',
+              messageType: 'text',
+              speed,
+              text: `🔴 *ESTAMOS AO VIVO — AULA ${aulaNum}!*\n\nEntre agora em *${productName}*:\n${effectiveClassUrl}`,
+            },
+          });
+        }
+      });
+
+      const closeMs = closeAt ? new Date(closeAt).getTime() : launchMs + 48 * hour;
+      if (includeMetaChanges) {
+        blueprints.push({
+          at: launchMs - 5 * 60_000,
+          actionType: 'update_meta',
+          payload: makeIdentityBundle({
+            title: 'Abertura · Carrinho Aberto (Capa + Título + Link)',
+            phaseTag: 'Carrinho Aberto',
+            nameTemplate: openGroupPrefix?.trim() || `🟢 CARRINHO ABERTO | ${productName} #{{numero}}`,
+            description:
+              openDescription?.trim() ||
+              `Inscrições ABERTAS para ${productName}! Garanta sua vaga com bônus: ${offerUrl}`,
+            photoUrl: cleanOpenPhoto,
+            followUpText: `🟢 *INSCRIÇÕES ABERTAS — ${productName}*!\n\nA condição especial para quem está no grupo já está liberada:\n${offerUrl}\n\nGaranta sua vaga agora antes que os bônus encerrem.`,
+          }),
+        });
+      } else {
+        blueprints.push({
+          at: launchMs,
+          actionType: 'send_message',
+          payload: {
+            title: 'Abertura de Carrinho',
+            phaseTag: 'Carrinho Aberto',
+            messageType: 'text',
+            speed,
+            text: `🟢 *INSCRIÇÕES ABERTAS — ${productName}*!\n\n${offerUrl}`,
+          },
+        });
+      }
+
       blueprints.push({
-        at: launchMs - 2 * day,
+        at: launchMs + 24 * hour,
         actionType: 'send_message',
         payload: {
-          title: 'D-2 · Aquecimento & Expectativa',
+          title: 'D+1 · Prova Social & Dúvidas',
+          phaseTag: 'Carrinho Aberto',
           messageType: 'text',
           speed,
-          text: `{Oi|Olá}, pessoal! Aqui é do time *${productName}*.\n\nDaqui a 2 dias, às *${launchTimeLabel}*, vamos liberar uma condição especial *exclusiva para quem estiver neste grupo*.\n\nDeixe as notificações ativadas para não perder o link assim que abrir.`,
+          text: `Muitas pessoas do grupo já garantiram a vaga em *${productName}*!\n\nO link oficial com as condições do lançamento segue ativo:\n${offerUrl}`,
         },
       });
+
       blueprints.push({
-        at: launchMs - day,
+        at: closeMs - 4 * hour,
+        actionType: includeMetaChanges ? 'update_meta' : 'send_message',
+        payload: includeMetaChanges
+          ? makeIdentityBundle({
+              title: 'Últimas Horas · Capa + Título',
+              phaseTag: 'Últimas Horas',
+              nameTemplate: `⏳ ÚLTIMAS HORAS | ${productName} #{{numero}}`,
+              description: `Últimas horas para entrar em ${productName}: ${offerUrl}`,
+              photoUrl: cleanOpenPhoto,
+              followUpText: `⏳ *ÚLTIMAS HORAS!*\n\nAs inscrições de *${productName}* encerram em breve. Garanta sua vaga:\n${offerUrl}`,
+            })
+          : {
+              title: 'Últimas Horas',
+              phaseTag: 'Últimas Horas',
+              messageType: 'text',
+              speed,
+              text: `⏳ *Últimas horas* para entrar em *${productName}*!\n\n${offerUrl}`,
+            },
+      });
+
+      blueprints.push({
+        at: closeMs,
+        actionType: includeMetaChanges ? 'update_meta' : 'close_group',
+        payload: includeMetaChanges
+          ? makeIdentityBundle({
+              title: 'Encerramento · Fechar & Renomear Grupos',
+              phaseTag: 'Encerramento',
+              nameTemplate: closeGroupPrefix?.trim() || `🔒 ENCERRADO | ${productName} #{{numero}}`,
+              description: closeDescription?.trim() || `Inscrições encerradas para ${productName}.`,
+              photoUrl: cleanClosePhoto,
+              groupAccess: 'close',
+            })
+          : { title: 'Encerrar & Fechar Grupos', phaseTag: 'Encerramento', speed },
+      });
+    } else if (launchType === 'paid_immersion') {
+      const d1Ms = day1At ? new Date(day1At).getTime() : launchMs - 6 * hour;
+      const d2Ms = day2At ? new Date(day2At).getTime() : null;
+      const closeMs = closeAt ? new Date(closeAt).getTime() : launchMs + 36 * hour;
+
+      if (includeWarmup) {
+        blueprints.push({
+          at: d1Ms - day,
+          actionType: 'send_message',
+          payload: {
+            title: 'Véspera · Boas-vindas & Checklist',
+            phaseTag: 'Aquecimento',
+            messageType: 'text',
+            speed,
+            text: `É *amanhã* a nossa imersão *${productName}*! Começamos às *${fmtTime(d1Ms)}*.\n\nPrepare papel, caneta e reserve seu espaço na sala:\n${effectiveClassUrl}`,
+          },
+        });
+      }
+
+      blueprints.push({
+        at: d1Ms - 10 * 60_000,
+        actionType: includeMetaChanges ? 'update_meta' : 'send_message',
+        payload: includeMetaChanges
+          ? makeIdentityBundle({
+              title: 'Dia 1 · Virada AO VIVO',
+              phaseTag: 'Ao Vivo',
+              nameTemplate: `🔴 AO VIVO DIA 1 | ${productName} #{{numero}}`,
+              description: `Sala ao vivo do Dia 1 de ${productName}: ${effectiveClassUrl}`,
+              photoUrl: cleanLivePhoto,
+              followUpText: `🔴 *COMEÇANDO — DIA 1 DE ${productName}!*\n\nEntre na sala ao vivo agora:\n${effectiveClassUrl}`,
+            })
+          : {
+              title: 'Dia 1 · Abertura da Sala',
+              phaseTag: 'Ao Vivo',
+              messageType: 'text',
+              speed,
+              text: `🔴 *COMEÇANDO — DIA 1 DE ${productName}!*\n\n${effectiveClassUrl}`,
+            },
+      });
+
+      if (d2Ms && Number.isFinite(d2Ms)) {
+        blueprints.push({
+          at: d2Ms - 10 * 60_000,
+          actionType: includeMetaChanges ? 'update_meta' : 'send_message',
+          payload: includeMetaChanges
+            ? makeIdentityBundle({
+                title: 'Dia 2 · Virada AO VIVO',
+                phaseTag: 'Ao Vivo',
+                nameTemplate: `🔴 AO VIVO DIA 2 | ${productName} #{{numero}}`,
+                description: `Sala ao vivo do Dia 2 de ${productName}: ${effectiveClassUrl}`,
+                photoUrl: cleanLivePhoto,
+                followUpText: `🔴 *DIA 2 AO VIVO — ${productName}!*\n\nEntre na sala agora:\n${effectiveClassUrl}`,
+              })
+            : {
+                title: 'Dia 2 · Abertura da Sala',
+                phaseTag: 'Ao Vivo',
+                messageType: 'text',
+                speed,
+                text: `🔴 *DIA 2 AO VIVO — ${productName}!*\n\n${effectiveClassUrl}`,
+              },
+        });
+      }
+
+      blueprints.push({
+        at: launchMs,
+        actionType: includeMetaChanges ? 'update_meta' : 'send_message',
+        payload: includeMetaChanges
+          ? makeIdentityBundle({
+              title: 'Oferta Liberada · Capa + Título + Link',
+              phaseTag: 'Carrinho Aberto',
+              nameTemplate: openGroupPrefix?.trim() || `🟢 VAGAS ABERTAS | ${productName} #{{numero}}`,
+              description:
+                openDescription?.trim() ||
+                `Aplicações e inscrições abertas para ${productName}: ${offerUrl}`,
+              photoUrl: cleanOpenPhoto,
+              followUpText: `🟢 *CONDIÇÃO EXCLUSIVA DA IMERSÃO LIBERADA!*\n\nQuem estiver na turma garante acesso especial a *${productName}*:\n${offerUrl}`,
+            })
+          : {
+              title: 'Oferta Liberada',
+              phaseTag: 'Carrinho Aberto',
+              messageType: 'text',
+              speed,
+              text: `🟢 *CONDIÇÃO EXCLUSIVA LIBERADA — ${productName}!*\n\n${offerUrl}`,
+            },
+      });
+
+      blueprints.push({
+        at: closeMs - 3 * hour,
+        actionType: includeMetaChanges ? 'update_meta' : 'send_message',
+        payload: includeMetaChanges
+          ? makeIdentityBundle({
+              title: 'Últimas Horas da Condição da Imersão',
+              phaseTag: 'Últimas Horas',
+              nameTemplate: `⏳ ÚLTIMAS HORAS | ${productName} #{{numero}}`,
+              description: `Últimas horas da condição especial: ${offerUrl}`,
+              photoUrl: cleanOpenPhoto,
+              followUpText: `⏳ *ÚLTIMAS HORAS!*\n\nA condição especial liberada na imersão *${productName}* encerra em breve:\n${offerUrl}`,
+            })
+          : {
+              title: 'Últimas Horas',
+              phaseTag: 'Últimas Horas',
+              messageType: 'text',
+              speed,
+              text: `⏳ *Últimas horas* para garantir *${productName}*:\n${offerUrl}`,
+            },
+      });
+
+      blueprints.push({
+        at: closeMs,
+        actionType: includeMetaChanges ? 'update_meta' : 'close_group',
+        payload: includeMetaChanges
+          ? makeIdentityBundle({
+              title: 'Encerramento da Imersão',
+              phaseTag: 'Encerramento',
+              nameTemplate: closeGroupPrefix?.trim() || `🔒 ENCERRADO | ${productName} #{{numero}}`,
+              description: closeDescription?.trim() || `Imersão e inscrições encerradas — ${productName}.`,
+              photoUrl: cleanClosePhoto,
+              groupAccess: 'close',
+            })
+          : { title: 'Fechar Grupos', phaseTag: 'Encerramento', speed },
+      });
+    } else {
+      // meteoric launch
+      if (includeWarmup) {
+        blueprints.push({
+          at: launchMs - 2 * day,
+          actionType: 'send_message',
+          payload: {
+            title: 'D-2 · Aquecimento & Expectativa',
+            phaseTag: 'Aquecimento',
+            messageType: 'text',
+            speed,
+            text: `{Oi|Olá}, pessoal! Aqui é do time *${productName}*.\n\nDaqui a 2 dias, às *${launchTimeLabel}*, vamos liberar uma condição especial *exclusiva para quem estiver neste grupo*.\n\nDeixe as notificações ativadas para não perder o link assim que abrir.`,
+          },
+        });
+        blueprints.push({
+          at: launchMs - day,
+          actionType: 'send_message',
+          payload: {
+            title: 'D-1 · Véspera + Enquete',
+            phaseTag: 'Aquecimento',
+            messageType: 'poll',
+            speed,
+            text: `Amanhã às ${launchTimeLabel} abrimos as inscrições do ${productName}! Como você está?`,
+            choices: ['Já estou pronto(a)!', 'Quero ver os bônus', 'Me avise 1h antes'],
+          },
+        });
+      }
+
+      blueprints.push({
+        at: launchMs - hour,
         actionType: 'send_message',
         payload: {
-          title: 'D-1 · Véspera + Enquete',
-          messageType: 'poll',
+          title: 'Dia D -1h · Lembrete Final',
+          phaseTag: 'Aquecimento',
+          messageType: 'text',
           speed,
-          text: `Amanhã às ${launchTimeLabel} abrimos as inscrições do ${productName}! Como você está?`,
-          choices: ['Já estou pronto(a)!', 'Quero ver os bônus', 'Me avise 1h antes'],
+          text: `Falta apenas *1 hora* para a abertura oficial de *${productName}*!\n\nÀs *${launchTimeLabel}* enviamos o link direto aqui no grupo. Fique atento.`,
         },
       });
-    }
 
-    blueprints.push({
-      at: launchMs - hour,
-      actionType: 'send_message',
-      payload: {
-        title: 'Dia D -1h · Lembrete Final',
-        messageType: 'text',
-        speed,
-        text: `Falta apenas *1 hora* para a abertura oficial de *${productName}*!\n\nÀs *${launchTimeLabel}* enviamos o link direto aqui no grupo. Fique atento.`,
-      },
-    });
+      if (includeMetaChanges) {
+        blueprints.push({
+          at: launchMs - 10 * 60_000,
+          actionType: 'update_meta',
+          payload: makeIdentityBundle({
+            title: 'Dia D -10min · Virada Carrinho Aberto',
+            phaseTag: 'Carrinho Aberto',
+            nameTemplate: openGroupPrefix?.trim() || `🟢 CARRINHO ABERTO | ${productName} #{{numero}}`,
+            description:
+              openDescription?.trim() ||
+              `Inscrições ABERTAS para ${productName}! Link oficial: ${offerUrl}`,
+            photoUrl: cleanOpenPhoto,
+          }),
+        });
+      }
 
-    if (includeMetaChanges) {
       blueprints.push({
-        at: launchMs - 10 * 60_000,
-        actionType: 'update_meta',
+        at: launchMs,
+        actionType: 'send_message',
         payload: {
-          title: 'Dia D -10min · Renomear Grupos (Aberto)',
-          metaKind: 'rename',
-          namePrefix: openGroupPrefix || `[ABERTO] ${productName}`,
+          title: 'Dia D · Abertura de Carrinho',
+          phaseTag: 'Carrinho Aberto',
+          messageType: 'text',
           speed,
+          text: `*INSCRIÇÕES ABERTAS — ${productName}*!\n\nA condição especial para este grupo já está liberada:\n${offerUrl}\n\nGaranta sua vaga agora enquanto os bônus estão ativos.`,
         },
       });
+
+      blueprints.push({
+        at: launchMs + 4 * hour,
+        actionType: 'send_message',
+        payload: {
+          title: 'Dia D +4h · Prova Social & Dúvidas',
+          phaseTag: 'Carrinho Aberto',
+          messageType: 'text',
+          speed,
+          text: `Muitas pessoas do grupo já garantiram a vaga em *${productName}*!\n\nSe ainda ficou com alguma dúvida antes de finalizar, o link oficial segue ativo aqui:\n${offerUrl}`,
+        },
+      });
+
+      const closeMs = closeAt ? new Date(closeAt).getTime() : launchMs + 14 * hour;
+      blueprints.push({
+        at: Math.max(launchMs + 6 * hour, closeMs - 2 * hour),
+        actionType: includeMetaChanges ? 'update_meta' : 'send_message',
+        payload: includeMetaChanges
+          ? makeIdentityBundle({
+              title: 'Últimas Horas · Capa + Título',
+              phaseTag: 'Últimas Horas',
+              nameTemplate: `⏳ ÚLTIMAS HORAS | ${productName} #{{numero}}`,
+              description: `Últimas horas para entrar em ${productName}: ${offerUrl}`,
+              photoUrl: cleanOpenPhoto,
+              followUpText: `⏳ *Últimas horas!* O prazo da condição especial de *${productName}* encerra em breve.\n\nAcesse antes de fechar:\n${offerUrl}`,
+            })
+          : {
+              title: 'Dia D +12h · Últimas Horas',
+              phaseTag: 'Últimas Horas',
+              messageType: 'text',
+              speed,
+              text: `*Últimas horas!* O prazo da condição especial de *${productName}* encerra em breve.\n\nAcesse antes de fechar:\n${offerUrl}`,
+            },
+      });
+
+      blueprints.push({
+        at: closeMs,
+        actionType: includeMetaChanges ? 'update_meta' : 'close_group',
+        payload: includeMetaChanges
+          ? makeIdentityBundle({
+              title: 'Encerramento · Fechar & Renomear Grupos',
+              phaseTag: 'Encerramento',
+              nameTemplate: closeGroupPrefix?.trim() || `🔒 ENCERRADO | ${productName} #{{numero}}`,
+              description: closeDescription?.trim() || `Lançamento encerrado — ${productName}.`,
+              photoUrl: cleanClosePhoto,
+              groupAccess: 'close',
+            })
+          : { title: 'Dia D +14h · Encerrar & Fechar Grupos', phaseTag: 'Encerramento', speed },
+      });
     }
-
-    blueprints.push({
-      at: launchMs,
-      actionType: 'send_message',
-      payload: {
-        title: 'Dia D · Abertura de Carrinho',
-        messageType: 'text',
-        speed,
-        text: `*INSCRIÇÕES ABERTAS — ${productName}*!\n\nA condição especial para este grupo já está liberada:\n${offerUrl}\n\nGaranta sua vaga agora enquanto os bônus estão ativos.`,
-      },
-    });
-
-    blueprints.push({
-      at: launchMs + 4 * hour,
-      actionType: 'send_message',
-      payload: {
-        title: 'Dia D +4h · Prova Social & Dúvidas',
-        messageType: 'text',
-        speed,
-        text: `Muitas pessoas do grupo já garantiram a vaga em *${productName}*!\n\nSe ainda ficou com alguma dúvida antes de finalizar, o link oficial segue ativo aqui:\n${offerUrl}`,
-      },
-    });
-
-    blueprints.push({
-      at: launchMs + 12 * hour,
-      actionType: 'send_message',
-      payload: {
-        title: 'Dia D +12h · Últimas Horas',
-        messageType: 'text',
-        speed,
-        text: `*Últimas horas!* O prazo da condição especial de *${productName}* encerra em breve.\n\nAcesse antes de fechar:\n${offerUrl}`,
-      },
-    });
-
-    blueprints.push({
-      at: launchMs + 14 * hour,
-      actionType: 'close_group',
-      payload: {
-        title: 'Dia D +14h · Encerrar & Fechar Grupos',
-        speed,
-      },
-    });
 
     const createdSchedules = [];
     for (const bp of blueprints) {

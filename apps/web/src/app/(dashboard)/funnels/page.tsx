@@ -322,25 +322,101 @@ export default function FunnelsDirectoryPage() {
             Organize seus fluxos de WhatsApp, recuperação de checkout e pós-compra em pastas.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
           <Link
             href="/integrations"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs font-medium text-zinc-200 hover:border-zinc-700 hover:bg-zinc-900"
+            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs font-medium text-zinc-200 hover:border-zinc-700 hover:bg-zinc-900"
           >
             <Plug className="h-3.5 w-3.5 text-amber-400" />
-            Integrações de Pagamento
+            Integrações
           </Link>
           <button
             onClick={() => {
               setNewFolder(selectedFolder === 'ALL' ? 'Geral' : selectedFolder);
               setShowCreateModal(true);
             }}
-            className="flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
+            className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
           >
             <Plus className="h-3.5 w-3.5" /> Criar Novo Fluxo
           </button>
         </div>
       </div>
+
+      {/* Collapsible Essential 1x1 Flows Strip */}
+      <details open className="group rounded-2xl border border-zinc-800/80 bg-[#111113] p-4">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-semibold uppercase tracking-wider text-zinc-400">
+          <span className="inline-flex items-center gap-1.5">
+            <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
+            Fluxos Essenciais (1 clique para criar)
+          </span>
+          <span className="text-[10px] font-medium normal-case text-zinc-500 group-open:hidden">
+            Mostrar modelos
+          </span>
+          <span className="hidden text-[10px] font-medium normal-case text-zinc-500 group-open:inline">
+            Recolher
+          </span>
+        </summary>
+        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {(
+            [
+              {
+                key: 'welcome' as TemplateKey,
+                trigger: 'welcome',
+                folder: 'Geral',
+                title: 'Boas-vindas 1x1',
+                desc: 'Saudação + pergunta de qualificação na 1ª mensagem',
+                tag: '1ª mensagem',
+              },
+              {
+                key: 'pix' as TemplateKey,
+                trigger: 'checkout_pix',
+                folder: 'Recuperação Checkout',
+                title: 'Recuperar PIX',
+                desc: 'Aguarda 15 min e reenvia valor + código copia e cola',
+                tag: 'Checkout',
+              },
+              {
+                key: 'abandoned' as TemplateKey,
+                trigger: 'checkout_abandoned',
+                folder: 'Recuperação Checkout',
+                title: 'Carrinho Abandonado',
+                desc: 'Resgate consultivo com link direto de pagamento',
+                tag: 'Checkout',
+              },
+              {
+                key: 'post_purchase' as TemplateKey,
+                trigger: 'checkout_approved',
+                folder: 'Pós-Compra VIP',
+                title: 'Pós-Compra VIP',
+                desc: 'Adiciona tag, para outros fluxos e dá boas-vindas',
+                tag: 'Venda aprovada',
+              },
+            ]
+          ).map((card) => (
+            <button
+              key={card.key}
+              type="button"
+              onClick={() => {
+                setNewTemplate(card.key);
+                setNewTrigger(card.trigger);
+                setNewFolder(card.folder);
+                setNewName(card.title);
+                setShowCreateModal(true);
+              }}
+              className="flex min-w-0 flex-col justify-between rounded-xl border border-zinc-800 bg-zinc-950 p-3.5 text-left transition hover:border-emerald-500/40 hover:bg-emerald-500/[0.03]"
+            >
+              <div>
+                <span className="inline-flex rounded border border-zinc-800 bg-[#111113] px-1.5 py-0.5 text-[10px] text-zinc-400">
+                  {card.tag}
+                </span>
+                <p className="mt-2 truncate text-xs font-semibold text-zinc-100">{card.title}</p>
+                <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-zinc-500">{card.desc}</p>
+              </div>
+              <span className="mt-3 text-[11px] font-medium text-emerald-400">Usar modelo →</span>
+            </button>
+          ))}
+        </div>
+      </details>
 
       <div className="grid gap-6 lg:grid-cols-12">
         {/* Left Folders Sidebar */}

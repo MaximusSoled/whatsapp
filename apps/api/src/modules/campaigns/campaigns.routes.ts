@@ -9,6 +9,7 @@ import { groupOpsQueue } from '../../queues/queues.js';
 import { refreshRedirectCache } from '../redirector/redirector.service.js';
 import { getProvider } from '../../providers/provider.factory.js';
 import { EvolutionProvider } from '../../providers/evolution.provider.js';
+import { identityPresetSchema } from './group-identity.service.js';
 
 const httpUrlSchema = z.string().url().refine(isValidHttpUrl, 'Apenas URLs http:// ou https:// são permitidas');
 const mediaRefSchema = z
@@ -49,6 +50,7 @@ const updateCampaignSettingsSchema = z.object({
   antiSpamEnabled: z.boolean().optional(),
   whitelistPhones: z.array(z.string()).optional(),
   blacklistPhones: z.array(z.string()).optional(),
+  identityPresets: z.array(identityPresetSchema).max(20).optional(),
   slug: slugSchema.optional(),
   fallbackUrl: httpUrlSchema.nullable().or(z.literal('')).optional(),
   redirectActive: z.boolean().optional(),
@@ -173,14 +175,16 @@ export async function campaignsRoutes(app: FastifyInstance) {
 
     const campaignEvents = await prisma.leadEvent.findMany({
       where: {
-        eventType: { in: ['group_join', 'group_leave', 'message_received', 'funnel_completed', 'purchase'] },
+        eventType: {
+          in: ['group_join', 'group_leave', 'message_received', 'funnel_completed', 'purchase', 'purchase_approved', 'survey_completed'],
+        },
         metadata: { path: ['campaignId'], equals: id },
       },
       orderBy: { createdAt: 'desc' },
-      take: 500,
+      take: 1000,
       include: {
         contact: {
-          select: { id: true, phone: true, name: true, tags: true, ltvCents: true },
+          select: { id: true, phone: true, name: true, tags: true, ltvCents: true, leadScore: true, customFields: true },
         },
       },
     });
@@ -194,37 +198,86 @@ export async function campaignsRoutes(app: FastifyInstance) {
 
     const scoreMap = new Map<
       string,
-      { contactId: string; phone: string; name: string | null; score: number; events: number; lastAction: string }
+      {
+        contactId: string;
+        phone: string;
+        name: string | null;
+        score: number;
+        leadScore: number;
+        surveyScore: number | null;
+        temperature: 'hot' | 'warm' | 'cold' | null;
+        surveyCompleted: boolean;
+        surveySummary: string | null;
+        events: number;
+        lastAction: string;
+      }
     >();
 
     for (const ev of campaignEvents) {
       if (!ev.contact) continue;
+      const evMeta =
+        ev.metadata && typeof ev.metadata === 'object' && !Array.isArray(ev.metadata)
+          ? (ev.metadata as Record<string, unknown>)
+          : {};
+      const cf =
+        ev.contact.customFields && typeof ev.contact.customFields === 'object' && !Array.isArray(ev.contact.customFields)
+          ? (ev.contact.customFields as Record<string, unknown>)
+          : {};
+
       const pts =
-        ev.eventType === 'purchase'
+        ev.eventType === 'purchase' || ev.eventType === 'purchase_approved'
           ? 50
-          : ev.eventType === 'funnel_completed'
-            ? 20
-            : ev.eventType === 'message_received'
-              ? 10
-              : ev.eventType === 'group_join'
-                ? 5
-                : -5;
+          : ev.eventType === 'survey_completed'
+            ? typeof evMeta.surveyScore === 'number'
+              ? evMeta.surveyScore
+              : 25
+            : ev.eventType === 'funnel_completed'
+              ? 20
+              : ev.eventType === 'message_received'
+                ? 10
+                : ev.eventType === 'group_join'
+                  ? 5
+                  : -5;
+
+      const rawTemp = cf.leadTemperature ?? evMeta.temperature;
+      const temp: 'hot' | 'warm' | 'cold' | null =
+        rawTemp === 'hot' || rawTemp === 'warm' || rawTemp === 'cold' ? rawTemp : null;
+
       const prev = scoreMap.get(ev.contact.id) || {
         contactId: ev.contact.id,
         phone: ev.contact.phone,
         name: ev.contact.name,
         score: 0,
+        leadScore: ev.contact.leadScore || 0,
+        surveyScore: typeof cf.surveyScore === 'number' ? cf.surveyScore : null,
+        temperature: temp,
+        surveyCompleted: ev.eventType === 'survey_completed' || cf.surveyCampaignId === id,
+        surveySummary: typeof cf.surveySummary === 'string' ? cf.surveySummary : null,
         events: 0,
         lastAction: ev.title,
       };
       prev.score += pts;
       prev.events += 1;
+      if (ev.eventType === 'survey_completed') {
+        prev.surveyCompleted = true;
+        if (typeof evMeta.surveyScore === 'number' && prev.surveyScore === null) {
+          prev.surveyScore = evMeta.surveyScore;
+        }
+      }
       scoreMap.set(ev.contact.id, prev);
     }
 
-    const topLeads = Array.from(scoreMap.values())
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 20);
+    const allScored = Array.from(scoreMap.values());
+    const topLeads = allScored
+      .sort((a, b) => Math.max(b.leadScore, b.score) - Math.max(a.leadScore, a.score))
+      .slice(0, 25);
+
+    const surveyStats = {
+      totalResponses: allScored.filter((l) => l.surveyCompleted).length,
+      hotCount: allScored.filter((l) => l.surveyCompleted && l.temperature === 'hot').length,
+      warmCount: allScored.filter((l) => l.surveyCompleted && l.temperature === 'warm').length,
+      coldCount: allScored.filter((l) => l.surveyCompleted && l.temperature === 'cold').length,
+    };
 
     return {
       funnel: {
@@ -234,6 +287,7 @@ export async function campaignsRoutes(app: FastifyInstance) {
         activeMembers,
         retentionRate,
       },
+      surveyStats,
       joinPhones: Array.from(new Set(joins.map((e) => e.contact?.phone).filter(Boolean) as string[])),
       leavePhones: Array.from(new Set(leaves.map((e) => e.contact?.phone).filter(Boolean) as string[])),
       recentActivities: campaignEvents.slice(0, 40).map((e) => ({

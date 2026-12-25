@@ -1,3 +1,5 @@
+export type LeadTemperature = 'hot' | 'warm' | 'cold';
+
 export interface InstanceOption {
   id: string;
   name: string;
@@ -40,17 +42,35 @@ export interface ExecutionReport {
   results: ExecutionResultRow[];
 }
 
+export interface GroupIdentityPatch {
+  nameTemplate?: string;
+  description?: string;
+  photoUrl?: string;
+  groupAccess?: 'keep' | 'open' | 'close';
+  followUpText?: string;
+}
+
+export interface IdentityPreset extends GroupIdentityPatch {
+  id: string;
+  label: string;
+  phaseTag?: string;
+}
+
 export interface SchedulePayload {
   title?: string;
+  phaseTag?: string;
   messageType?: 'text' | 'image' | 'video' | 'audio' | 'ptt' | 'document' | 'poll';
   text?: string;
   fileUrl?: string;
   fileName?: string;
   choices?: string[];
-  metaKind?: 'rename' | 'description' | 'photo';
+  metaKind?: 'rename' | 'description' | 'photo' | 'bundle';
   namePrefix?: string;
+  nameTemplate?: string;
   description?: string;
   photoUrl?: string;
+  groupAccess?: 'keep' | 'open' | 'close';
+  followUpText?: string;
   targetGroupIds?: string[];
   speed?: 'safe' | 'normal' | 'fast';
   executionReport?: ExecutionReport;
@@ -75,6 +95,63 @@ export interface RemoteGroup {
   isClosed: boolean;
 }
 
+export interface SurveyOption {
+  id: string;
+  label: string;
+  points: number;
+  tag?: string;
+}
+
+export interface SurveyQuestion {
+  id: string;
+  label: string;
+  type: 'single_choice' | 'short_text' | 'long_text';
+  required: boolean;
+  placeholder?: string;
+  options?: SurveyOption[];
+}
+
+export interface SurveyConfig {
+  enabled: boolean;
+  title: string;
+  subtitle: string;
+  buttonText: string;
+  thankYouTitle: string;
+  thankYouMessage: string;
+  redirectUrl?: string;
+  hotThreshold: number;
+  warmThreshold: number;
+  questions: SurveyQuestion[];
+}
+
+export interface StructuredSurveyAnswer {
+  questionId: string;
+  label: string;
+  answer: string;
+  points: number;
+}
+
+export interface SurveyRespondentRow {
+  contactId: string;
+  phone: string;
+  name: string | null;
+  email: string | null;
+  leadScore: number;
+  surveyScore: number | null;
+  surveyMaxScore: number | null;
+  temperature: LeadTemperature | null;
+  surveyCompleted: boolean;
+  surveyCompletedAt: string | null;
+  surveySummary: string | null;
+  surveyResponses: StructuredSurveyAnswer[];
+  tags: string[];
+  ltvCents: number;
+  groupStatus: 'joined' | 'left' | 'survey_only';
+  eventsCount: number;
+  lastAction: string;
+  lastActionAt: string;
+}
+
 export interface CampaignSummary {
   id: string;
   name: string;
@@ -82,6 +159,7 @@ export interface CampaignSummary {
   maxMembersPerGroup: number;
   maxClicksPerGroup: number;
   antiSpamEnabled: boolean;
+  surveySlug?: string | null;
   instance: InstanceOption;
   redirectLinks: RedirectLinkItem[];
   groups: Array<{
@@ -114,6 +192,9 @@ export interface CampaignDetail {
   goodbyeMessage?: string | null;
   whitelistPhones?: string[];
   blacklistPhones?: string[];
+  identityPresets?: IdentityPreset[] | null;
+  surveySlug?: string | null;
+  surveyConfig?: SurveyConfig | null;
   instance: InstanceOption;
   redirectLinks: RedirectLinkItem[];
   groups: GroupItem[];
@@ -136,6 +217,12 @@ export interface CampaignAnalytics {
     activeMembers: number;
     retentionRate: number;
   };
+  surveyStats?: {
+    totalResponses: number;
+    hotCount: number;
+    warmCount: number;
+    coldCount: number;
+  };
   joinPhones: string[];
   leavePhones: string[];
   recentActivities: Array<{
@@ -151,6 +238,11 @@ export interface CampaignAnalytics {
     phone: string;
     name: string | null;
     score: number;
+    leadScore?: number;
+    surveyScore?: number | null;
+    temperature?: LeadTemperature | null;
+    surveyCompleted?: boolean;
+    surveySummary?: string | null;
     events: number;
     lastAction: string;
   }>;
@@ -161,7 +253,9 @@ export interface DuplicateLead {
   groups: Array<{ groupId: string; groupJid: string; name: string }>;
 }
 
-export function getActiveRedirectGroup(campaign: Pick<CampaignDetail, 'groups' | 'maxMembersPerGroup' | 'maxClicksPerGroup'>) {
+export function getActiveRedirectGroup(
+  campaign: Pick<CampaignDetail, 'groups' | 'maxMembersPerGroup' | 'maxClicksPerGroup'>,
+) {
   const sorted = [...campaign.groups].sort((a, b) => a.sortOrder - b.sortOrder);
   return (
     sorted.find(
@@ -172,4 +266,22 @@ export function getActiveRedirectGroup(campaign: Pick<CampaignDetail, 'groups' |
         Boolean(g.inviteUrl),
     ) || null
   );
+}
+
+export function previewGroupName(
+  template: string,
+  groupName: string,
+  campaignName: string,
+  sortOrder = 1,
+): string {
+  const raw = template.trim();
+  if (!raw) return groupName;
+  const padded = String(sortOrder > 0 ? sortOrder : 1).padStart(2, '0');
+  const hasExplicit = /\{\{\s*(numero|nome_atual|grupo)\s*\}\}/i.test(raw);
+  const replaced = raw
+    .replace(/\{\{\s*numero\s*\}\}/gi, padded)
+    .replace(/\{\{\s*nome_atual\s*\}\}/gi, groupName)
+    .replace(/\{\{\s*grupo\s*\}\}/gi, groupName)
+    .replace(/\{\{\s*campanha\s*\}\}/gi, campaignName);
+  return (hasExplicit ? replaced : `${replaced} #${padded}`).slice(0, 100);
 }

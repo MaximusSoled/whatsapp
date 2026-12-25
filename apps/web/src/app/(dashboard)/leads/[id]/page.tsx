@@ -23,6 +23,10 @@ import {
   RotateCcw,
   ArrowRightLeft,
   ExternalLink,
+  ClipboardList,
+  Flame,
+  Snowflake,
+  Thermometer,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import { formatExecutionStatus, formatLeadEventType } from '@/lib/labels';
@@ -78,6 +82,7 @@ interface LeadDetail {
   landingUrl?: string | null;
   ipAddress?: string | null;
   ltvCents: number;
+  leadScore?: number;
   tags: string[];
   customFields?: Record<string, unknown> | null;
   metadata?: Record<string, unknown> | null;
@@ -240,6 +245,8 @@ export default function LeadProfilePage() {
       case 'purchase_refunded':
       case 'subscription_canceled':
         return <RotateCcw className="h-3.5 w-3.5 text-rose-400" />;
+      case 'survey_completed':
+        return <ClipboardList className="h-3.5 w-3.5 text-emerald-400" />;
       case 'pix_pending':
       case 'abandoned_cart':
       case 'boleto_pending':
@@ -500,6 +507,90 @@ export default function LeadProfilePage() {
 
         {/* Right Column */}
         <div className="min-w-0 space-y-5 lg:col-span-8">
+          {/* Dedicated Launch Survey & Lead Score Card */}
+          {(() => {
+            const cf = (lead.customFields && typeof lead.customFields === 'object' ? lead.customFields : {}) as Record<string, unknown>;
+            const totalScore =
+              typeof lead.leadScore === 'number' && lead.leadScore > 0
+                ? lead.leadScore
+                : typeof cf.leadScore === 'number'
+                  ? cf.leadScore
+                  : 0;
+            const surveyScore = typeof cf.surveyScore === 'number' ? cf.surveyScore : null;
+            const temp =
+              cf.leadTemperature === 'hot' || cf.leadTemperature === 'warm' || cf.leadTemperature === 'cold'
+                ? cf.leadTemperature
+                : null;
+            const completedAt = typeof cf.surveyCompletedAt === 'string' ? cf.surveyCompletedAt : null;
+            const responses = Array.isArray(cf.surveyResponses)
+              ? (cf.surveyResponses as Array<{ questionId?: string; label?: string; answer?: string; points?: number }>)
+              : [];
+
+            if (totalScore === 0 && surveyScore === null && responses.length === 0) return null;
+
+            return (
+              <div className="rounded-xl border border-zinc-800/80 bg-[#111113] p-5">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ClipboardList className="h-4 w-4 text-emerald-400" />
+                    <h2 className="text-sm font-semibold text-zinc-100">
+                      Pesquisa de Lançamento &amp; Lead Score
+                    </h2>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded-md border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-emerald-300">
+                      Score: {totalScore} pts
+                    </span>
+                    {surveyScore !== null && (
+                      <span className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[11px] tabular-nums text-zinc-300">
+                        Pesquisa: {surveyScore} pts
+                      </span>
+                    )}
+                    {temp === 'hot' && (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-300">
+                        <Flame className="h-3 w-3" /> Quente
+                      </span>
+                    )}
+                    {temp === 'warm' && (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-semibold text-amber-300">
+                        <Thermometer className="h-3 w-3" /> Morno
+                      </span>
+                    )}
+                    {temp === 'cold' && (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[10.5px] font-medium text-zinc-400">
+                        <Snowflake className="h-3 w-3" /> Frio
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {completedAt && (
+                  <p className="mb-3 text-[11px] text-zinc-500">
+                    Respondido em {new Date(completedAt).toLocaleString('pt-BR')}
+                  </p>
+                )}
+
+                {responses.length > 0 && (
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    {responses.map((r, idx) => (
+                      <div key={r.questionId || idx} className="rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs">
+                        <div className="flex items-start justify-between gap-2">
+                          <p className="text-[11px] text-zinc-400">{r.label || 'Pergunta'}</p>
+                          {typeof r.points === 'number' && r.points > 0 && (
+                            <span className="shrink-0 font-mono text-[10px] font-semibold text-emerald-400">
+                              +{r.points}
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-1 font-medium text-zinc-100">{r.answer || '—'}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           {/* Dedicated Purchase History Card */}
           <div className="rounded-xl border border-zinc-800/80 bg-[#111113] p-5">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">

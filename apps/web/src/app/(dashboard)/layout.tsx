@@ -18,20 +18,11 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 
-interface SidebarCampaign {
-  id: string;
-  name: string;
-  status: string;
-}
-
-const DOT_COLORS = ['bg-rose-500', 'bg-sky-500', 'bg-emerald-500', 'bg-teal-500', 'bg-amber-500'];
-
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [checking, setChecking] = useState(true);
-  const [campaigns, setCampaigns] = useState<SidebarCampaign[]>([]);
   const [liveRuns, setLiveRuns] = useState(0);
   const [connectedChips, setConnectedChips] = useState<number | null>(null);
 
@@ -42,12 +33,10 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         if (!active) return;
         setChecking(false);
         apiFetch<{
-          campaigns: SidebarCampaign[];
           summary: { running: number; waitingReply: number; connectedChips?: number };
         }>('/api/analytics/dashboard')
           .then((data) => {
             if (!active || !data) return;
-            setCampaigns(data.campaigns || []);
             setLiveRuns((data.summary?.running || 0) + (data.summary?.waitingReply || 0));
             setConnectedChips(data.summary?.connectedChips ?? 0);
           })
@@ -77,17 +66,25 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   }
 
   const navLinkClass = (active: boolean) =>
-    `flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[13px] transition ${
+    `group flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[13px] transition ${
       active
-        ? 'bg-zinc-800/80 font-medium text-zinc-100'
-        : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'
+        ? 'bg-zinc-800/85 font-medium text-zinc-100 ring-1 ring-inset ring-zinc-700/60'
+        : 'text-zinc-400 hover:bg-zinc-900/90 hover:text-zinc-200'
     }`;
+
+  const iconClass = (active: boolean) =>
+    `h-4 w-4 shrink-0 transition ${active ? 'text-emerald-400' : 'text-zinc-500 group-hover:text-zinc-300'}`;
 
   return (
     <div className="flex min-h-screen bg-[#09090b] text-zinc-100">
       {/* Mobile Header */}
       <div className="fixed inset-x-0 top-0 z-30 flex items-center justify-between border-b border-zinc-800/80 bg-[#0c0c0e] px-4 py-3 md:hidden">
-        <span className="text-sm font-semibold tracking-tight text-zinc-100">ZapLaunch</span>
+        <div className="flex items-center gap-2">
+          <div className="flex h-6 w-6 items-center justify-center rounded-md bg-emerald-500 text-xs font-bold text-zinc-950">
+            Z
+          </div>
+          <span className="text-sm font-semibold tracking-tight text-zinc-100">ZapLaunch</span>
+        </div>
         <button
           onClick={() => setSidebarOpen(!sidebarOpen)}
           aria-label={sidebarOpen ? 'Fechar menu lateral' : 'Abrir menu lateral'}
@@ -106,185 +103,162 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         />
       )}
 
-      {/* Sidebar */}
+      {/* Clean Fixed Monochrome Sidebar */}
       <aside
         className={`fixed inset-y-0 left-0 z-40 flex w-60 shrink-0 flex-col border-r border-zinc-800/80 bg-[#0c0c0e] transition-transform md:static md:translate-x-0 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
         <div className="flex h-14 items-center justify-between border-b border-zinc-800/60 px-4">
-          <div className="flex items-center gap-2.5">
+          <Link href="/dashboard" className="flex items-center gap-2.5">
             <div className="flex h-6 w-6 items-center justify-center rounded-md bg-emerald-500 text-xs font-bold text-zinc-950">
               Z
             </div>
             <span className="text-sm font-semibold tracking-tight text-zinc-100">ZapLaunch</span>
-          </div>
-          <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] font-medium text-zinc-400">
+          </Link>
+          <span className="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 text-[10px] font-medium text-zinc-400">
             PRO
           </span>
         </div>
 
-        <div className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
-          {/* Início & WhatsApp */}
-          <div className="space-y-0.5">
+        <nav className="flex-1 space-y-6 overflow-y-auto px-3 py-5">
+          {/* Operação Principal */}
+          <div className="space-y-1">
+            <p className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+              Operação
+            </p>
             <Link
               href="/dashboard"
               onClick={() => setSidebarOpen(false)}
               className={navLinkClass(pathname === '/dashboard')}
             >
               <span className="flex min-w-0 items-center gap-2.5">
-                <LayoutDashboard className="h-4 w-4 shrink-0 text-zinc-400" />
+                <LayoutDashboard className={iconClass(pathname === '/dashboard')} />
                 <span className="truncate">Início</span>
               </span>
               {liveRuns > 0 && (
-                <span className="inline-flex shrink-0 items-center gap-1 text-[10.5px] font-medium text-sky-400">
-                  <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
+                <span className="inline-flex shrink-0 items-center gap-1 text-[10.5px] font-medium text-emerald-400">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
                   {liveRuns}
                 </span>
               )}
             </Link>
 
             <Link
-              href="/instances"
+              href="/campaigns"
               onClick={() => setSidebarOpen(false)}
-              className={navLinkClass(pathname === '/instances')}
+              className={navLinkClass(pathname.startsWith('/campaigns'))}
             >
               <span className="flex min-w-0 items-center gap-2.5">
-                <Smartphone className="h-4 w-4 shrink-0 text-zinc-400" />
-                <span className="truncate">WhatsApp Conectado</span>
+                <Users className={iconClass(pathname.startsWith('/campaigns'))} />
+                <span className="truncate">Grupos &amp; Lançamentos</span>
               </span>
-              {connectedChips !== null &&
-                (connectedChips > 0 ? (
-                  <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-400">
-                    {connectedChips} online
-                  </span>
-                ) : (
-                  <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
-                    Conectar
-                  </span>
-                ))}
             </Link>
-          </div>
 
-          {/* Grupos & Lançamentos */}
-          <div className="space-y-1">
-            <div className="flex items-center justify-between px-2.5 text-[10px] font-semibold uppercase tracking-wider text-emerald-400/80">
-              <span>Grupos &amp; Lançamentos</span>
-              <Link href="/campaigns" className="text-zinc-400 hover:text-zinc-200" title="Nova campanha">
-                +
-              </Link>
-            </div>
-            <div className="space-y-0.5">
-              <Link
-                href="/campaigns"
-                onClick={() => setSidebarOpen(false)}
-                className={navLinkClass(pathname === '/campaigns')}
-              >
-                <span className="flex min-w-0 items-center gap-2.5">
-                  <Users className="h-4 w-4 shrink-0 text-zinc-400" />
-                  <span className="truncate">Campanhas &amp; Grupos</span>
-                </span>
-              </Link>
-              {campaigns.map((c, idx) => (
-                <Link
-                  key={c.id}
-                  href={`/campaigns/${c.id}`}
-                  onClick={() => setSidebarOpen(false)}
-                  className={navLinkClass(pathname === `/campaigns/${c.id}`)}
-                >
-                  <span className="flex min-w-0 items-center gap-2.5 truncate">
-                    <span className={`h-2 w-2 shrink-0 rounded-full ${DOT_COLORS[idx % DOT_COLORS.length]}`} />
-                    <span className="truncate">{c.name}</span>
-                  </span>
-                </Link>
-              ))}
-            </div>
-          </div>
+            <Link
+              href="/funnels"
+              onClick={() => setSidebarOpen(false)}
+              className={navLinkClass(pathname.startsWith('/funnels'))}
+            >
+              <span className="flex min-w-0 items-center gap-2.5">
+                <GitBranch className={iconClass(pathname.startsWith('/funnels'))} />
+                <span className="truncate">Funis 1x1</span>
+              </span>
+            </Link>
 
-          {/* Automações 1x1 */}
-          <div className="space-y-1">
-            <div className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-sky-400/80">
-              Automações 1x1
-            </div>
-            <div className="space-y-0.5">
-              <Link
-                href="/funnels"
-                onClick={() => setSidebarOpen(false)}
-                className={navLinkClass(pathname.startsWith('/funnels'))}
-              >
-                <span className="flex min-w-0 items-center gap-2.5">
-                  <GitBranch className="h-4 w-4 shrink-0 text-zinc-400" />
-                  <span className="truncate">Funis Automáticos</span>
-                </span>
-              </Link>
-              <Link
-                href="/broadcasts"
-                onClick={() => setSidebarOpen(false)}
-                className={navLinkClass(pathname === '/broadcasts')}
-              >
-                <span className="flex min-w-0 items-center gap-2.5">
-                  <Send className="h-4 w-4 shrink-0 text-zinc-400" />
-                  <span className="truncate">Disparador em Massa</span>
-                </span>
-              </Link>
-            </div>
+            <Link
+              href="/broadcasts"
+              onClick={() => setSidebarOpen(false)}
+              className={navLinkClass(pathname === '/broadcasts')}
+            >
+              <span className="flex min-w-0 items-center gap-2.5">
+                <Send className={iconClass(pathname === '/broadcasts')} />
+                <span className="truncate">Disparador 1x1</span>
+              </span>
+            </Link>
           </div>
 
           {/* CRM & Vendas */}
           <div className="space-y-1">
-            <div className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-amber-400/80">
+            <p className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
               CRM &amp; Vendas
-            </div>
-            <div className="space-y-0.5">
-              <Link
-                href="/leads"
-                onClick={() => setSidebarOpen(false)}
-                className={navLinkClass(pathname.startsWith('/leads'))}
-              >
-                <span className="flex min-w-0 items-center gap-2.5">
-                  <UserCheck className="h-4 w-4 shrink-0 text-zinc-400" />
-                  <span className="truncate">Leads &amp; Pipeline</span>
-                </span>
-              </Link>
-              <Link
-                href="/integrations"
-                onClick={() => setSidebarOpen(false)}
-                className={navLinkClass(pathname.startsWith('/integrations'))}
-              >
-                <span className="flex min-w-0 items-center gap-2.5">
-                  <Plug className="h-4 w-4 shrink-0 text-amber-400" />
-                  <span className="truncate">Pagamentos &amp; Checkouts</span>
-                </span>
-              </Link>
-            </div>
+            </p>
+            <Link
+              href="/leads"
+              onClick={() => setSidebarOpen(false)}
+              className={navLinkClass(pathname.startsWith('/leads'))}
+            >
+              <span className="flex min-w-0 items-center gap-2.5">
+                <UserCheck className={iconClass(pathname.startsWith('/leads'))} />
+                <span className="truncate">Leads &amp; Pipeline</span>
+              </span>
+            </Link>
+
+            <Link
+              href="/integrations"
+              onClick={() => setSidebarOpen(false)}
+              className={navLinkClass(pathname.startsWith('/integrations'))}
+            >
+              <span className="flex min-w-0 items-center gap-2.5">
+                <Plug className={iconClass(pathname.startsWith('/integrations'))} />
+                <span className="truncate">Integrações</span>
+              </span>
+            </Link>
           </div>
 
-          {/* Assistente IA */}
+          {/* Assistente */}
           <div className="space-y-1">
-            <div className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-              Assistente IA
-            </div>
-            <div className="space-y-0.5">
-              <Link
-                href="/tasks"
-                onClick={() => setSidebarOpen(false)}
-                className={navLinkClass(pathname.startsWith('/tasks'))}
-              >
-                <span className="flex min-w-0 items-center gap-2.5">
-                  <Bot className="h-4 w-4 shrink-0 text-emerald-400" />
-                  <span className="truncate">Tarefas &amp; Monitor IA</span>
-                </span>
-              </Link>
-            </div>
+            <p className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+              Assistente
+            </p>
+            <Link
+              href="/tasks"
+              onClick={() => setSidebarOpen(false)}
+              className={navLinkClass(pathname.startsWith('/tasks'))}
+            >
+              <span className="flex min-w-0 items-center gap-2.5">
+                <Bot className={iconClass(pathname.startsWith('/tasks'))} />
+                <span className="truncate">Monitor IA</span>
+              </span>
+            </Link>
           </div>
-        </div>
+        </nav>
 
-        <div className="border-t border-zinc-800/60 p-3">
+        {/* Footer: WhatsApp Connections + Logout */}
+        <div className="space-y-2 border-t border-zinc-800/70 p-3">
+          <Link
+            href="/instances"
+            onClick={() => setSidebarOpen(false)}
+            className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs transition ${
+              pathname === '/instances'
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-zinc-100'
+                : 'border-zinc-800/90 bg-[#111114] text-zinc-300 hover:border-zinc-700 hover:bg-zinc-900'
+            }`}
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              <Smartphone className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+              <span className="truncate font-medium">WhatsApp</span>
+            </span>
+            {connectedChips === null ? (
+              <span className="h-2 w-2 rounded-full bg-zinc-600" />
+            ) : connectedChips > 0 ? (
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-400">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                {connectedChips} online
+              </span>
+            ) : (
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-300">
+                <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                Conectar
+              </span>
+            )}
+          </Link>
+
           <button
             onClick={handleLogout}
-            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] text-zinc-400 transition hover:bg-zinc-900 hover:text-rose-400"
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[12.5px] text-zinc-400 transition hover:bg-zinc-900 hover:text-rose-400"
           >
-            <LogOut className="h-4 w-4" />
+            <LogOut className="h-3.5 w-3.5" />
             Sair
           </button>
         </div>
@@ -292,7 +266,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
       {/* Main Content */}
       <main className="min-w-0 flex-1 overflow-x-hidden px-4 pb-10 pt-20 md:px-8 md:pt-8">
-        <div className="mx-auto w-full min-w-0 max-w-[1320px]">{children}</div>
+        <div className="mx-auto w-full min-w-0 max-w-[1360px]">{children}</div>
       </main>
     </div>
   );

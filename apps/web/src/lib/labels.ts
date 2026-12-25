@@ -41,6 +41,7 @@ export const LEAD_EVENT_LABELS: Record<string, string> = {
   subscription_canceled: 'Assinatura cancelada',
   funnel_webhook: 'Integração externa',
   checkout_event: 'Evento de checkout',
+  survey_completed: 'Respondeu Pesquisa',
 };
 
 export function formatExecutionStatus(status?: string | null): string {

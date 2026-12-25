@@ -94,6 +94,9 @@ model Campaign {
   antiSpamEnabled    Boolean        @default(false) @map("anti_spam_enabled")
   whitelistPhones    String[]       @default([]) @map("whitelist_phones")
   blacklistPhones    String[]       @default([]) @map("blacklist_phones")
+  identityPresets    Json?          @map("identity_presets")
+  surveySlug         String?        @unique @map("survey_slug")
+  surveyConfig       Json?          @map("survey_config")
   createdAt          DateTime       @default(now()) @map("created_at")
   updatedAt          DateTime       @updatedAt @map("updated_at")
 
@@ -176,6 +179,7 @@ model Contact {
   ipAddress    String?   @map("ip_address")
   userAgent    String?   @map("user_agent")
   customFields Json?     @map("custom_fields")
+  leadScore    Int       @default(0) @map("lead_score")
   ltvCents     Int       @default(0) @map("ltv_cents")
   lastEventAt  DateTime? @map("last_event_at")
   tags         String[]  @default([])
@@ -189,6 +193,7 @@ model Contact {
 
   @@index([utmSource])
   @@index([utmCampaign])
+  @@index([leadScore])
   @@map("contacts")
 }
 

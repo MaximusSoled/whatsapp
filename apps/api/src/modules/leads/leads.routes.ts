@@ -97,6 +97,9 @@ export async function leadsRoutes(app: FastifyInstance) {
       utmSource?: string;
       origin?: string;
       tag?: string;
+      temperature?: string;
+      survey?: string;
+      sort?: string;
       limit?: string;
     };
 
@@ -112,15 +115,40 @@ export async function leadsRoutes(app: FastifyInstance) {
     }
     if (query.utmSource) where.utmSource = query.utmSource;
     if (query.origin) where.origin = query.origin;
-    if (query.tag) where.tags = { has: query.tag };
+
+    const tagFilters: string[] = [];
+    if (query.tag) tagFilters.push(query.tag);
+    if (query.survey === 'completed') tagFilters.push('respondeu-pesquisa');
+    if (query.temperature === 'hot') tagFilters.push('lead-quente');
+    else if (query.temperature === 'warm') tagFilters.push('lead-morno');
+    else if (query.temperature === 'cold') tagFilters.push('lead-frio');
+    if (tagFilters.length === 1) {
+      where.tags = { has: tagFilters[0] };
+    } else if (tagFilters.length > 1) {
+      where.tags = { hasEvery: tagFilters };
+    }
+
+    const orderBy: Prisma.ContactOrderByWithRelationInput[] =
+      query.sort === 'score'
+        ? [{ leadScore: 'desc' }, { lastEventAt: 'desc' }, { updatedAt: 'desc' }]
+        : [{ lastEventAt: 'desc' }, { updatedAt: 'desc' }];
 
     const rawLimit = Number(query.limit);
     const take = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 250) : 100;
 
-    const [leads, totalLeads, trackedUtmCount, buyersCount, ltvAgg, sourcesRaw] = await Promise.all([
+    const [
+      leads,
+      totalLeads,
+      trackedUtmCount,
+      buyersCount,
+      surveyCompletedCount,
+      hotLeadsCount,
+      ltvAgg,
+      sourcesRaw,
+    ] = await Promise.all([
       prisma.contact.findMany({
         where,
-        orderBy: [{ lastEventAt: 'desc' }, { updatedAt: 'desc' }],
+        orderBy,
         take,
         include: {
           _count: { select: { events: true, funnelExecutions: true } },
@@ -131,6 +159,8 @@ export async function leadsRoutes(app: FastifyInstance) {
         where: { OR: [{ utmSource: { not: null } }, { fbclid: { not: null } }, { gclid: { not: null } }] },
       }),
       prisma.contact.count({ where: { ltvCents: { gt: 0 } } }),
+      prisma.contact.count({ where: { tags: { has: 'respondeu-pesquisa' } } }),
+      prisma.contact.count({ where: { tags: { has: 'lead-quente' } } }),
       prisma.contact.aggregate({ _sum: { ltvCents: true } }),
       prisma.contact.findMany({
         where: { utmSource: { not: null } },
@@ -146,6 +176,8 @@ export async function leadsRoutes(app: FastifyInstance) {
         totalLeads,
         trackedUtmCount,
         buyersCount,
+        surveyCompletedCount,
+        hotLeadsCount,
         totalLtvCents: ltvAgg._sum.ltvCents || 0,
       },
       utmSources: sourcesRaw.map((s) => s.utmSource).filter(Boolean),

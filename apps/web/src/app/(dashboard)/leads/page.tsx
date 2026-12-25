@@ -17,6 +17,10 @@ import {
   GripVertical,
   Sparkles,
   Activity,
+  Flame,
+  Snowflake,
+  Thermometer,
+  ClipboardList,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 
@@ -34,6 +38,7 @@ interface LeadRow {
   fbclid?: string | null;
   gclid?: string | null;
   ltvCents: number;
+  leadScore?: number;
   tags: string[];
   customFields?: Record<string, unknown> | null;
   metadata?: Record<string, unknown> | null;
@@ -49,6 +54,8 @@ interface LeadsResponse {
     trackedUtmCount: number;
     buyersCount: number;
     totalLtvCents: number;
+    surveyCompletedCount?: number;
+    hotLeadsCount?: number;
   };
   utmSources: string[];
 }
@@ -156,6 +163,9 @@ export default function LeadsPage() {
   const [data, setData] = useState<LeadsResponse | null>(null);
   const [search, setSearch] = useState('');
   const [utmFilter, setUtmFilter] = useState('');
+  const [tempFilter, setTempFilter] = useState<'' | 'hot' | 'warm' | 'cold'>('');
+  const [surveyOnly, setSurveyOnly] = useState(false);
+  const [sortBy, setSortBy] = useState<'recent' | 'score'>('recent');
   const [viewMode, setViewMode] = useState<'table' | 'kanban'>('kanban');
   const [showTrackingModal, setShowTrackingModal] = useState(false);
 
@@ -181,16 +191,25 @@ export default function LeadsPage() {
     toastTimerRef.current = setTimeout(() => setToast(null), 3200);
   }
 
-  async function loadLeads(q = search, source = utmFilter) {
+  async function loadLeads(
+    q = search,
+    source = utmFilter,
+    temp = tempFilter,
+    survey = surveyOnly,
+    sort = sortBy,
+  ) {
     const params = new URLSearchParams();
     if (q.trim()) params.set('q', q.trim());
     if (source) params.set('utmSource', source);
+    if (temp) params.set('temperature', temp);
+    if (survey) params.set('survey', 'completed');
+    if (sort === 'score') params.set('sort', 'score');
     const res = await apiFetch<LeadsResponse>(`/api/leads?${params.toString()}`);
     setData(res);
   }
 
   useEffect(() => {
-    loadLeads('', '').catch(() => {});
+    loadLeads('', '', '', false, 'recent').catch(() => {});
     return () => {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
@@ -198,7 +217,7 @@ export default function LeadsPage() {
 
   function handleFilterSubmit(e: React.FormEvent) {
     e.preventDefault();
-    loadLeads(search, utmFilter).catch(() => {});
+    loadLeads(search, utmFilter, tempFilter, surveyOnly, sortBy).catch(() => {});
   }
 
   async function moveLeadToStage(leadId: string, targetStage: CrmStage) {
@@ -420,7 +439,7 @@ export default function LeadsPage() {
           value={utmFilter}
           onChange={(e) => {
             setUtmFilter(e.target.value);
-            loadLeads(search, e.target.value).catch(() => {});
+            loadLeads(search, e.target.value, tempFilter, surveyOnly, sortBy).catch(() => {});
           }}
           className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-200 focus:border-zinc-700 focus:outline-none"
         >
@@ -430,6 +449,19 @@ export default function LeadsPage() {
               utm_source: {s}
             </option>
           ))}
+        </select>
+
+        <select
+          value={sortBy}
+          onChange={(e) => {
+            const next = e.target.value as 'recent' | 'score';
+            setSortBy(next);
+            loadLeads(search, utmFilter, tempFilter, surveyOnly, next).catch(() => {});
+          }}
+          className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-200 focus:border-zinc-700 focus:outline-none"
+        >
+          <option value="recent">Mais recentes</option>
+          <option value="score">Maior Lead Score</option>
         </select>
 
         <button
@@ -461,6 +493,73 @@ export default function LeadsPage() {
             }`}
           >
             Tabela
+          </button>
+        </div>
+
+        <div className="flex w-full flex-wrap items-center gap-1.5 border-t border-zinc-800/70 pt-2.5 text-[11px]">
+          <button
+            type="button"
+            onClick={() => {
+              setTempFilter('');
+              setSurveyOnly(false);
+              loadLeads(search, utmFilter, '', false, sortBy).catch(() => {});
+            }}
+            className={`rounded-lg border px-2.5 py-1 font-medium transition ${
+              !tempFilter && !surveyOnly
+                ? 'border-zinc-600 bg-zinc-800 text-zinc-100'
+                : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            Todos
+          </button>
+          {(
+            [
+              { id: 'hot', label: 'Quentes', icon: Flame, activeCls: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300' },
+              { id: 'warm', label: 'Mornos', icon: Thermometer, activeCls: 'border-amber-500/40 bg-amber-500/15 text-amber-300' },
+              { id: 'cold', label: 'Frios', icon: Snowflake, activeCls: 'border-zinc-600 bg-zinc-800 text-zinc-200' },
+            ] as const
+          ).map((t) => {
+            const Icon = t.icon;
+            const active = tempFilter === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => {
+                  const next = active ? '' : t.id;
+                  setTempFilter(next);
+                  loadLeads(search, utmFilter, next, surveyOnly, sortBy).catch(() => {});
+                }}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 font-medium transition ${
+                  active ? t.activeCls : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <Icon className="h-3 w-3" />
+                {t.label}
+                {t.id === 'hot' && typeof summary?.hotLeadsCount === 'number' && (
+                  <span className="tabular-nums opacity-80">({summary.hotLeadsCount})</span>
+                )}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => {
+              const next = !surveyOnly;
+              setSurveyOnly(next);
+              loadLeads(search, utmFilter, tempFilter, next, sortBy).catch(() => {});
+            }}
+            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 font-medium transition ${
+              surveyOnly
+                ? 'border-sky-500/40 bg-sky-500/15 text-sky-300'
+                : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <ClipboardList className="h-3 w-3" />
+            Responderam Pesquisa
+            {typeof summary?.surveyCompletedCount === 'number' && (
+              <span className="tabular-nums opacity-80">({summary.surveyCompletedCount})</span>
+            )}
           </button>
         </div>
       </form>
@@ -601,9 +700,27 @@ export default function LeadsPage() {
                               </div>
                             </div>
 
-                            {/* Metadata Row: LTV + Events + Quick Link */}
+                            {/* Metadata Row: Score + LTV + Events + Quick Link */}
                             <div className="mt-3 flex items-center justify-between gap-2 border-t border-zinc-800/60 pt-2.5">
                               <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                                {(() => {
+                                  const cf = (lead.customFields && typeof lead.customFields === 'object' ? lead.customFields : {}) as Record<string, unknown>;
+                                  const score = lead.leadScore || (typeof cf.leadScore === 'number' ? cf.leadScore : 0);
+                                  const temp = cf.leadTemperature;
+                                  if (score <= 0 && !temp) return null;
+                                  const badgeCls =
+                                    temp === 'hot'
+                                      ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
+                                      : temp === 'warm'
+                                        ? 'border-amber-500/30 bg-amber-500/15 text-amber-300'
+                                        : 'border-zinc-700 bg-zinc-900 text-zinc-300';
+                                  return (
+                                    <span className={`inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${badgeCls}`}>
+                                      {temp === 'hot' && <Flame className="h-2.5 w-2.5" />}
+                                      {score} pts
+                                    </span>
+                                  );
+                                })()}
                                 {lead.ltvCents > 0 && (
                                   <span className="rounded-md border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-emerald-400">
                                     {formatBRL(lead.ltvCents)}
@@ -669,6 +786,7 @@ export default function LeadsPage() {
               <tr>
                 <th className="px-4 py-3 font-medium">Lead</th>
                 <th className="px-4 py-3 font-medium">Etapa</th>
+                <th className="px-4 py-3 font-medium">Score</th>
                 <th className="px-4 py-3 font-medium">Origem / UTM</th>
                 <th className="px-4 py-3 font-medium">Tags</th>
                 <th className="px-4 py-3 font-medium">Eventos</th>
@@ -679,7 +797,7 @@ export default function LeadsPage() {
             <tbody className="divide-y divide-zinc-800/60">
               {leads.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-10 text-center text-xs text-zinc-500">
+                  <td colSpan={8} className="px-4 py-10 text-center text-xs text-zinc-500">
                     Nenhum lead encontrado ainda. Cliques em links com UTM, entradas em grupos, mensagens 1x1 e webhooks de checkout criam leads automaticamente.
                   </td>
                 </tr>
@@ -687,6 +805,9 @@ export default function LeadsPage() {
                 leads.map((lead) => {
                   const stageId = resolveLeadStage(lead);
                   const stageInfo = KANBAN_COLUMNS.find((c) => c.id === stageId);
+                  const cf = (lead.customFields && typeof lead.customFields === 'object' ? lead.customFields : {}) as Record<string, unknown>;
+                  const score = lead.leadScore || (typeof cf.leadScore === 'number' ? cf.leadScore : 0);
+                  const temp = cf.leadTemperature;
                   return (
                     <tr key={lead.id} className="hover:bg-zinc-900/40">
                       <td className="px-4 py-3">
@@ -718,6 +839,21 @@ export default function LeadsPage() {
                             </option>
                           ))}
                         </select>
+                      </td>
+
+                      <td className="px-4 py-3">
+                        {score > 0 || temp ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="rounded-md border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-emerald-300">
+                              {score} pts
+                            </span>
+                            {temp === 'hot' && <Flame className="h-3.5 w-3.5 text-emerald-400" />}
+                            {temp === 'warm' && <Thermometer className="h-3.5 w-3.5 text-amber-400" />}
+                            {temp === 'cold' && <Snowflake className="h-3.5 w-3.5 text-zinc-400" />}
+                          </div>
+                        ) : (
+                          <span className="text-xs text-zinc-600">—</span>
+                        )}
                       </td>
 
                       <td className="px-4 py-3">

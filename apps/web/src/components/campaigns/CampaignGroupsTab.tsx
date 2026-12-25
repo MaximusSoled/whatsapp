@@ -7,8 +7,8 @@ import {
   Check,
   Copy,
   Download,
+  Layers,
   Lock,
-  Pencil,
   Plus,
   RefreshCw,
   Search,
@@ -27,13 +27,20 @@ interface CampaignGroupsTabProps {
   campaign: CampaignDetail;
   onUpdated: () => Promise<void>;
   onFeedback: (fb: { type: 'ok' | 'err'; text: string }) => void;
+  onOpenIdentityDrawer: (opts?: { groupIds?: string[] }) => void;
 }
 
-export function CampaignGroupsTab({ campaign, onUpdated, onFeedback }: CampaignGroupsTabProps) {
+export function CampaignGroupsTab({
+  campaign,
+  onUpdated,
+  onFeedback,
+  onOpenIdentityDrawer,
+}: CampaignGroupsTabProps) {
   const [search, setSearch] = useState('');
   const [syncing, setSyncing] = useState(false);
   const [busyGroupId, setBusyGroupId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   // Batch Create modal
   const [createOpen, setCreateOpen] = useState(false);
@@ -53,12 +60,6 @@ export function CampaignGroupsTab({ campaign, onUpdated, onFeedback }: CampaignG
   const [loadingRemote, setLoadingRemote] = useState(false);
   const [importing, setImporting] = useState(false);
 
-  // Batch Edit modal
-  const [editOpen, setEditOpen] = useState(false);
-  const [editAction, setEditAction] = useState<'rename' | 'description' | 'photo'>('rename');
-  const [editValue, setEditValue] = useState('');
-  const [editingBatch, setEditingBatch] = useState(false);
-
   const activeRedirectGroup = useMemo(() => getActiveRedirectGroup(campaign), [campaign]);
 
   const filteredGroups = useMemo(() => {
@@ -72,6 +73,11 @@ export function CampaignGroupsTab({ campaign, onUpdated, onFeedback }: CampaignG
     if (!q) return remoteGroups;
     return remoteGroups.filter((g) => g.name.toLowerCase().includes(q));
   }, [remoteGroups, remoteSearch]);
+
+  const totalMembers = campaign.groups.reduce((acc, g) => acc + g.memberCount, 0);
+  const totalCapacity = campaign.groups.length * campaign.maxMembersPerGroup;
+  const occupancyPct =
+    totalCapacity > 0 ? Math.min(100, Math.round((totalMembers / totalCapacity) * 100)) : 0;
 
   async function handleSyncAll() {
     setSyncing(true);
@@ -92,24 +98,41 @@ export function CampaignGroupsTab({ campaign, onUpdated, onFeedback }: CampaignG
     }
   }
 
-  async function handleBatchAction(action: 'open' | 'close') {
+  async function handleBatchAccess(action: 'open' | 'close', onlySelected = false) {
+    const targetCount = onlySelected ? selectedIds.length : campaign.groups.length;
     if (
       !window.confirm(
         action === 'open'
-          ? `Abrir todos os ${campaign.groups.length} grupos para mensagens?`
-          : `Fechar todos os ${campaign.groups.length} grupos (apenas admins)?`,
+          ? `Abrir ${targetCount} grupo(s) para todos enviarem mensagens?`
+          : `Fechar ${targetCount} grupo(s) (apenas admins falam)?`,
       )
     ) {
       return;
     }
     try {
-      await apiFetch(`/api/campaigns/${campaign.id}/groups/batch-action`, {
-        method: 'POST',
-        body: JSON.stringify({ action }),
-      });
+      if (onlySelected && selectedIds.length > 0) {
+        await apiFetch('/api/schedules', {
+          method: 'POST',
+          body: JSON.stringify({
+            campaignId: campaign.id,
+            actionType: action === 'open' ? 'open_group' : 'close_group',
+            sendNow: true,
+            payload: {
+              title: `${action === 'open' ? 'Abrir' : 'Fechar'} ${selectedIds.length} grupo(s) selecionado(s)`,
+              targetGroupIds: selectedIds,
+              speed: 'normal',
+            },
+          }),
+        });
+      } else {
+        await apiFetch(`/api/campaigns/${campaign.id}/groups/batch-action`, {
+          method: 'POST',
+          body: JSON.stringify({ action }),
+        });
+      }
       onFeedback({
         type: 'ok',
-        text: `Comando para ${action === 'open' ? 'abrir' : 'fechar'} todos os grupos enviado para a fila.`,
+        text: `Comando para ${action === 'open' ? 'abrir' : 'fechar'} ${targetCount} grupo(s) enviado para a fila.`,
       });
       setTimeout(() => void onUpdated(), 3000);
     } catch (err) {
@@ -191,27 +214,10 @@ export function CampaignGroupsTab({ campaign, onUpdated, onFeedback }: CampaignG
     }
   }
 
-  async function handleConfirmBatchEdit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!editValue.trim()) return;
-    setEditingBatch(true);
-    try {
-      await apiFetch(`/api/campaigns/${campaign.id}/groups/batch-action`, {
-        method: 'POST',
-        body: JSON.stringify({ action: editAction, value: editValue.trim() }),
-      });
-      setEditOpen(false);
-      setEditValue('');
-      onFeedback({ type: 'ok', text: 'Atualização em lote enfileirada! Aguarde alguns segundos.' });
-      setTimeout(() => void onUpdated(), 3500);
-    } catch (err) {
-      onFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Erro ao editar em lote.' });
-    } finally {
-      setEditingBatch(false);
-    }
-  }
-
-  async function handleToggleGroup(group: GroupItem, patch: { isClosed?: boolean; isFull?: boolean; refreshInvite?: boolean }) {
+  async function handleToggleGroup(
+    group: GroupItem,
+    patch: { isClosed?: boolean; isFull?: boolean; refreshInvite?: boolean },
+  ) {
     setBusyGroupId(group.id);
     try {
       await apiFetch(`/api/campaigns/${campaign.id}/groups/${group.id}`, {
@@ -248,12 +254,13 @@ export function CampaignGroupsTab({ campaign, onUpdated, onFeedback }: CampaignG
   }
 
   async function handleUnlinkGroup(group: GroupItem) {
-    if (!window.confirm(`Desvincular "${group.name}" desta campanha? (O grupo continua existindo no WhatsApp.)`)) {
+    if (!window.confirm(`Desvincular "${group.name}" desta campanha? (O grupo continua no WhatsApp.)`)) {
       return;
     }
     setBusyGroupId(group.id);
     try {
       await apiFetch(`/api/campaigns/${campaign.id}/groups/${group.id}`, { method: 'DELETE' });
+      setSelectedIds((prev) => prev.filter((id) => id !== group.id));
       onFeedback({ type: 'ok', text: `Grupo "${group.name}" desvinculado.` });
       await onUpdated();
     } catch (err) {
@@ -263,19 +270,64 @@ export function CampaignGroupsTab({ campaign, onUpdated, onFeedback }: CampaignG
     }
   }
 
+  const allFilteredSelected =
+    filteredGroups.length > 0 && filteredGroups.every((g) => selectedIds.includes(g.id));
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 pb-20">
+      {/* Meta do Lançamento Bar */}
+      <section className="rounded-2xl border border-zinc-800/80 bg-[#111114] p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+              Capacidade total do lançamento
+            </p>
+            <p className="mt-0.5 text-sm font-semibold tabular-nums text-zinc-100">
+              {totalMembers.toLocaleString('pt-BR')} / {totalCapacity.toLocaleString('pt-BR')} vagas ocupadas ({occupancyPct}%)
+            </p>
+          </div>
+          <div className="text-right text-[11px] text-zinc-400">
+            <span className="tabular-nums">
+              {campaign.groups.length} grupo(s) · virada em {campaign.maxMembersPerGroup} membros
+            </span>
+          </div>
+        </div>
+        <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-zinc-900">
+          <div
+            className="h-full rounded-full bg-emerald-500 transition-all"
+            style={{ width: `${occupancyPct}%` }}
+          />
+        </div>
+      </section>
+
       {/* Toolbar */}
       <div className="flex flex-col gap-3 rounded-2xl border border-zinc-800/80 bg-[#111114] p-4 lg:flex-row lg:items-center lg:justify-between">
-        <div className="relative min-w-0 flex-1 lg:max-w-xs">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Buscar grupo..."
-            className="w-full rounded-lg border border-zinc-800 bg-zinc-950 py-2 pl-8 pr-3 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
-          />
+        <div className="flex min-w-0 flex-1 items-center gap-3">
+          {filteredGroups.length > 0 && (
+            <label className="flex shrink-0 cursor-pointer items-center gap-1.5 text-[11px] text-zinc-400">
+              <input
+                type="checkbox"
+                checked={allFilteredSelected}
+                onChange={() =>
+                  setSelectedIds(
+                    allFilteredSelected ? [] : filteredGroups.map((g) => g.id),
+                  )
+                }
+                className="h-4 w-4 accent-emerald-500"
+              />
+              Todos
+            </label>
+          )}
+          <div className="relative min-w-0 flex-1 lg:max-w-xs">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Buscar grupo..."
+              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 py-2 pl-8 pr-3 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+            />
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -300,34 +352,12 @@ export function CampaignGroupsTab({ campaign, onUpdated, onFeedback }: CampaignG
           </button>
           <button
             type="button"
-            onClick={() => {
-              setEditAction('rename');
-              setEditValue('');
-              setEditOpen(true);
-            }}
+            onClick={() => onOpenIdentityDrawer()}
             disabled={campaign.groups.length === 0}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs font-medium text-sky-300 transition hover:bg-sky-500/20 disabled:opacity-40"
           >
-            <Pencil className="h-3.5 w-3.5 text-sky-400" />
-            Editar Todos
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleBatchAction('open')}
-            disabled={campaign.groups.length === 0}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-emerald-400 transition hover:bg-zinc-800 disabled:opacity-40"
-          >
-            <Unlock className="h-3.5 w-3.5" />
-            Abrir
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleBatchAction('close')}
-            disabled={campaign.groups.length === 0}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-amber-400 transition hover:bg-zinc-800 disabled:opacity-40"
-          >
-            <Lock className="h-3.5 w-3.5" />
-            Fechar
+            <Layers className="h-3.5 w-3.5" />
+            Identidade / Fase
           </button>
           <button
             type="button"
@@ -347,37 +377,19 @@ export function CampaignGroupsTab({ campaign, onUpdated, onFeedback }: CampaignG
           <Users className="h-8 w-8 text-zinc-600" />
           <h3 className="mt-3 text-sm font-semibold text-zinc-200">
             {campaign.groups.length === 0
-              ? 'Nenhum grupo nesta campanha ainda'
+              ? 'Nenhum grupo neste lançamento ainda'
               : 'Nenhum grupo corresponde à busca'}
           </h3>
           <p className="mt-1 max-w-md text-xs text-zinc-500">
-            Crie vários grupos de uma vez já com foto e descrição ou importe grupos existentes do seu WhatsApp.
+            Crie vários grupos já numerados ou importe seus grupos existentes do WhatsApp.
           </p>
-          {campaign.groups.length === 0 && (
-            <div className="mt-4 flex flex-wrap justify-center gap-2">
-              <button
-                type="button"
-                onClick={() => setCreateOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Criar grupos em lote
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleOpenImport()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
-              >
-                Puxar do WhatsApp
-              </button>
-            </div>
-          )}
         </div>
       ) : (
         <div className="space-y-2.5">
           {filteredGroups.map((group) => {
             const globalIndex = campaign.groups.findIndex((g) => g.id === group.id);
             const isReceivingNow = activeRedirectGroup?.id === group.id;
+            const checked = selectedIds.includes(group.id);
             const memberPct = Math.min(
               100,
               Math.round((group.memberCount / Math.max(1, campaign.maxMembersPerGroup)) * 100),
@@ -392,29 +404,42 @@ export function CampaignGroupsTab({ campaign, onUpdated, onFeedback }: CampaignG
               <div
                 key={group.id}
                 className={`flex flex-col gap-4 rounded-xl border bg-[#111114] p-4 transition lg:flex-row lg:items-center ${
-                  isReceivingNow ? 'border-emerald-500/40' : 'border-zinc-800/80 hover:border-zinc-700'
+                  checked
+                    ? 'border-sky-500/50 bg-sky-500/[0.03]'
+                    : isReceivingNow
+                      ? 'border-emerald-500/40'
+                      : 'border-zinc-800/80 hover:border-zinc-700'
                 }`}
               >
-                {/* Queue position + Name */}
                 <div className="flex min-w-0 flex-1 items-start gap-3">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() =>
+                      setSelectedIds((prev) =>
+                        checked ? prev.filter((id) => id !== group.id) : [...prev, group.id],
+                      )
+                    }
+                    className="mt-2 h-4 w-4 shrink-0 accent-sky-500"
+                    aria-label={`Selecionar ${group.name}`}
+                  />
+
                   <div className="flex shrink-0 flex-col items-center gap-0.5 pt-0.5">
                     <button
                       type="button"
                       disabled={globalIndex === 0 || Boolean(search)}
                       onClick={() => void handleReorder(group.id, -1)}
-                      title="Subir na fila"
                       className="rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-25"
                     >
                       <ArrowUp className="h-3.5 w-3.5" />
                     </button>
                     <span className="font-mono text-[10px] font-semibold text-zinc-400">
-                      #{String(globalIndex + 1).padStart(2, '0')}
+                      #{String(group.sortOrder || globalIndex + 1).padStart(2, '0')}
                     </span>
                     <button
                       type="button"
                       disabled={globalIndex === campaign.groups.length - 1 || Boolean(search)}
                       onClick={() => void handleReorder(group.id, 1)}
-                      title="Descer na fila"
                       className="rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-25"
                     >
                       <ArrowDown className="h-3.5 w-3.5" />
@@ -436,16 +461,13 @@ export function CampaignGroupsTab({ campaign, onUpdated, onFeedback }: CampaignG
                       )}
                       <span
                         className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                          group.isClosed
-                            ? 'bg-amber-500/15 text-amber-400'
-                            : 'bg-sky-500/15 text-sky-400'
+                          group.isClosed ? 'bg-amber-500/15 text-amber-400' : 'bg-sky-500/15 text-sky-400'
                         }`}
                       >
                         {group.isClosed ? 'Fechado' : 'Aberto'}
                       </span>
                     </div>
 
-                    {/* Capacity Bars */}
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                       <div className="space-y-1">
                         <div className="flex justify-between text-[10px] tabular-nums text-zinc-500">
@@ -456,9 +478,7 @@ export function CampaignGroupsTab({ campaign, onUpdated, onFeedback }: CampaignG
                         </div>
                         <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
                           <div
-                            className={`h-full rounded-full transition-all ${
-                              memberPct >= 95 ? 'bg-rose-500' : 'bg-emerald-500'
-                            }`}
+                            className={`h-full rounded-full ${memberPct >= 95 ? 'bg-rose-500' : 'bg-emerald-500'}`}
                             style={{ width: `${memberPct}%` }}
                           />
                         </div>
@@ -473,7 +493,7 @@ export function CampaignGroupsTab({ campaign, onUpdated, onFeedback }: CampaignG
                         </div>
                         <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
                           <div
-                            className="h-full rounded-full bg-sky-500 transition-all"
+                            className="h-full rounded-full bg-sky-500"
                             style={{ width: `${clickPct}%` }}
                           />
                         </div>
@@ -482,13 +502,24 @@ export function CampaignGroupsTab({ campaign, onUpdated, onFeedback }: CampaignG
                   </div>
                 </div>
 
-                {/* Per-Group Actions */}
-                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                {/* Per-Group Actions including Link Ativo Switch */}
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-[11px] text-zinc-300">
+                    <span>Link ativo</span>
+                    <input
+                      type="checkbox"
+                      disabled={isBusy}
+                      checked={!group.isFull}
+                      onChange={() => void handleToggleGroup(group, { isFull: !group.isFull })}
+                      className="h-3.5 w-3.5 accent-emerald-500"
+                    />
+                  </label>
+
                   <button
                     type="button"
                     disabled={isBusy}
                     onClick={() => void handleToggleGroup(group, { isClosed: !group.isClosed })}
-                    className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-40"
+                    className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
                   >
                     {group.isClosed ? (
                       <>
@@ -499,15 +530,6 @@ export function CampaignGroupsTab({ campaign, onUpdated, onFeedback }: CampaignG
                         <Lock className="h-3 w-3 text-amber-400" /> Fechar
                       </>
                     )}
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => void handleToggleGroup(group, { isFull: !group.isFull })}
-                    className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-40"
-                  >
-                    {group.isFull ? 'Reativar na fila' : 'Marcar lotado'}
                   </button>
 
                   <button
@@ -524,8 +546,7 @@ export function CampaignGroupsTab({ campaign, onUpdated, onFeedback }: CampaignG
                         await handleToggleGroup(group, { refreshInvite: true });
                       }
                     }}
-                    title={group.inviteUrl ? 'Copiar link direto do grupo' : 'Buscar link de convite'}
-                    className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-40"
+                    className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
                   >
                     {copiedId === group.id ? (
                       <>
@@ -533,7 +554,7 @@ export function CampaignGroupsTab({ campaign, onUpdated, onFeedback }: CampaignG
                       </>
                     ) : (
                       <>
-                        <Copy className="h-3 w-3" /> {group.inviteUrl ? 'Convite' : 'Gerar link'}
+                        <Copy className="h-3 w-3" /> {group.inviteUrl ? 'Convite' : 'Link'}
                       </>
                     )}
                   </button>
@@ -542,8 +563,8 @@ export function CampaignGroupsTab({ campaign, onUpdated, onFeedback }: CampaignG
                     type="button"
                     disabled={isBusy}
                     onClick={() => void handleUnlinkGroup(group)}
-                    title="Desvincular da campanha"
-                    className="rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 text-zinc-500 transition hover:border-rose-500/30 hover:bg-rose-500/10 hover:text-rose-400 disabled:opacity-40"
+                    className="rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 text-zinc-500 hover:border-rose-500/30 hover:bg-rose-500/10 hover:text-rose-400"
+                    title="Desvincular"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -551,6 +572,47 @@ export function CampaignGroupsTab({ campaign, onUpdated, onFeedback }: CampaignG
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Floating Bottom Bulk Selection Dock */}
+      {selectedIds.length > 0 && (
+        <div className="fixed bottom-5 left-1/2 z-40 flex -translate-x-1/2 flex-wrap items-center gap-2 rounded-2xl border border-zinc-700 bg-[#141418]/95 px-4 py-2.5 shadow-2xl backdrop-blur-md">
+          <span className="pr-2 text-xs font-semibold tabular-nums text-zinc-100">
+            {selectedIds.length} selecionado(s)
+          </span>
+          <button
+            type="button"
+            onClick={() => onOpenIdentityDrawer({ groupIds: selectedIds })}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
+          >
+            <Layers className="h-3.5 w-3.5" />
+            Alterar Identidade / Fase
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleBatchAccess('open', true)}
+            className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-emerald-300 hover:bg-zinc-800"
+          >
+            <Unlock className="h-3.5 w-3.5" />
+            Abrir
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleBatchAccess('close', true)}
+            className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-amber-300 hover:bg-zinc-800"
+          >
+            <Lock className="h-3.5 w-3.5" />
+            Fechar
+          </button>
+          <button
+            type="button"
+            onClick={() => setSelectedIds([])}
+            className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            title="Limpar seleção"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 
@@ -562,38 +624,28 @@ export function CampaignGroupsTab({ campaign, onUpdated, onFeedback }: CampaignG
               <div>
                 <h3 className="text-sm font-semibold text-zinc-100">Criar Grupos em Lote</h3>
                 <p className="text-[11px] text-zinc-400">
-                  Continua automaticamente a numeração a partir de #
-                  {String(
-                    campaign.groups.reduce((m, g) => Math.max(m, g.sortOrder), 0) + 1,
-                  ).padStart(2, '0')}
+                  Continua a numeração automaticamente a partir de #
+                  {String(campaign.groups.reduce((m, g) => Math.max(m, g.sortOrder), 0) + 1).padStart(2, '0')}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setCreateOpen(false)}
-                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-              >
+              <button type="button" onClick={() => setCreateOpen(false)} className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800">
                 <X className="h-4 w-4" />
               </button>
             </div>
-
             <form onSubmit={handleBatchCreate} className="flex-1 space-y-4 overflow-y-auto p-5">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div className="sm:col-span-2">
-                  <label className="mb-1 block text-xs font-medium text-zinc-300">
-                    Nome base dos grupos
-                  </label>
+                  <label className="mb-1 block text-xs font-medium text-zinc-300">Nome base</label>
                   <input
                     type="text"
                     required
                     value={prefix}
                     onChange={(e) => setPrefix(e.target.value)}
-                    placeholder="Ex: VIP Abril"
-                    className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+                    className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-300">Quantidade</label>
+                  <label className="mb-1 block text-xs font-medium text-zinc-300">Qtd.</label>
                   <input
                     type="number"
                     min={1}
@@ -601,72 +653,41 @@ export function CampaignGroupsTab({ campaign, onUpdated, onFeedback }: CampaignG
                     required
                     value={count}
                     onChange={(e) => setCount(Number(e.target.value))}
-                    className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs tabular-nums text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+                    className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs tabular-nums text-zinc-100"
                   />
                 </div>
               </div>
-
               <div>
                 <label className="mb-1 block text-xs font-medium text-zinc-300">
-                  Número inicial / admin da equipe (obrigatório no WhatsApp)
+                  Número inicial / admin (obrigatório no WhatsApp)
                 </label>
                 <input
                   type="text"
                   required={!campaign.instance.phoneNumber}
                   value={initialAdminPhone}
                   onChange={(e) => setInitialAdminPhone(e.target.value)}
-                  placeholder="5511999999999 (separe vários por vírgula)"
-                  className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+                  placeholder="5511999999999"
+                  className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100"
                 />
-                <p className="mt-1 text-[10px] text-zinc-500">
-                  O WhatsApp exige pelo menos 1 participante inicial para criar um grupo novo.
-                </p>
               </div>
-
               <div>
-                <label className="mb-1 block text-xs font-medium text-zinc-300">
-                  Descrição padrão (opcional)
-                </label>
+                <label className="mb-1 block text-xs font-medium text-zinc-300">Descrição padrão</label>
                 <textarea
                   rows={2}
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Regras, horário das aulas e link oficial..."
-                  className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+                  className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
                 />
               </div>
-
-              <MediaUploadField
-                kind="image"
-                label="Foto de capa padrão (opcional)"
-                value={photoUrl}
-                onChange={(url) => setPhotoUrl(url)}
-              />
-
+              <MediaUploadField kind="image" label="Foto de capa padrão (opcional)" value={photoUrl} onChange={setPhotoUrl} />
               <label className="flex cursor-pointer items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-xs">
-                <span className="text-zinc-200">Criar grupos já fechados (apenas admins falam)</span>
-                <input
-                  type="checkbox"
-                  checked={onlyAdmins}
-                  onChange={(e) => setOnlyAdmins(e.target.checked)}
-                  className="h-4 w-4 accent-emerald-500"
-                />
+                <span className="text-zinc-200">Criar grupos já fechados (somente admins)</span>
+                <input type="checkbox" checked={onlyAdmins} onChange={(e) => setOnlyAdmins(e.target.checked)} className="h-4 w-4 accent-emerald-500" />
               </label>
-
               <div className="flex justify-end gap-2 border-t border-zinc-800/80 pt-3">
-                <button
-                  type="button"
-                  onClick={() => setCreateOpen(false)}
-                  className="rounded-lg border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-xs text-zinc-300 hover:bg-zinc-800"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={creatingBatch}
-                  className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
-                >
-                  {creatingBatch ? 'Enfileirando...' : `Criar ${count} grupo(s)`}
+                <button type="button" onClick={() => setCreateOpen(false)} className="rounded-lg border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-xs text-zinc-300">Cancelar</button>
+                <button type="submit" disabled={creatingBatch} className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 disabled:opacity-50">
+                  {creatingBatch ? 'Criando...' : `Criar ${count} grupo(s)`}
                 </button>
               </div>
             </form>
@@ -679,32 +700,19 @@ export function CampaignGroupsTab({ campaign, onUpdated, onFeedback }: CampaignG
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
           <div className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#111114] shadow-2xl">
             <div className="flex shrink-0 items-center justify-between border-b border-zinc-800/80 px-5 py-4">
-              <div>
-                <h3 className="text-sm font-semibold text-zinc-100">Puxar Grupos do WhatsApp</h3>
-                <p className="text-[11px] text-zinc-400">
-                  Instância: {campaign.instance.name}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setImportOpen(false)}
-                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-              >
+              <h3 className="text-sm font-semibold text-zinc-100">Puxar Grupos do WhatsApp</h3>
+              <button type="button" onClick={() => setImportOpen(false)} className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800">
                 <X className="h-4 w-4" />
               </button>
             </div>
-
             <div className="flex shrink-0 items-center gap-2 border-b border-zinc-800/60 px-5 py-3">
-              <div className="relative flex-1">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
-                <input
-                  type="text"
-                  value={remoteSearch}
-                  onChange={(e) => setRemoteSearch(e.target.value)}
-                  placeholder="Filtrar por nome..."
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 py-1.5 pl-8 pr-3 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
-                />
-              </div>
+              <input
+                type="text"
+                value={remoteSearch}
+                onChange={(e) => setRemoteSearch(e.target.value)}
+                placeholder="Filtrar por nome..."
+                className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100"
+              />
               <button
                 type="button"
                 onClick={() =>
@@ -714,30 +722,25 @@ export function CampaignGroupsTab({ campaign, onUpdated, onFeedback }: CampaignG
                       : filteredRemote.map((g) => g.groupJid),
                   )
                 }
-                className="shrink-0 text-xs font-medium text-emerald-400 hover:underline"
+                className="text-xs font-medium text-emerald-400 hover:underline"
               >
-                {selectedJids.length === filteredRemote.length && filteredRemote.length > 0
-                  ? 'Desmarcar'
-                  : 'Marcar todos'}
+                {selectedJids.length === filteredRemote.length && filteredRemote.length > 0 ? 'Desmarcar' : 'Marcar todos'}
               </button>
             </div>
-
             <div className="flex-1 space-y-2 overflow-y-auto p-5">
               {loadingRemote ? (
-                <p className="py-8 text-center text-xs text-zinc-400">Buscando grupos no WhatsApp...</p>
+                <p className="py-8 text-center text-xs text-zinc-400">Buscando grupos...</p>
               ) : filteredRemote.length === 0 ? (
-                <p className="py-8 text-center text-xs text-zinc-500">
-                  Nenhum grupo novo disponível para importar.
-                </p>
+                <p className="py-8 text-center text-xs text-zinc-500">Nenhum grupo novo disponível.</p>
               ) : (
                 filteredRemote.map((g) => {
                   const checked = selectedJids.includes(g.groupJid);
                   return (
                     <label
                       key={g.groupJid}
-                      className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-xs transition hover:border-zinc-700"
+                      className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-xs"
                     >
-                      <div className="flex min-w-0 items-center gap-2.5">
+                      <span className="flex min-w-0 items-center gap-2.5">
                         <input
                           type="checkbox"
                           checked={checked}
@@ -746,124 +749,27 @@ export function CampaignGroupsTab({ campaign, onUpdated, onFeedback }: CampaignG
                               checked ? prev.filter((x) => x !== g.groupJid) : [...prev, g.groupJid],
                             )
                           }
-                          className="h-4 w-4 shrink-0 accent-emerald-500"
+                          className="h-4 w-4 accent-emerald-500"
                         />
                         <span className="truncate font-medium text-zinc-100">{g.name}</span>
-                      </div>
-                      <span className="shrink-0 text-[11px] tabular-nums text-zinc-500">
-                        {g.memberCount} membros
                       </span>
+                      <span className="shrink-0 text-[11px] tabular-nums text-zinc-500">{g.memberCount}</span>
                     </label>
                   );
                 })
               )}
             </div>
-
             <div className="flex shrink-0 justify-end gap-2 border-t border-zinc-800/80 px-5 py-3">
-              <button
-                type="button"
-                onClick={() => setImportOpen(false)}
-                className="rounded-lg border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-xs text-zinc-300"
-              >
-                Cancelar
-              </button>
+              <button type="button" onClick={() => setImportOpen(false)} className="rounded-lg border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-xs text-zinc-300">Cancelar</button>
               <button
                 type="button"
                 disabled={importing || selectedJids.length === 0}
                 onClick={() => void handleConfirmImport()}
-                className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
+                className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 disabled:opacity-50"
               >
                 {importing ? 'Importando...' : `Importar (${selectedJids.length})`}
               </button>
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* Batch Edit Modal */}
-      {editOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#111114] shadow-2xl">
-            <div className="flex shrink-0 items-center justify-between border-b border-zinc-800/80 px-5 py-4">
-              <h3 className="text-sm font-semibold text-zinc-100">
-                Editar Todos os Grupos ({campaign.groups.length})
-              </h3>
-              <button
-                type="button"
-                onClick={() => setEditOpen(false)}
-                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleConfirmBatchEdit} className="flex-1 space-y-4 overflow-y-auto p-5">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-zinc-300">O que alterar?</label>
-                <select
-                  value={editAction}
-                  onChange={(e) => {
-                    setEditAction(e.target.value as 'rename' | 'description' | 'photo');
-                    setEditValue('');
-                  }}
-                  className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
-                >
-                  <option value="rename">Renomear todos (Nome #01, #02...)</option>
-                  <option value="description">Trocar descrição de todos</option>
-                  <option value="photo">Trocar foto de capa de todos</option>
-                </select>
-              </div>
-
-              {editAction === 'photo' ? (
-                <MediaUploadField
-                  kind="image"
-                  label="Nova foto de capa para todos os grupos"
-                  value={editValue}
-                  onChange={(url) => setEditValue(url)}
-                />
-              ) : editAction === 'description' ? (
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-300">Nova descrição</label>
-                  <textarea
-                    rows={4}
-                    required
-                    value={editValue}
-                    onChange={(e) => setEditValue(e.target.value)}
-                    placeholder="Regras e link oficial..."
-                    className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
-                  />
-                </div>
-              ) : (
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-300">Novo nome base</label>
-                  <input
-                    type="text"
-                    required
-                    value={editValue}
-                    onChange={(e) => setEditValue(e.target.value)}
-                    placeholder="Ex: [ABERTO] VIP Abril"
-                    className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
-                  />
-                </div>
-              )}
-
-              <div className="flex justify-end gap-2 border-t border-zinc-800/80 pt-3">
-                <button
-                  type="button"
-                  onClick={() => setEditOpen(false)}
-                  className="rounded-lg border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-xs text-zinc-300"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={editingBatch || !editValue.trim()}
-                  className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
-                >
-                  {editingBatch ? 'Aplicando...' : 'Aplicar em todos'}
-                </button>
-              </div>
-            </form>
           </div>
         </div>
       )}

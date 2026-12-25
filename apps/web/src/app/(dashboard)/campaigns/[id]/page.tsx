@@ -6,35 +6,59 @@ import { useParams } from 'next/navigation';
 import {
   ArrowLeft,
   CalendarClock,
-  Link2,
-  Shield,
-  TrendingUp,
+  Check,
+  ClipboardList,
+  Copy,
+  Download,
+  ExternalLink,
+  Flame,
+  QrCode,
+  Settings,
   Users,
   X,
 } from 'lucide-react';
+import QRCode from 'qrcode';
 import { apiFetch } from '@/lib/api';
+import { copyToClipboard } from '@/lib/format';
 import { CampaignAnalyticsTab } from '@/components/campaigns/CampaignAnalyticsTab';
 import { CampaignGroupsTab } from '@/components/campaigns/CampaignGroupsTab';
-import { CampaignGuardianTab } from '@/components/campaigns/CampaignGuardianTab';
 import { CampaignSchedulerTab } from '@/components/campaigns/CampaignSchedulerTab';
-import { CampaignSmartLinkTab } from '@/components/campaigns/CampaignSmartLinkTab';
+import { CampaignSettingsDrawer } from '@/components/campaigns/CampaignSettingsDrawer';
+import { GroupIdentityDrawer } from '@/components/campaigns/GroupIdentityDrawer';
+import { SurveyBuilderDrawer } from '@/components/campaigns/SurveyBuilderDrawer';
 import type {
   CampaignAnalytics,
   CampaignDetail,
   FunnelOption,
+  ScheduleItem,
 } from '@/components/campaigns/types';
 
-type TabKey = 'overview' | 'groups' | 'scheduler' | 'guardian' | 'analytics';
+type ViewKey = 'timeline' | 'groups' | 'leads';
 
 export default function CampaignDetailPage() {
   const { id } = useParams<{ id: string }>();
-  const [activeTab, setActiveTab] = useState<TabKey>('overview');
+  const [activeView, setActiveView] = useState<ViewKey>('timeline');
   const [campaign, setCampaign] = useState<CampaignDetail | null>(null);
   const [linkedFunnels, setLinkedFunnels] = useState<FunnelOption[]>([]);
   const [availableFunnels, setAvailableFunnels] = useState<FunnelOption[]>([]);
   const [analytics, setAnalytics] = useState<CampaignAnalytics | null>(null);
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Command bar copy / QR popover
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [qrOpen, setQrOpen] = useState(false);
+  const [qrDataUrl, setQrDataUrl] = useState('');
+
+  // Slide-over drawers
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [surveyOpen, setSurveyOpen] = useState(false);
+  const [identityOpen, setIdentityOpen] = useState(false);
+  const [identityOpts, setIdentityOpts] = useState<{
+    phaseTag?: string;
+    groupIds?: string[];
+    editing?: ScheduleItem | null;
+  }>({});
 
   const loadCampaign = useCallback(async () => {
     try {
@@ -53,7 +77,7 @@ export default function CampaignDetailPage() {
     } catch (err) {
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Erro ao carregar campanha.',
+        text: err instanceof Error ? err.message : 'Erro ao carregar lançamento.',
       });
     } finally {
       setLoading(false);
@@ -64,10 +88,25 @@ export default function CampaignDetailPage() {
     void loadCampaign();
   }, [loadCampaign]);
 
+  const primaryLink = campaign?.redirectLinks[0];
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://zap.fluxohub.tech';
+  const smartUrl = primaryLink ? `${origin}/g/${primaryLink.slug}` : '';
+
+  useEffect(() => {
+    if (!qrOpen || !smartUrl) return;
+    QRCode.toDataURL(smartUrl, {
+      width: 240,
+      margin: 2,
+      color: { dark: '#09090b', light: '#ffffff' },
+    })
+      .then(setQrDataUrl)
+      .catch(() => {});
+  }, [qrOpen, smartUrl]);
+
   if (loading) {
     return (
       <div className="rounded-2xl border border-zinc-800/80 bg-[#111114] p-10 text-center text-xs text-zinc-500">
-        Carregando cockpit do lançamento...
+        Carregando painel do lançamento...
       </div>
     );
   }
@@ -87,59 +126,132 @@ export default function CampaignDetailPage() {
     );
   }
 
+  const totalMembers = campaign.groups.reduce((acc, g) => acc + g.memberCount, 0);
+  const totalClicks = Math.max(
+    campaign.redirectLinks.reduce((acc, l) => acc + l.totalClicks, 0),
+    campaign.groups.reduce((acc, g) => acc + g.clickCount, 0),
+  );
   const pendingSchedules = campaign.scheduledActions.filter((s) => s.status === 'pending').length;
-
-  const tabs: Array<{ id: TabKey; label: string; icon: typeof Link2; badge?: number }> = [
-    { id: 'overview', label: 'Visão Geral & Link', icon: Link2 },
-    { id: 'groups', label: 'Grupos', icon: Users, badge: campaign.groups.length },
-    { id: 'scheduler', label: 'Disparos & Cronograma', icon: CalendarClock, badge: pendingSchedules || undefined },
-    { id: 'guardian', label: 'Guardiã & 1x1', icon: Shield },
-    { id: 'analytics', label: 'SuperLeads & Relatórios', icon: TrendingUp },
-  ];
+  const surveyResponses = analytics?.surveyStats?.totalResponses ?? 0;
+  const hotLeads = analytics?.surveyStats?.hotCount ?? 0;
 
   return (
-    <div className="space-y-6">
-      {/* Header / Breadcrumb */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex min-w-0 items-center gap-3">
-          <Link
-            href="/campaigns"
-            aria-label="Voltar para lançamentos"
-            className="shrink-0 rounded-xl border border-zinc-800 bg-[#111114] p-2 text-zinc-400 transition hover:bg-zinc-900 hover:text-zinc-100"
-          >
-            <ArrowLeft className="h-4 w-4" />
-          </Link>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="truncate text-xl font-semibold tracking-tight text-zinc-100">
-                {campaign.name}
-              </h1>
-              <span
-                className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                  campaign.status === 'active'
-                    ? 'bg-emerald-500/15 text-emerald-400'
+    <div className="min-w-0 space-y-5">
+      {/* Sticky Mission Control Command Bar */}
+      <header className="sticky top-0 z-30 -mx-1 rounded-2xl border border-zinc-800/80 bg-[#0d0d10]/95 px-4 py-3 backdrop-blur-md">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex min-w-0 items-center gap-3">
+            <Link
+              href="/campaigns"
+              aria-label="Voltar para lançamentos"
+              className="shrink-0 rounded-xl border border-zinc-800 bg-[#111114] p-2 text-zinc-400 transition hover:bg-zinc-900 hover:text-zinc-100"
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </Link>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="truncate text-lg font-semibold tracking-tight text-zinc-100">
+                  {campaign.name}
+                </h1>
+                <span
+                  className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                    campaign.status === 'active'
+                      ? 'bg-emerald-500/15 text-emerald-400'
+                      : campaign.status === 'finished'
+                        ? 'bg-zinc-800 text-zinc-400'
+                        : 'bg-amber-500/15 text-amber-400'
+                  }`}
+                >
+                  {campaign.status === 'active'
+                    ? 'Ativo'
                     : campaign.status === 'finished'
-                      ? 'bg-zinc-800 text-zinc-400'
-                      : 'bg-amber-500/15 text-amber-400'
-                }`}
-              >
-                {campaign.status === 'active'
-                  ? 'Ativo'
-                  : campaign.status === 'finished'
-                    ? 'Encerrado'
-                    : 'Rascunho'}
-              </span>
+                      ? 'Encerrado'
+                      : 'Rascunho'}
+                </span>
+              </div>
+              <p className="truncate text-[11px] text-zinc-400">
+                {campaign.instance.name} ·{' '}
+                <span className={campaign.instance.status === 'connected' ? 'text-emerald-400' : 'text-amber-400'}>
+                  {campaign.instance.status === 'connected' ? 'WhatsApp online' : 'WhatsApp offline'}
+                </span>
+              </p>
             </div>
-            <p className="mt-0.5 truncate text-xs text-zinc-400">
-              Chip: {campaign.instance.name} ·{' '}
-              {campaign.instance.status === 'connected' ? 'Conectado' : 'Desconectado'} · Virada em{' '}
-              {campaign.maxMembersPerGroup} membros ou {campaign.maxClicksPerGroup} cliques
-            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {smartUrl && (
+              <div className="relative flex items-center gap-1 rounded-xl border border-zinc-800 bg-zinc-950 p-1">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ok = await copyToClipboard(smartUrl);
+                    if (ok) {
+                      setCopiedLink(true);
+                      setTimeout(() => setCopiedLink(false), 1800);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-sky-400 transition hover:bg-zinc-900"
+                >
+                  {copiedLink ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedLink ? 'Link copiado' : 'Copiar Link'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQrOpen((v) => !v)}
+                  className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
+                  title="QR Code"
+                >
+                  <QrCode className="h-3.5 w-3.5" />
+                </button>
+                <a
+                  href={smartUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100"
+                  title="Testar link"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+
+                {qrOpen && (
+                  <div className="absolute right-0 top-full z-40 mt-2 w-60 rounded-2xl border border-zinc-700 bg-[#111114] p-4 shadow-2xl">
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="text-xs font-semibold text-zinc-100">QR Code do Link</span>
+                      <button type="button" onClick={() => setQrOpen(false)} className="text-zinc-500 hover:text-zinc-200">
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    {qrDataUrl && (
+                      <img src={qrDataUrl} alt="QR" className="mx-auto h-44 w-44 rounded-lg bg-white p-1.5" />
+                    )}
+                    <p className="mt-2 truncate text-center font-mono text-[10px] text-zinc-400">{smartUrl}</p>
+                    {qrDataUrl && (
+                      <a
+                        href={qrDataUrl}
+                        download={`qrcode-${primaryLink?.slug || 'link'}.png`}
+                        className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-[11px] font-semibold text-zinc-950"
+                      >
+                        <Download className="h-3 w-3" /> Baixar PNG
+                      </a>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-100 transition hover:bg-zinc-800"
+            >
+              <Settings className="h-3.5 w-3.5 text-emerald-400" />
+              Regras &amp; Guardiã
+            </button>
           </div>
         </div>
-      </div>
+      </header>
 
-      {/* Feedback Toast */}
+      {/* Feedback Banner */}
       {feedback && (
         <div
           className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-xs ${
@@ -149,89 +261,161 @@ export default function CampaignDetailPage() {
           }`}
         >
           <span>{feedback.text}</span>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            className="shrink-0 opacity-70 hover:opacity-100"
-          >
+          <button type="button" onClick={() => setFeedback(null)} className="shrink-0 opacity-70 hover:opacity-100">
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
       )}
 
-      {/* Clean 5-Tab Bar (horizontally scrollable on narrow screens) */}
-      <div className="border-b border-zinc-800/80 pb-3">
-        <div className="flex items-center gap-1 overflow-x-auto rounded-xl border border-zinc-800/80 bg-[#111114] p-1">
-          {tabs.map((tab) => {
-            const Icon = tab.icon;
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-medium transition ${
-                  active
-                    ? 'bg-zinc-800 text-zinc-100'
-                    : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'
-                }`}
-              >
-                <Icon className={`h-3.5 w-3.5 ${active ? 'text-emerald-400' : 'text-zinc-500'}`} />
-                {tab.label}
-                {tab.badge !== undefined && (
-                  <span
-                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
-                      active ? 'bg-emerald-500/20 text-emerald-300' : 'bg-zinc-900 text-zinc-400'
-                    }`}
-                  >
-                    {tab.badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+      {/* 4-KPI Pulse Strip */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div className="min-w-0 rounded-xl border border-zinc-800/80 bg-[#111114] px-4 py-3.5">
+          <p className="text-[11px] text-zinc-500">Leads nos Grupos</p>
+          <p className="mt-1 whitespace-nowrap text-xl font-semibold tabular-nums text-zinc-100">
+            {totalMembers.toLocaleString('pt-BR')}
+          </p>
+          <p className="mt-0.5 text-[10.5px] tabular-nums text-zinc-500">
+            {campaign.groups.length} grupo(s) ativo(s)
+          </p>
+        </div>
+
+        <div className="min-w-0 rounded-xl border border-zinc-800/80 bg-[#111114] px-4 py-3.5">
+          <p className="text-[11px] text-zinc-500">Cliques no Link</p>
+          <p className="mt-1 whitespace-nowrap text-xl font-semibold tabular-nums text-sky-400">
+            {totalClicks.toLocaleString('pt-BR')}
+          </p>
+          <p className="mt-0.5 text-[10.5px] text-zinc-500">
+            {primaryLink?.active ? 'Link em operação' : 'Link pausado'}
+          </p>
+        </div>
+
+        <div className="min-w-0 rounded-xl border border-zinc-800/80 bg-[#111114] px-4 py-3.5">
+          <p className="text-[11px] text-zinc-500">Ações na Fila</p>
+          <p className="mt-1 whitespace-nowrap text-xl font-semibold tabular-nums text-amber-400">
+            {pendingSchedules}
+          </p>
+          <p className="mt-0.5 text-[10.5px] text-zinc-500">
+            {campaign.scheduledActions.length} total no cronograma
+          </p>
+        </div>
+
+        <div className="min-w-0 rounded-xl border border-zinc-800/80 bg-[#111114] px-4 py-3.5">
+          <p className="text-[11px] text-zinc-500">Pesquisa &amp; Quentes</p>
+          <div className="mt-1 flex items-baseline gap-2">
+            <span className="whitespace-nowrap text-xl font-semibold tabular-nums text-zinc-100">
+              {surveyResponses}
+            </span>
+            <span className="inline-flex items-center gap-0.5 text-xs font-semibold tabular-nums text-emerald-400">
+              <Flame className="h-3 w-3" /> {hotLeads}
+            </span>
+          </div>
+          <p className="mt-0.5 text-[10.5px] text-zinc-500">respostas vinculadas</p>
         </div>
       </div>
 
-      {/* Active Tab View */}
-      {activeTab === 'overview' && (
-        <CampaignSmartLinkTab
-          campaign={campaign}
-          onUpdated={loadCampaign}
-          onFeedback={setFeedback}
-          onSwitchTab={setActiveTab}
-        />
-      )}
-      {activeTab === 'groups' && (
-        <CampaignGroupsTab
-          campaign={campaign}
-          onUpdated={loadCampaign}
-          onFeedback={setFeedback}
-        />
-      )}
-      {activeTab === 'scheduler' && (
+      {/* ONLY 3 Clean Views */}
+      <div className="inline-flex flex-wrap gap-1 rounded-xl border border-zinc-800/80 bg-[#111114] p-1">
+        {(
+          [
+            { id: 'timeline', label: 'Linha do Tempo', icon: CalendarClock, badge: pendingSchedules || undefined },
+            { id: 'groups', label: 'Grupos', icon: Users, badge: campaign.groups.length },
+            { id: 'leads', label: 'Leads & Pesquisa', icon: ClipboardList, badge: surveyResponses || undefined },
+          ] as const
+        ).map((view) => {
+          const Icon = view.icon;
+          const active = activeView === view.id;
+          return (
+            <button
+              key={view.id}
+              type="button"
+              onClick={() => setActiveView(view.id)}
+              className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-4 py-2 text-xs font-medium transition ${
+                active ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'
+              }`}
+            >
+              <Icon className={`h-3.5 w-3.5 ${active ? 'text-emerald-400' : 'text-zinc-500'}`} />
+              {view.label}
+              {view.badge !== undefined && (
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
+                    active ? 'bg-emerald-500/20 text-emerald-300' : 'bg-zinc-900 text-zinc-400'
+                  }`}
+                >
+                  {view.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Active View */}
+      {activeView === 'timeline' && (
         <CampaignSchedulerTab
           campaign={campaign}
           onUpdated={loadCampaign}
           onFeedback={setFeedback}
+          onOpenIdentityDrawer={(opts) => {
+            setIdentityOpts({
+              phaseTag: opts?.phaseTag,
+              editing: opts?.editing || null,
+            });
+            setIdentityOpen(true);
+          }}
+          onOpenSurveyDrawer={() => setSurveyOpen(true)}
         />
       )}
-      {activeTab === 'guardian' && (
-        <CampaignGuardianTab
+
+      {activeView === 'groups' && (
+        <CampaignGroupsTab
           campaign={campaign}
-          linkedFunnels={linkedFunnels}
-          availableFunnels={availableFunnels}
           onUpdated={loadCampaign}
           onFeedback={setFeedback}
+          onOpenIdentityDrawer={(opts) => {
+            setIdentityOpts({ groupIds: opts?.groupIds });
+            setIdentityOpen(true);
+          }}
         />
       )}
-      {activeTab === 'analytics' && (
+
+      {activeView === 'leads' && (
         <CampaignAnalyticsTab
           campaign={campaign}
           analytics={analytics}
           onFeedback={setFeedback}
+          onOpenSurveyDrawer={() => setSurveyOpen(true)}
         />
       )}
+
+      {/* Slide-Over Drawers */}
+      <GroupIdentityDrawer
+        open={identityOpen}
+        campaign={campaign}
+        initialPhaseTag={identityOpts.phaseTag}
+        initialSelectedGroupIds={identityOpts.groupIds}
+        editingSchedule={identityOpts.editing}
+        onClose={() => setIdentityOpen(false)}
+        onSaved={loadCampaign}
+        onFeedback={setFeedback}
+      />
+
+      <CampaignSettingsDrawer
+        open={settingsOpen}
+        campaign={campaign}
+        linkedFunnels={linkedFunnels}
+        availableFunnels={availableFunnels}
+        onClose={() => setSettingsOpen(false)}
+        onUpdated={loadCampaign}
+        onFeedback={setFeedback}
+      />
+
+      <SurveyBuilderDrawer
+        open={surveyOpen}
+        campaign={campaign}
+        onClose={() => setSurveyOpen(false)}
+        onSaved={loadCampaign}
+        onFeedback={setFeedback}
+      />
     </div>
   );
 }

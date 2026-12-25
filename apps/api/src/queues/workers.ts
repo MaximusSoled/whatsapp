@@ -11,6 +11,10 @@ import { formatMenuFallbackText, stepFunnelExecution } from '../modules/funnels/
 import { runScheduledAzaMonitor } from '../modules/external/aza-monitor.service.js';
 import { processFollowupTasks } from '../modules/external/followup-tasks.service.js';
 import { pollAutomationGroupCommands } from '../modules/external/group-command.service.js';
+import {
+  applyIdentityPatchToGroup,
+  formatGroupNameFromTemplate,
+} from '../modules/campaigns/group-identity.service.js';
 
 const workerConnections = [
   createBullMqConnection(),
@@ -136,7 +140,7 @@ export const groupOpsWorker = new Worker(
               data: { isClosed: close },
             });
           } else if (action === 'rename' && value) {
-            const newName = `${value} #${String(i + 1).padStart(2, '0')}`;
+            const newName = formatGroupNameFromTemplate(value, group, campaign.name, i + 1);
             await provider.updateGroupName(campaign.instance.apiToken, group.groupJid, newName);
             await prisma.whatsappGroup.update({
               where: { id: group.id },
@@ -159,7 +163,7 @@ export const groupOpsWorker = new Worker(
   { connection: workerConnections[0] as never },
 );
 
-// 2. Meteoric Launch Scheduler Worker
+// 2. Launch Phase Scheduler Worker
 export const schedulerWorker = new Worker(
   'scheduler',
   async (job) => {
@@ -207,7 +211,9 @@ export const schedulerWorker = new Worker(
       const mediaFileUrl = String(payload.fileUrl || payload.photoUrl || '');
       const needsMedia =
         (action.actionType === 'send_message' && msgType !== 'text' && msgType !== 'poll' && msgType !== 'menu') ||
-        (action.actionType === 'update_meta' && (payload.metaKind === 'photo' || Boolean(payload.photoUrl)));
+        (action.actionType === 'update_meta' &&
+          (payload.metaKind === 'photo' || payload.metaKind === 'bundle' || Boolean(payload.photoUrl)) &&
+          Boolean(payload.photoUrl || payload.fileUrl));
 
       const resolvedMedia =
         needsMedia && mediaFileUrl ? await resolveMediaForProvider(mediaFileUrl) : null;
@@ -221,20 +227,36 @@ export const schedulerWorker = new Worker(
             await prisma.whatsappGroup.update({ where: { id: group.id }, data: { isClosed: close } });
           } else if (action.actionType === 'update_meta') {
             const metaKind = String(payload.metaKind || '');
-            const namePrefix = String(payload.namePrefix || '').trim();
+            const rawNameTemplate = String(payload.nameTemplate || payload.namePrefix || '').trim();
             const description = String(payload.description || '').trim();
+            const followUpText = String(payload.followUpText || '').trim();
+            const groupAccessRaw = String(payload.groupAccess || 'keep');
+            const groupAccess =
+              groupAccessRaw === 'open' || groupAccessRaw === 'close' ? groupAccessRaw : 'keep';
 
-            if (namePrefix && (metaKind === 'rename' || !metaKind)) {
-              const newName = `${namePrefix} #${String(i + 1).padStart(2, '0')}`;
-              await provider.updateGroupName(token, group.groupJid, newName);
-              await prisma.whatsappGroup.update({ where: { id: group.id }, data: { name: newName } });
-            }
-            if (description && (metaKind === 'description' || !metaKind)) {
-              await provider.updateGroupDescription(token, group.groupJid, description);
-            }
-            if (resolvedMedia?.source && (metaKind === 'photo' || (!metaKind && payload.photoUrl))) {
-              await provider.updateGroupPhoto(token, group.groupJid, resolvedMedia.source);
-            }
+            const shouldApplyName = Boolean(rawNameTemplate) && (!metaKind || metaKind === 'rename' || metaKind === 'bundle');
+            const shouldApplyDesc = Boolean(description) && (!metaKind || metaKind === 'description' || metaKind === 'bundle');
+            const shouldApplyPhoto = Boolean(resolvedMedia?.source) && (!metaKind || metaKind === 'photo' || metaKind === 'bundle');
+            const shouldApplyAccess = metaKind === 'bundle' && groupAccess !== 'keep';
+            const shouldSendFollowUp = Boolean(followUpText) && (!metaKind || metaKind === 'bundle');
+
+            await applyIdentityPatchToGroup({
+              provider,
+              token,
+              group,
+              campaignName: action.campaign.name,
+              fallbackIndex: i + 1,
+              patch: {
+                nameTemplate: shouldApplyName ? rawNameTemplate : undefined,
+                description: shouldApplyDesc ? description : undefined,
+                groupAccess: shouldApplyAccess ? groupAccess : 'keep',
+                followUpText: shouldSendFollowUp ? followUpText : undefined,
+              },
+              resolvedPhotoSource: shouldApplyPhoto ? resolvedMedia?.source : null,
+              onPersistGroupUpdate: async (groupId, data) => {
+                await prisma.whatsappGroup.update({ where: { id: groupId }, data });
+              },
+            });
           } else if (action.actionType === 'send_message') {
             const rawText = String(payload.text || '');
             const renderedText = renderMessageTemplate(rawText, {
