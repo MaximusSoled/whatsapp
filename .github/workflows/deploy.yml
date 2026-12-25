@@ -58,6 +58,14 @@ jobs:
             docker compose --profile prod up -d --build
             docker compose --profile prod up -d --force-recreate --no-deps api worker
             docker compose --profile prod restart caddy
+            printf '%s\n' \
+              'ALTER TABLE "campaigns" ADD COLUMN IF NOT EXISTS "identity_presets" JSONB;' \
+              'ALTER TABLE "campaigns" ADD COLUMN IF NOT EXISTS "survey_slug" TEXT;' \
+              'ALTER TABLE "campaigns" ADD COLUMN IF NOT EXISTS "survey_config" JSONB;' \
+              'CREATE UNIQUE INDEX IF NOT EXISTS "campaigns_survey_slug_key" ON "campaigns"("survey_slug");' \
+              'ALTER TABLE "contacts" ADD COLUMN IF NOT EXISTS "lead_score" INTEGER NOT NULL DEFAULT 0;' \
+              'CREATE INDEX IF NOT EXISTS "contacts_lead_score_idx" ON "contacts"("lead_score");' \
+              | docker exec -i whatsapp_api npx prisma db execute --stdin --schema=prisma/schema.prisma
             docker exec whatsapp_api npx prisma db push --schema=prisma/schema.prisma
             for i in 1 2 3 4 5 6; do
               if curl -fsS http://127.0.0.1:3333/health >/dev/null; then
