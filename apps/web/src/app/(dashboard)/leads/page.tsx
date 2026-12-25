@@ -36,6 +36,7 @@ interface LeadRow {
   ltvCents: number;
   tags: string[];
   customFields?: Record<string, unknown> | null;
+  metadata?: Record<string, unknown> | null;
   lastEventAt?: string | null;
   createdAt: string;
   _count: { events: number; funnelExecutions: number };
@@ -75,11 +76,11 @@ const KANBAN_COLUMNS: readonly KanbanColumn[] = [
   {
     id: 'in_funnel',
     title: 'Em Funil 1x1',
-    barClass: 'bg-violet-500',
-    dotClass: 'bg-violet-400',
-    badgeClass: 'text-violet-300 bg-violet-500/15 border-violet-500/25',
-    dropRingClass: 'border-violet-500/70 ring-1 ring-violet-500/40',
-    dropBgClass: 'bg-violet-500/[0.04]',
+    barClass: 'bg-teal-500',
+    dotClass: 'bg-teal-400',
+    badgeClass: 'text-teal-300 bg-teal-500/15 border-teal-500/25',
+    dropRingClass: 'border-teal-500/70 ring-1 ring-teal-500/40',
+    dropBgClass: 'bg-teal-500/[0.04]',
   },
   {
     id: 'pending_pay',
@@ -732,7 +733,7 @@ export default function LeadsPage() {
                             </span>
                           )}
                           {lead.fbclid && (
-                            <span className="rounded bg-indigo-500/10 px-1.5 py-0.5 text-[10px] text-indigo-400">
+                            <span className="rounded bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-300">
                               fbclid
                             </span>
                           )}
@@ -765,7 +766,14 @@ export default function LeadsPage() {
                       </td>
 
                       <td className="px-4 py-3 text-xs font-medium text-emerald-400">
-                        {lead.ltvCents > 0 ? formatBRL(lead.ltvCents) : '—'}
+                        <div>{lead.ltvCents > 0 ? formatBRL(lead.ltvCents) : '—'}</div>
+                        {(typeof lead.metadata?.produto === 'string' || typeof lead.metadata?.plataforma === 'string') && (
+                          <div className="max-w-[160px] truncate text-[10px] font-normal text-zinc-400">
+                            {[lead.metadata?.produto, lead.metadata?.plataforma]
+                              .filter((v): v is string => typeof v === 'string' && Boolean(v))
+                              .join(' · ')}
+                          </div>
+                        )}
                       </td>
 
                       <td className="px-4 py-3 text-right">

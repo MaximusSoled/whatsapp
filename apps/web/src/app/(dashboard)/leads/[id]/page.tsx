@@ -19,6 +19,10 @@ import {
   StickyNote,
   Globe,
   Play,
+  CreditCard,
+  RotateCcw,
+  ArrowRightLeft,
+  ExternalLink,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 
@@ -36,6 +40,24 @@ interface LeadEventItem {
   url?: string | null;
   metadata?: Record<string, unknown> | null;
   createdAt: string;
+}
+
+interface PurchaseRecord {
+  id: string;
+  transactionId?: string;
+  provider: string;
+  providerLabel?: string;
+  eventType: string;
+  status: string;
+  productName?: string;
+  offerName?: string;
+  amountCents?: number;
+  amountFormatted?: string;
+  paymentMethod?: string;
+  installments?: number;
+  coupon?: string;
+  isSimulation?: boolean;
+  updatedAt: string;
 }
 
 interface LeadDetail {
@@ -57,6 +79,7 @@ interface LeadDetail {
   ltvCents: number;
   tags: string[];
   customFields?: Record<string, unknown> | null;
+  metadata?: Record<string, unknown> | null;
   createdAt: string;
   lastEventAt?: string | null;
   events: LeadEventItem[];
@@ -73,6 +96,30 @@ interface FunnelOption {
   name: string;
 }
 
+const STAGE_OPTIONS = [
+  { id: 'new', label: 'Novo Lead' },
+  { id: 'in_funnel', label: 'Em Funil 1x1' },
+  { id: 'pending_pay', label: 'PIX / Boleto' },
+  { id: 'abandoned', label: 'Carrinho Abandonado' },
+  { id: 'buyer', label: 'Comprador' },
+] as const;
+
+function getPurchaseBadgeClass(eventType: string): string {
+  switch (eventType) {
+    case 'purchase_approved':
+      return 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300';
+    case 'pix_pending':
+      return 'border-amber-500/30 bg-amber-500/10 text-amber-300';
+    case 'boleto_pending':
+      return 'border-orange-500/30 bg-orange-500/10 text-orange-300';
+    case 'abandoned_cart':
+    case 'purchase_refunded':
+      return 'border-rose-500/30 bg-rose-500/10 text-rose-300';
+    default:
+      return 'border-zinc-700 bg-zinc-800 text-zinc-300';
+  }
+}
+
 export default function LeadProfilePage() {
   const { id } = useParams<{ id: string }>();
   const [lead, setLead] = useState<LeadDetail | null>(null);
@@ -82,6 +129,7 @@ export default function LeadProfilePage() {
   const [noteText, setNoteText] = useState('');
   const [editingName, setEditingName] = useState('');
   const [editingEmail, setEditingEmail] = useState('');
+  const [editingStage, setEditingStage] = useState('new');
   const [msg, setMsg] = useState('');
 
   async function loadLead() {
@@ -92,6 +140,13 @@ export default function LeadProfilePage() {
     setFunnels(res.availableFunnels || []);
     setEditingName(res.lead.name || '');
     setEditingEmail(res.lead.email || '');
+    const stageVal =
+      res.lead.customFields && typeof res.lead.customFields.crmStage === 'string'
+        ? res.lead.customFields.crmStage
+        : res.lead.ltvCents > 0
+          ? 'buyer'
+          : 'new';
+    setEditingStage(stageVal);
     if (!selectedFunnelId && res.availableFunnels?.length) {
       setSelectedFunnelId(res.availableFunnels[0].id);
     }
@@ -108,9 +163,11 @@ export default function LeadProfilePage() {
       body: JSON.stringify({
         name: editingName.trim() || null,
         email: editingEmail.trim() || null,
+        stage: editingStage,
       }),
     });
     setMsg('Dados da ficha atualizados!');
+    setTimeout(() => setMsg(''), 2500);
     await loadLead();
   }
 
@@ -154,6 +211,7 @@ export default function LeadProfilePage() {
       body: JSON.stringify({ funnelId: selectedFunnelId }),
     });
     setMsg('Funil disparado para este lead!');
+    setTimeout(() => setMsg(''), 2500);
     await loadLead();
   }
 
@@ -167,18 +225,23 @@ export default function LeadProfilePage() {
         return <MousePointerClick className="h-3.5 w-3.5 text-sky-400" />;
       case 'group_join':
       case 'group_leave':
-        return <Users className="h-3.5 w-3.5 text-violet-400" />;
+        return <Users className="h-3.5 w-3.5 text-teal-400" />;
       case 'message_received':
         return <MessageSquare className="h-3.5 w-3.5 text-emerald-400" />;
       case 'funnel_started':
       case 'funnel_completed':
         return <GitBranch className="h-3.5 w-3.5 text-amber-400" />;
+      case 'stage_changed':
+        return <ArrowRightLeft className="h-3.5 w-3.5 text-sky-400" />;
       case 'purchase_approved':
         return <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />;
+      case 'purchase_refunded':
+      case 'subscription_canceled':
+        return <RotateCcw className="h-3.5 w-3.5 text-rose-400" />;
       case 'pix_pending':
       case 'abandoned_cart':
       case 'boleto_pending':
-        return <ShoppingCart className="h-3.5 w-3.5 text-rose-400" />;
+        return <ShoppingCart className="h-3.5 w-3.5 text-amber-400" />;
       default:
         return <StickyNote className="h-3.5 w-3.5 text-zinc-400" />;
     }
@@ -186,22 +249,26 @@ export default function LeadProfilePage() {
 
   if (!lead) return <p className="text-sm text-zinc-500">Carregando ficha do lead...</p>;
 
+  const purchases = Array.isArray(lead.metadata?.purchases)
+    ? (lead.metadata.purchases as PurchaseRecord[])
+    : [];
+
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-6">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
+        <div className="flex min-w-0 items-center gap-3">
           <Link
             href="/leads"
-            className="rounded-lg border border-zinc-800 bg-[#111113] p-2 text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
+            className="shrink-0 rounded-lg border border-zinc-800 bg-[#111113] p-2 text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
           >
             <ArrowLeft className="h-4 w-4" />
           </Link>
-          <div className="flex h-10 w-10 items-center justify-center rounded-full border border-zinc-800 bg-[#111113] text-sm font-semibold text-zinc-100">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-zinc-800 bg-[#111113] text-sm font-semibold text-zinc-100">
             {(lead.name || lead.phone).slice(0, 2).toUpperCase()}
           </div>
-          <div>
-            <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
+          <div className="min-w-0">
+            <h1 className="truncate text-xl font-semibold tracking-tight text-zinc-100">
               {lead.name || 'Lead sem nome'}
             </h1>
             <p className="font-mono text-xs text-zinc-500">
@@ -210,9 +277,8 @@ export default function LeadProfilePage() {
           </div>
         </div>
 
-        {/* Quick Funnel Trigger */}
         {funnels.length > 0 && (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <select
               value={selectedFunnelId}
               onChange={(e) => setSelectedFunnelId(e.target.value)}
@@ -242,9 +308,8 @@ export default function LeadProfilePage() {
 
       {/* 2-Column 360 Profile Layout */}
       <div className="grid gap-6 lg:grid-cols-12">
-        {/* Left Column: Profile, Tags, Attribution/UTM */}
-        <div className="space-y-5 lg:col-span-4">
-          {/* Dados Básicos */}
+        {/* Left Column */}
+        <div className="min-w-0 space-y-5 lg:col-span-4">
           <form
             onSubmit={handleSaveProfile}
             className="space-y-3 rounded-xl border border-zinc-800/80 bg-[#111113] p-5"
@@ -259,7 +324,7 @@ export default function LeadProfilePage() {
                 value={editingName}
                 onChange={(e) => setEditingName(e.target.value)}
                 placeholder="Nome do lead"
-                className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100 focus:border-zinc-700 focus:outline-none"
+                className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100"
               />
             </div>
             <div>
@@ -271,9 +336,23 @@ export default function LeadProfilePage() {
                   value={editingEmail}
                   onChange={(e) => setEditingEmail(e.target.value)}
                   placeholder="email@exemplo.com"
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 py-1.5 pl-8 pr-3 text-xs text-zinc-100 focus:border-zinc-700 focus:outline-none"
+                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 py-1.5 pl-8 pr-3 text-xs text-zinc-100"
                 />
               </div>
+            </div>
+            <div>
+              <label className="text-[11px] text-zinc-500">Etapa no Kanban CRM</label>
+              <select
+                value={editingStage}
+                onChange={(e) => setEditingStage(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100"
+              >
+                {STAGE_OPTIONS.map((st) => (
+                  <option key={st.id} value={st.id}>
+                    {st.label}
+                  </option>
+                ))}
+              </select>
             </div>
             <div className="flex items-center justify-between pt-1 text-[11px] text-zinc-500">
               <span className="flex items-center gap-1">
@@ -319,11 +398,11 @@ export default function LeadProfilePage() {
                 value={newTag}
                 onChange={(e) => setNewTag(e.target.value)}
                 placeholder="Nova tag (ex: vip, quente)"
-                className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-700 focus:outline-none"
+                className="min-w-0 flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-600"
               />
               <button
                 type="submit"
-                className="rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-700"
+                className="shrink-0 rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-700"
               >
                 <Plus className="h-3.5 w-3.5" />
               </button>
@@ -373,10 +452,15 @@ export default function LeadProfilePage() {
                 {lead.funnelExecutions.map((exec) => (
                   <div
                     key={exec.id}
-                    className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs"
+                    className="flex items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs"
                   >
-                    <span className="font-medium text-zinc-200">{exec.funnel.name}</span>
-                    <span className="rounded border border-zinc-800 bg-[#111113] px-2 py-0.5 text-[10px] text-zinc-400">
+                    <Link
+                      href={`/funnels/${exec.funnel.id}`}
+                      className="truncate font-medium text-zinc-200 hover:text-emerald-400"
+                    >
+                      {exec.funnel.name}
+                    </Link>
+                    <span className="shrink-0 rounded border border-zinc-800 bg-[#111113] px-2 py-0.5 text-[10px] text-zinc-400">
                       {exec.status}
                     </span>
                   </div>
@@ -386,23 +470,95 @@ export default function LeadProfilePage() {
           </div>
         </div>
 
-        {/* Right Column: Lead Journey Timeline */}
-        <div className="space-y-5 lg:col-span-8">
+        {/* Right Column */}
+        <div className="min-w-0 space-y-5 lg:col-span-8">
+          {/* Dedicated Purchase History Card */}
+          <div className="rounded-xl border border-zinc-800/80 bg-[#111113] p-5">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CreditCard className="h-4 w-4 text-emerald-400" />
+                <h2 className="text-sm font-semibold text-zinc-100">
+                  Histórico de Compras &amp; Pagamentos ({purchases.length})
+                </h2>
+              </div>
+              <Link
+                href="/integrations"
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-300 hover:underline"
+              >
+                Integrações <ExternalLink className="h-3 w-3" />
+              </Link>
+            </div>
+
+            {purchases.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-zinc-800 bg-zinc-950/60 px-4 py-5 text-center text-xs text-zinc-500">
+                Nenhuma compra, PIX ou carrinho registrado para este lead ainda.
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {purchases.map((p) => (
+                  <div
+                    key={p.id}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800/80 bg-zinc-950 px-3.5 py-3 text-xs"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-zinc-100">
+                          {p.productName || 'Produto não informado'}
+                        </span>
+                        <span className="rounded border border-zinc-800 bg-[#111113] px-1.5 py-0.5 text-[10px] font-medium text-zinc-300">
+                          {p.providerLabel || p.provider}
+                        </span>
+                        {p.isSimulation && (
+                          <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[9.5px] text-sky-300">
+                            Simulação
+                          </span>
+                        )}
+                      </div>
+                      <p className="font-mono text-[10.5px] text-zinc-500">
+                        {[
+                          p.paymentMethod,
+                          p.installments && p.installments > 1 ? `${p.installments}x` : null,
+                          p.transactionId ? `Pedido: ${p.transactionId}` : null,
+                          new Date(p.updatedAt).toLocaleString('pt-BR'),
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </p>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-2.5">
+                      {p.amountFormatted && (
+                        <span className="font-mono text-sm font-semibold text-emerald-400">
+                          {p.amountFormatted}
+                        </span>
+                      )}
+                      <span
+                        className={`rounded border px-2 py-0.5 text-[10.5px] font-medium ${getPurchaseBadgeClass(p.eventType)}`}
+                      >
+                        {p.status}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           {/* Add Note */}
           <form
             onSubmit={handleAddNote}
-            className="flex gap-2 rounded-xl border border-zinc-800/80 bg-[#111113] p-4"
+            className="flex flex-wrap gap-2 rounded-xl border border-zinc-800/80 bg-[#111113] p-4 sm:flex-nowrap"
           >
             <input
               type="text"
               value={noteText}
               onChange={(e) => setNoteText(e.target.value)}
               placeholder="Adicionar observação manual na ficha do lead..."
-              className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-700 focus:outline-none"
+              className="min-w-0 flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600"
             />
             <button
               type="submit"
-              className="rounded-lg border border-zinc-700 bg-zinc-800 px-4 py-2 text-xs font-medium text-zinc-100 hover:bg-zinc-700"
+              className="shrink-0 rounded-lg border border-zinc-700 bg-zinc-800 px-4 py-2 text-xs font-medium text-zinc-100 hover:bg-zinc-700"
             >
               Registrar Nota
             </button>
@@ -410,7 +566,7 @@ export default function LeadProfilePage() {
 
           {/* Timeline */}
           <div className="rounded-xl border border-zinc-800/80 bg-[#111113] p-5">
-            <div className="mb-4 flex items-center justify-between">
+            <div className="mb-4 flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-zinc-100">
                 Caminho &amp; Linha do Tempo ({lead.events.length} eventos)
               </h2>
@@ -425,54 +581,79 @@ export default function LeadProfilePage() {
               </p>
             ) : (
               <div className="relative space-y-4 pl-6 before:absolute before:bottom-2 before:left-[11px] before:top-2 before:w-px before:bg-zinc-800">
-                {lead.events.map((ev) => (
-                  <div key={ev.id} className="relative">
-                    <div className="absolute -left-6 top-1 flex h-6 w-6 items-center justify-center rounded-full border border-zinc-800 bg-zinc-950">
-                      {getEventIcon(ev.eventType)}
-                    </div>
+                {lead.events.map((ev) => {
+                  const evMeta = ev.metadata || {};
+                  const productLabel =
+                    typeof evMeta.productName === 'string' ? evMeta.productName : undefined;
+                  const valueLabel =
+                    typeof evMeta.amountFormatted === 'string' ? evMeta.amountFormatted : undefined;
+                  const platformLabel =
+                    typeof evMeta.plataforma === 'string' ? evMeta.plataforma : undefined;
 
-                    <div className="rounded-lg border border-zinc-800/80 bg-zinc-950 p-3.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs font-medium text-zinc-100">{ev.title}</span>
-                        <span className="text-[11px] text-zinc-500">
-                          {new Date(ev.createdAt).toLocaleString('pt-BR')}
-                        </span>
+                  return (
+                    <div key={ev.id} className="relative">
+                      <div className="absolute -left-6 top-1 flex h-6 w-6 items-center justify-center rounded-full border border-zinc-800 bg-zinc-950">
+                        {getEventIcon(ev.eventType)}
                       </div>
 
-                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                        <span className="rounded border border-zinc-800 bg-[#111113] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
-                          {ev.eventType}
-                        </span>
-                        {ev.utmSource && (
-                          <span className="rounded bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-400">
-                            utm_source: {ev.utmSource}
+                      <div className="rounded-lg border border-zinc-800/80 bg-zinc-950 p-3.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-zinc-100">{ev.title}</span>
+                          <span className="text-[11px] text-zinc-500">
+                            {new Date(ev.createdAt).toLocaleString('pt-BR')}
                           </span>
-                        )}
-                        {ev.utmCampaign && (
-                          <span className="rounded bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-400">
-                            utm_campaign: {ev.utmCampaign}
+                        </div>
+
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          <span className="rounded border border-zinc-800 bg-[#111113] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
+                            {ev.eventType}
                           </span>
-                        )}
-                        {ev.fbclid && (
-                          <span className="rounded bg-indigo-500/10 px-1.5 py-0.5 text-[10px] text-indigo-400">
-                            fbclid
-                          </span>
-                        )}
-                        {ev.gclid && (
-                          <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-400">
-                            gclid
-                          </span>
+                          {platformLabel && (
+                            <span className="rounded bg-teal-500/10 px-1.5 py-0.5 text-[10px] text-teal-300">
+                              {platformLabel}
+                            </span>
+                          )}
+                          {productLabel && (
+                            <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-200">
+                              {productLabel}
+                            </span>
+                          )}
+                          {valueLabel && (
+                            <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+                              {valueLabel}
+                            </span>
+                          )}
+                          {ev.utmSource && (
+                            <span className="rounded bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-400">
+                              utm_source: {ev.utmSource}
+                            </span>
+                          )}
+                          {ev.utmCampaign && (
+                            <span className="rounded bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-400">
+                              utm_campaign: {ev.utmCampaign}
+                            </span>
+                          )}
+                          {ev.fbclid && (
+                            <span className="rounded bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-300">
+                              fbclid
+                            </span>
+                          )}
+                          {ev.gclid && (
+                            <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-400">
+                              gclid
+                            </span>
+                          )}
+                        </div>
+
+                        {ev.url && (
+                          <p className="mt-1.5 truncate font-mono text-[10px] text-zinc-500">
+                            {ev.url}
+                          </p>
                         )}
                       </div>
-
-                      {ev.url && (
-                        <p className="mt-1.5 truncate font-mono text-[10px] text-zinc-500">
-                          {ev.url}
-                        </p>
-                      )}
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   computeSmartDelayMs,
+  evaluateConditionNode,
   formatMenuFallbackText,
   pickRandomizerHandle,
   resolveNextNodeId,
@@ -23,12 +24,92 @@ describe('FunnelEngine', () => {
     assert.equal(resolveNextNodeId(node, edges, 'Agora não'), 'node_no');
   });
 
+  it('evaluates rich purchase, LTV, CRM stage, UTM, and AND/OR rules', () => {
+    const buyerContact = {
+      name: 'Maria Silva',
+      email: 'maria@exemplo.com',
+      tags: ['vip', 'comprador'],
+      ltvCents: 149700,
+      utmSource: 'meta_ads',
+      customFields: { crmStage: 'buyer', plano: 'Pro' },
+      metadata: { produto: 'Mentoria Escala Pro', plataforma: 'Hotmart' },
+    };
+
+    assert.equal(
+      evaluateConditionNode(
+        {
+          id: 'c1',
+          type: 'condition',
+          data: {
+            combinator: 'AND',
+            rules: [
+              { field: 'is_buyer', operator: 'is_true' },
+              { field: 'ltv_reais', operator: 'gte', value: '1000' },
+              { field: 'produto', operator: 'contains', value: 'mentoria' },
+              { field: 'plataforma', operator: 'equals', value: 'hotmart' },
+              { field: 'crm_stage', operator: 'equals', value: 'buyer' },
+              { field: 'utm_source', operator: 'equals', value: 'meta_ads' },
+            ],
+          },
+        },
+        buyerContact,
+        {},
+      ),
+      true,
+    );
+
+    assert.equal(
+      evaluateConditionNode(
+        {
+          id: 'c2',
+          type: 'condition',
+          data: {
+            combinator: 'AND',
+            rules: [
+              { field: 'ltv_reais', operator: 'lt', value: '500' },
+            ],
+          },
+        },
+        buyerContact,
+        {},
+      ),
+      false,
+    );
+
+    assert.equal(
+      evaluateConditionNode(
+        {
+          id: 'c3',
+          type: 'condition',
+          data: {
+            combinator: 'OR',
+            rules: [
+              { field: 'email', operator: 'not_filled' },
+              { field: 'last_reply', operator: 'not_contains', value: 'cancelar' },
+            ],
+          },
+        },
+        buyerContact,
+        { lastReply: 'Quero saber mais!' },
+      ),
+      true,
+    );
+  });
+
   it('shifts Smart Delay to next allowed window hour when falling at night', () => {
     // 23:00 BRT = 02:00 UTC next day
     const lateNightUtc = new Date('2026-12-05T02:00:00Z');
     const delayMs = computeSmartDelayMs(3600, 8, 21, lateNightUtc, -3);
     // 23:00 BRT + 1h = 00:00 BRT -> shifted to 08:00 BRT (9h from 23:00 BRT)
     assert.equal(delayMs, 9 * 3600 * 1000);
+  });
+
+  it('shifts Smart Delay over weekend to Monday 08:00 BRT when skipWeekends is true', () => {
+    // Friday 2026-12-04 20:00 BRT = 2026-12-04 23:00 UTC
+    // +12h -> Saturday 2026-12-05 08:00 BRT -> shifted to Monday 2026-12-07 08:00 BRT (60h total)
+    const fridayNightUtc = new Date('2026-12-04T23:00:00Z');
+    const delayMs = computeSmartDelayMs(12 * 3600, 8, 20, fridayNightUtc, -3, true);
+    assert.equal(delayMs, 60 * 3600 * 1000);
   });
 
   it('picks randomizer A/B handle deterministically by threshold', () => {

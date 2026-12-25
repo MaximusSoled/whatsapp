@@ -183,13 +183,28 @@ export async function trackLeadEvent(input: TrackEventInput) {
       }
     }
   } else if (contactId) {
-    await prisma.contact.update({
-      where: { id: contactId },
-      data: {
-        ...(input.ltvAddCents ? { ltvCents: { increment: input.ltvAddCents } } : {}),
-        lastEventAt: new Date(),
-      },
-    }).catch(() => {});
+    const existing = await prisma.contact.findUnique({ where: { id: contactId } }).catch(() => null);
+    if (existing) {
+      await prisma.contact.update({
+        where: { id: contactId },
+        data: {
+          ...(input.name && !existing.name ? { name: input.name } : {}),
+          ...(input.email && !existing.email ? { email: input.email } : {}),
+          ...(input.origin && !existing.origin ? { origin: input.origin } : {}),
+          ...(t.utmSource && !existing.utmSource ? { utmSource: t.utmSource } : {}),
+          ...(t.utmMedium && !existing.utmMedium ? { utmMedium: t.utmMedium } : {}),
+          ...(t.utmCampaign && !existing.utmCampaign ? { utmCampaign: t.utmCampaign } : {}),
+          ...(t.utmContent && !existing.utmContent ? { utmContent: t.utmContent } : {}),
+          ...(t.utmTerm && !existing.utmTerm ? { utmTerm: t.utmTerm } : {}),
+          ...(t.fbclid && !existing.fbclid ? { fbclid: t.fbclid } : {}),
+          ...(t.gclid && !existing.gclid ? { gclid: t.gclid } : {}),
+          ...(t.referrer && !existing.referrer ? { referrer: t.referrer } : {}),
+          ...(t.landingUrl && !existing.landingUrl ? { landingUrl: t.landingUrl } : {}),
+          ...(input.ltvAddCents ? { ltvCents: { increment: input.ltvAddCents } } : {}),
+          lastEventAt: new Date(),
+        },
+      }).catch(() => {});
+    }
   }
 
   return prisma.leadEvent.create({

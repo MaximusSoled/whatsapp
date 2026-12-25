@@ -9,6 +9,7 @@ const PROTECTED_PREFIXES = [
   '/instances',
   '/leads',
   '/tasks',
+  '/integrations',
 ];
 
 export function middleware(request: NextRequest) {
@@ -38,5 +39,6 @@ export const config = {
     '/instances/:path*',
     '/leads/:path*',
     '/tasks/:path*',
+    '/integrations/:path*',
   ],
 };

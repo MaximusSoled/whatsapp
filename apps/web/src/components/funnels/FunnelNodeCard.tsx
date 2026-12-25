@@ -6,7 +6,6 @@ import {
   Zap,
   Mic,
   Image as ImageIcon,
-  Video,
   FileText,
   Clock,
   Hourglass,
@@ -15,14 +14,15 @@ import {
   Tag,
   Link2,
   Globe,
-  ListChecks,
   CheckCheck,
   Play,
   Reply,
   CheckCircle2,
   XCircle,
   AlertCircle,
+  Users,
 } from 'lucide-react';
+import { formatDurationPtBr, TRIGGER_MAP } from './funnel-catalog';
 
 export interface ContentStepItem {
   id: string;
@@ -56,16 +56,20 @@ export interface CustomNodeData extends Record<string, unknown> {
   seconds?: number;
   windowStartHour?: number;
   windowEndHour?: number;
+  skipWeekends?: boolean;
   timeoutSeconds?: number;
   splitPercent?: number;
   targetFunnelId?: string;
+  targetFunnelName?: string;
   webhookUrl?: string;
+  authHeader?: string;
   campaignId?: string;
-  groupAction?: 'send_message' | 'open_group' | 'close_group';
-  mentionAll?: boolean;
+  groupAction?: 'send_message' | 'open_group' | 'close_group' | 'remove_lead';
   triggerType?: string;
   triggerKey?: string;
   triggerTargetLabel?: string;
+  productFilter?: string;
+  checkoutConnected?: boolean;
   expectedReply?: string;
   tag?: string;
   choices?: string[];
@@ -75,12 +79,17 @@ export interface CustomNodeData extends Record<string, unknown> {
 function WhatsAppTextBubble({ text }: { text: string }) {
   const formatted = (text || '')
     .replace(/\{([^|}]+)\|[^}]+\}/g, '$1')
-    .replace(/\{\{nome\}\}/gi, 'Maria')
-    .replace(/\{\{primeiro_nome\}\}/gi, 'Maria');
+    .replace(/\{\{nome\}\}/gi, 'Maria Silva')
+    .replace(/\{\{primeiro_nome\}\}/gi, 'Maria')
+    .replace(/\{\{produto\}\}/gi, 'Mentoria Pro')
+    .replace(/\{\{valor\}\}/gi, 'R$ 497,00')
+    .replace(/\{\{plataforma\}\}/gi, 'Hotmart')
+    .replace(/\{\{pix_copia_cola\}\}/gi, '00020126580014BR.GOV...')
+    .replace(/\{\{checkout_url\}\}/gi, 'https://pay.exemplo.com/...');
 
   return (
     <div className="ml-3 rounded-lg rounded-tr-none bg-[#005c4b] px-3 py-2 text-[#e9edef] shadow-sm">
-      <p className="whitespace-pre-wrap text-[11.5px] leading-relaxed line-clamp-4">
+      <p className="line-clamp-4 whitespace-pre-wrap text-[11.5px] leading-relaxed">
         {formatted || 'Digite sua mensagem...'}
       </p>
       <div className="mt-1 flex items-center justify-end gap-1 text-[9.5px] text-[#8696a0]">
@@ -145,7 +154,7 @@ function WhatsAppImageBubble({
           <span className="text-[10px]">Anexar imagem</span>
         </div>
       )}
-      <div className="px-2 pt-1 pb-0.5">
+      <div className="px-2 pb-0.5 pt-1">
         {caption && <p className="text-[11px] leading-snug text-[#e9edef]">{caption}</p>}
         <div className="flex items-center justify-end gap-1 text-[9.5px] text-[#8696a0]">
           <span>agora</span>
@@ -197,35 +206,29 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
   const items = Array.isArray(nodeData.items) ? nodeData.items : [];
   const menuChoices = Array.isArray(nodeData.choices) ? nodeData.choices : [];
 
-  // Starting Step Card (WhatsApp Launch Trigger)
+  // Starting Step Card
   if (nodeData.nodeType === 'start') {
     const tType = nodeData.triggerType || 'keyword';
+    const tMeta = TRIGGER_MAP.get(tType);
     const tKey = nodeData.triggerKey;
-    const tTarget = nodeData.triggerTargetLabel || (tKey ? 'Grupo específico' : 'Qualquer grupo do WhatsApp');
+    const tTarget = nodeData.triggerTargetLabel || (tKey ? 'Grupo específico' : 'Qualquer grupo');
+
     const triggerSummary =
       tType === 'group_join'
-        ? `👥 Entrar em: ${tTarget}`
+        ? `Entrar em: ${tTarget}`
         : tType === 'group_leave'
-          ? `🚪 Sair de: ${tTarget}`
-          : tType === 'checkout_pix'
-            ? '💸 Quando gerar PIX Pendente'
-            : tType === 'checkout_abandoned'
-              ? '🛒 Quando abandonar o Carrinho'
-              : tType === 'checkout_approved'
-                ? '✅ Quando a Compra for Aprovada'
-                : tType === 'welcome'
-                  ? '👋 Boas-vindas (1ª mensagem)'
-                  : tType === 'media_fallback'
-                    ? '🖼️ Padrão para Mídia (áudio/foto/PDF)'
-                    : tType === 'default_fallback'
-                      ? '🛡️ Resposta Padrão (Fallback)'
-                      : tType === 'manual'
-                        ? '🚀 Disparo Manual ou via API'
-                        : `🔑 Palavra-chave: "${tKey || 'qualquer mensagem'}"`;
+          ? `Sair de: ${tTarget}`
+          : tType === 'keyword'
+            ? `Palavra-chave: "${tKey || 'qualquer mensagem'}"`
+            : tType === 'tag_added'
+              ? `Tag adicionada: ${tKey || 'qualquer tag'}`
+              : tType === 'stage_changed'
+                ? `Etapa Kanban: ${tTarget || tKey || 'qualquer'}`
+                : tMeta?.label || tType;
 
     return (
       <div
-        className={`group relative w-[264px] rounded-xl border bg-[#18181b] text-zinc-100 transition-all ${
+        className={`group relative w-[274px] rounded-xl border bg-[#18181b] text-zinc-100 transition-all ${
           selected
             ? 'border-emerald-500 shadow-[0_0_0_1px_rgba(16,185,129,0.5),0_12px_30px_rgba(0,0,0,0.6)]'
             : 'border-emerald-500/30 shadow-[0_8px_24px_rgba(0,0,0,0.45)] hover:border-emerald-500/60'
@@ -242,13 +245,39 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
             INÍCIO
           </span>
         </div>
-        <div className="px-3.5 py-2.5">
-          <p className="text-[12.5px] font-semibold text-zinc-100">
+        <div className="space-y-2 px-3.5 py-2.5">
+          <p className="truncate text-[12.5px] font-semibold text-zinc-100">
             {nodeData.label || 'Quando iniciar'}
           </p>
-          <p className="mt-1 rounded-md border border-white/[0.06] bg-[#111113] px-2.5 py-1.5 text-[11px] text-zinc-300">
+          <p className="rounded-md border border-white/[0.06] bg-[#111113] px-2.5 py-1.5 text-[11px] text-zinc-200">
             {triggerSummary}
           </p>
+          {Boolean(nodeData.productFilter) && (
+            <p className="truncate rounded border border-zinc-800 bg-zinc-950 px-2 py-1 text-[10px] text-zinc-400">
+              Produto: <span className="text-zinc-200">{nodeData.productFilter}</span>
+            </p>
+          )}
+          {tMeta?.requiresIntegration && (
+            <div
+              className={`flex items-center gap-1.5 rounded-md border px-2 py-1 text-[10px] font-medium ${
+                nodeData.checkoutConnected
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                  : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+              }`}
+            >
+              {nodeData.checkoutConnected ? (
+                <>
+                  <CheckCircle2 className="h-3 w-3 shrink-0" />
+                  Checkout conectado
+                </>
+              ) : (
+                <>
+                  <AlertCircle className="h-3 w-3 shrink-0" />
+                  Clique para conectar checkout
+                </>
+              )}
+            </div>
+          )}
         </div>
         <Handle
           type="source"
@@ -265,6 +294,10 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
     nodeData.nodeType === 'audio' ||
     nodeData.nodeType === 'menu';
 
+  const actionsList = Array.isArray(nodeData.actions)
+    ? (nodeData.actions as Array<{ type: string; key?: string; value?: string }>)
+    : [];
+
   return (
     <div
       className={`group relative w-[304px] select-none overflow-visible rounded-xl border bg-[#18181b] text-zinc-100 transition-all duration-150 ${
@@ -273,7 +306,6 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
           : 'border-white/[0.1] shadow-[0_8px_24px_rgba(0,0,0,0.45)] hover:border-white/[0.2]'
       }`}
     >
-      {/* Left Target Endpoint */}
       <Handle
         type="target"
         position={Position.Left}
@@ -282,7 +314,7 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
 
       {/* Card Header */}
       <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] px-3.5 py-2.5">
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex min-w-0 items-center gap-2">
           {isWhatsAppPreviewNode ? (
             <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#25d366]" />
           ) : nodeData.nodeType === 'delay' ? (
@@ -290,15 +322,17 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
           ) : nodeData.nodeType === 'wait_reply' ? (
             <Hourglass className="h-3.5 w-3.5 shrink-0 text-orange-400" />
           ) : nodeData.nodeType === 'condition' ? (
-            <GitBranch className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+            <GitBranch className="h-3.5 w-3.5 shrink-0 text-sky-400" />
           ) : nodeData.nodeType === 'randomizer' ? (
-            <Shuffle className="h-3.5 w-3.5 shrink-0 text-fuchsia-400" />
+            <Shuffle className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
           ) : nodeData.nodeType === 'tag' ? (
             <Tag className="h-3.5 w-3.5 shrink-0 text-teal-400" />
           ) : nodeData.nodeType === 'subfunnel' ? (
             <Link2 className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+          ) : nodeData.nodeType === 'group_action' ? (
+            <Users className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
           ) : (
-            <Globe className="h-3.5 w-3.5 shrink-0 text-pink-400" />
+            <Globe className="h-3.5 w-3.5 shrink-0 text-amber-400" />
           )}
           <span className="truncate text-[12.5px] font-semibold text-zinc-100">
             {nodeData.label}
@@ -311,7 +345,7 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
         )}
       </div>
 
-      {/* WhatsApp Chat Canvas inside Node for Message/Content/Menu */}
+      {/* Body */}
       {isWhatsAppPreviewNode ? (
         <div className="space-y-2 rounded-b-xl bg-[#0b141a] p-3">
           {nodeData.nodeType === 'content' && items.length > 0 ? (
@@ -347,7 +381,6 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
             </>
           )}
 
-          {/* Interactive WhatsApp Buttons inside Preview */}
           {(nodeData.nodeType === 'menu' || nodeData.nodeType === 'content') &&
             menuChoices.length > 0 && (
               <div className="ml-3 space-y-1 pt-0.5">
@@ -373,7 +406,7 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
             <div className="space-y-1 pt-1">
               {menuChoices.length === 0 && (
                 <div className="relative flex items-center justify-between rounded-lg bg-[#202c33]/90 px-2.5 py-1 text-[10.5px] font-medium text-emerald-400">
-                  <span>✅ Respondeu</span>
+                  <span>Respondeu</span>
                   <Handle
                     type="source"
                     id="replied"
@@ -384,7 +417,7 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
               )}
               <div className="relative flex items-center justify-between rounded-lg bg-[#202c33]/90 px-2.5 py-1 text-[10.5px] font-medium text-amber-400">
                 <span>
-                  ⏱️ Não respondeu ({Math.round((nodeData.timeoutSeconds || 7200) / 60)} min)
+                  Sem resposta ({formatDurationPtBr(nodeData.timeoutSeconds || 7200)})
                 </span>
                 <Handle
                   type="source"
@@ -397,41 +430,52 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
           )}
         </div>
       ) : (
-        /* Logic / CRM / Delay Nodes */
         <div className="space-y-2 p-3">
           {nodeData.nodeType === 'delay' && (
             <div className="flex items-center justify-between rounded-lg border border-white/[0.08] bg-[#232329] p-2.5 text-[11.5px]">
               <span className="text-zinc-400">Aguardar</span>
               <span className="font-medium text-amber-400">
-                {(nodeData.seconds || 60) >= 60
-                  ? `${Math.round((nodeData.seconds || 60) / 60)} min`
-                  : `${nodeData.seconds || 60}s`}
+                {formatDurationPtBr(nodeData.seconds || 60)}
                 {nodeData.windowStartHour !== undefined && nodeData.windowEndHour !== undefined
                   ? ` (${nodeData.windowStartHour}h–${nodeData.windowEndHour}h)`
                   : ''}
+                {nodeData.skipWeekends ? ' · seg–sex' : ''}
               </span>
             </div>
           )}
 
           {nodeData.nodeType === 'wait_reply' && (
             <div className="space-y-2">
-              {/* Left-aligned incoming client bubble preview */}
               <div className="mr-4 rounded-lg rounded-tl-none bg-[#202c33] px-3 py-2 text-[11px] text-[#aebac1]">
-                Aguardando resposta... ({Math.round((nodeData.timeoutSeconds || 7200) / 60)} min)
+                Aguardando resposta... ({formatDurationPtBr(nodeData.timeoutSeconds || 7200)})
                 {Boolean(nodeData.saveToField) && (
                   <span className="mt-1 block font-mono text-[10px] text-emerald-400">
-                    💾 Salvar em: {String(nodeData.saveToField).replace('customFields.', '')}
+                    Salvar em: {String(nodeData.saveToField).replace('customFields.', '')}
                   </span>
                 )}
               </div>
               <div className="space-y-1">
                 <div className="relative flex items-center justify-between rounded-lg border border-white/[0.08] bg-[#232329] px-2.5 py-1.5 text-[11px] text-emerald-400">
-                  <span className="flex items-center gap-1.5"><CheckCircle2 className="h-3 w-3" /> Respondeu</span>
-                  <Handle type="source" id="replied" position={Position.Right} className="!-right-[19px] !h-3 !w-3 !rounded-full !border-2 !border-[#18181b] !bg-emerald-400" />
+                  <span className="flex items-center gap-1.5">
+                    <CheckCircle2 className="h-3 w-3" /> Respondeu
+                  </span>
+                  <Handle
+                    type="source"
+                    id="replied"
+                    position={Position.Right}
+                    className="!-right-[19px] !h-3 !w-3 !rounded-full !border-2 !border-[#18181b] !bg-emerald-400"
+                  />
                 </div>
                 <div className="relative flex items-center justify-between rounded-lg border border-white/[0.08] bg-[#232329] px-2.5 py-1.5 text-[11px] text-amber-400">
-                  <span className="flex items-center gap-1.5"><AlertCircle className="h-3 w-3" /> Sem resposta</span>
-                  <Handle type="source" id="timeout" position={Position.Right} className="!-right-[19px] !h-3 !w-3 !rounded-full !border-2 !border-[#18181b] !bg-amber-400" />
+                  <span className="flex items-center gap-1.5">
+                    <AlertCircle className="h-3 w-3" /> Sem resposta
+                  </span>
+                  <Handle
+                    type="source"
+                    id="timeout"
+                    position={Position.Right}
+                    className="!-right-[19px] !h-3 !w-3 !rounded-full !border-2 !border-[#18181b] !bg-amber-400"
+                  />
                 </div>
               </div>
             </div>
@@ -443,7 +487,7 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
                 {Array.isArray(nodeData.rules) && nodeData.rules.length > 0 ? (
                   <span>
                     Se{' '}
-                    <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 font-semibold text-indigo-300">
+                    <span className="rounded bg-sky-500/20 px-1.5 py-0.5 font-semibold text-sky-300">
                       {nodeData.combinator === 'OR' ? 'QUALQUER' : 'TODAS'}
                     </span>{' '}
                     ({nodeData.rules.length} regra{nodeData.rules.length > 1 ? 's' : ''})
@@ -451,54 +495,98 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
                 ) : (
                   <>
                     Se contiver{' '}
-                    <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 font-mono text-indigo-300">
+                    <span className="rounded bg-sky-500/20 px-1.5 py-0.5 font-mono text-sky-300">
                       {nodeData.expectedReply || 'sim'}
                     </span>
                   </>
                 )}
               </div>
               <div className="relative flex items-center justify-between rounded-lg border border-white/[0.08] bg-[#232329] px-2.5 py-1.5 text-[11px] text-emerald-400">
-                <span className="flex items-center gap-1.5"><CheckCircle2 className="h-3 w-3" /> Sim</span>
-                <Handle type="source" id="true" position={Position.Right} className="!-right-[19px] !h-3 !w-3 !rounded-full !border-2 !border-[#18181b] !bg-emerald-400" />
+                <span className="flex items-center gap-1.5">
+                  <CheckCircle2 className="h-3 w-3" /> Sim
+                </span>
+                <Handle
+                  type="source"
+                  id="true"
+                  position={Position.Right}
+                  className="!-right-[19px] !h-3 !w-3 !rounded-full !border-2 !border-[#18181b] !bg-emerald-400"
+                />
               </div>
               <div className="relative flex items-center justify-between rounded-lg border border-white/[0.08] bg-[#232329] px-2.5 py-1.5 text-[11px] text-rose-400">
-                <span className="flex items-center gap-1.5"><XCircle className="h-3 w-3" /> Não</span>
-                <Handle type="source" id="false" position={Position.Right} className="!-right-[19px] !h-3 !w-3 !rounded-full !border-2 !border-[#18181b] !bg-rose-400" />
+                <span className="flex items-center gap-1.5">
+                  <XCircle className="h-3 w-3" /> Não
+                </span>
+                <Handle
+                  type="source"
+                  id="false"
+                  position={Position.Right}
+                  className="!-right-[19px] !h-3 !w-3 !rounded-full !border-2 !border-[#18181b] !bg-rose-400"
+                />
               </div>
             </div>
           )}
 
           {nodeData.nodeType === 'randomizer' && (
             <div className="space-y-1">
-              <div className="relative flex items-center justify-between rounded-lg border border-white/[0.08] bg-[#232329] px-2.5 py-1.5 text-[11px] text-fuchsia-300">
+              <div className="relative flex items-center justify-between rounded-lg border border-white/[0.08] bg-[#232329] px-2.5 py-1.5 text-[11px] text-cyan-300">
                 <span>Caminho A ({nodeData.splitPercent ?? 50}%)</span>
-                <Handle type="source" id="path_a" position={Position.Right} className="!-right-[19px] !h-3 !w-3 !rounded-full !border-2 !border-[#18181b] !bg-fuchsia-400" />
+                <Handle
+                  type="source"
+                  id="path_a"
+                  position={Position.Right}
+                  className="!-right-[19px] !h-3 !w-3 !rounded-full !border-2 !border-[#18181b] !bg-cyan-400"
+                />
               </div>
               <div className="relative flex items-center justify-between rounded-lg border border-white/[0.08] bg-[#232329] px-2.5 py-1.5 text-[11px] text-sky-300">
                 <span>Caminho B ({100 - (nodeData.splitPercent ?? 50)}%)</span>
-                <Handle type="source" id="path_b" position={Position.Right} className="!-right-[19px] !h-3 !w-3 !rounded-full !border-2 !border-[#18181b] !bg-sky-400" />
+                <Handle
+                  type="source"
+                  id="path_b"
+                  position={Position.Right}
+                  className="!-right-[19px] !h-3 !w-3 !rounded-full !border-2 !border-[#18181b] !bg-sky-400"
+                />
               </div>
             </div>
           )}
 
           {nodeData.nodeType === 'tag' && (
-            <div className="space-y-1 rounded-lg border border-white/[0.08] bg-[#232329] p-2.5 font-mono text-[11px] text-teal-300">
-              {Array.isArray(nodeData.actions) && nodeData.actions.length > 0 ? (
-                <span>⚡ {nodeData.actions.length} ação(ões) silenciosa(s)</span>
+            <div className="space-y-1 rounded-lg border border-white/[0.08] bg-[#232329] p-2.5 text-[11px] text-teal-300">
+              {actionsList.length > 0 ? (
+                <div className="space-y-0.5 font-mono text-[10.5px]">
+                  {actionsList.slice(0, 3).map((op, i) => (
+                    <div key={i} className="truncate">
+                      {op.type === 'add_tag' && `+ tag: ${op.value || '...'}`}
+                      {op.type === 'remove_tag' && `- tag: ${op.value || '...'}`}
+                      {op.type === 'set_stage' && `→ etapa: ${op.value || '...'}`}
+                      {op.type === 'set_field' && `= ${op.key || 'campo'}`}
+                      {op.type === 'clear_field' && `× limpar ${op.key || 'campo'}`}
+                      {op.type === 'remove_from_campaign_group' && '− remover de grupos'}
+                      {op.type === 'stop_other_funnels' && '■ parar outros funis'}
+                      {op.type === 'pause_bot' && '⏸ pausar bot (humano)'}
+                      {op.type === 'notify_team' && '🔔 notificar equipe'}
+                    </div>
+                  ))}
+                  {actionsList.length > 3 && (
+                    <div className="text-zinc-500">+{actionsList.length - 3} ação(ões)</div>
+                  )}
+                </div>
               ) : (
-                <span>+{nodeData.tag || 'lead-quente'}</span>
+                <span className="font-mono">+{nodeData.tag || 'lead-quente'}</span>
               )}
             </div>
           )}
 
           {nodeData.nodeType === 'subfunnel' && (
-            <div className="rounded-lg border border-white/[0.08] bg-[#232329] p-2.5 text-[11.5px] text-cyan-300">
-              Ir para: <span className="font-mono">{nodeData.targetFunnelId?.slice(0, 8) || 'Selecionar'}</span>
+            <div className="truncate rounded-lg border border-white/[0.08] bg-[#232329] p-2.5 text-[11.5px] text-cyan-300">
+              Ir para:{' '}
+              <span className="font-medium text-zinc-100">
+                {nodeData.targetFunnelName || nodeData.targetFunnelId?.slice(0, 8) || 'Selecionar funil'}
+              </span>
             </div>
           )}
 
           {nodeData.nodeType === 'webhook' && (
-            <div className="truncate rounded-lg border border-white/[0.08] bg-[#232329] p-2.5 font-mono text-[10.5px] text-zinc-400">
+            <div className="truncate rounded-lg border border-white/[0.08] bg-[#232329] p-2.5 font-mono text-[10.5px] text-amber-300">
               POST {nodeData.webhookUrl || 'https://...'}
             </div>
           )}
@@ -506,21 +594,24 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
           {nodeData.nodeType === 'group_action' && (
             <div className="rounded-lg border border-emerald-500/20 bg-emerald-500/10 p-2.5 text-[11.5px] text-emerald-300">
               {nodeData.groupAction === 'open_group'
-                ? '🔓 Abrir grupos da campanha'
+                ? 'Abrir grupos da campanha'
                 : nodeData.groupAction === 'close_group'
-                  ? '🔒 Fechar grupos da campanha'
-                  : `📢 Enviar nos grupos: ${(nodeData.text || 'Mensagem...').slice(0, 48)}`}
+                  ? 'Fechar grupos da campanha'
+                  : nodeData.groupAction === 'remove_lead'
+                    ? 'Remover lead dos grupos'
+                    : `Enviar nos grupos: ${(nodeData.text || 'Mensagem...').slice(0, 48)}`}
             </div>
           )}
         </div>
       )}
 
-      {/* Default Source Endpoint */}
       {nodeData.nodeType !== 'condition' &&
         nodeData.nodeType !== 'wait_reply' &&
         nodeData.nodeType !== 'randomizer' &&
-        !((nodeData.nodeType === 'menu' || nodeData.nodeType === 'content') &&
-          menuChoices.length > 0) && (
+        !(
+          (nodeData.nodeType === 'menu' || nodeData.nodeType === 'content') &&
+          menuChoices.length > 0
+        ) && (
           <Handle
             type="source"
             position={Position.Right}

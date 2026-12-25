@@ -1,0 +1,1370 @@
+'use client';
+
+import { useRef, useState } from 'react';
+import {
+  Plus,
+  Trash2,
+  Mic,
+  Image as ImageIcon,
+  Video,
+  FileText,
+  Clock,
+  Upload,
+  Square,
+  MessageSquare,
+} from 'lucide-react';
+import { apiFetch } from '@/lib/api';
+import { CRM_STAGES, formatDurationPtBr } from './funnel-catalog';
+import { VariablePicker } from './VariablePicker';
+import type { ContentStepItem, CustomNodeData } from './FunnelNodeCard';
+
+interface FunnelBlockInspectorProps {
+  nodeId: string;
+  data: CustomNodeData;
+  campaigns: Array<{ id: string; name: string }>;
+  funnelsList: Array<{ id: string; name: string; folder: string }>;
+  currentFunnelId: string;
+  onUpdateData: (key: string, value: unknown) => void;
+  onNotify: (msg: string) => void;
+}
+
+interface ConditionRuleItem {
+  field: string;
+  operator: string;
+  value?: string;
+}
+
+interface CrmActionItem {
+  type: string;
+  key?: string;
+  value?: string;
+}
+
+function resolveMimeExtension(mimeType: string): string {
+  const low = mimeType.toLowerCase();
+  if (low.includes('ogg')) return 'ogg';
+  if (low.includes('mp4') || low.includes('m4a')) return 'm4a';
+  if (low.includes('mpeg') || low.includes('mp3')) return 'mp3';
+  if (low.includes('wav')) return 'wav';
+  return 'webm';
+}
+
+function getCleanMimeType(raw: string): string {
+  return (raw || 'audio/webm').split(';')[0].trim().toLowerCase();
+}
+
+export function FunnelBlockInspector({
+  nodeId,
+  data,
+  campaigns,
+  funnelsList,
+  currentFunnelId,
+  onUpdateData,
+  onNotify,
+}: FunnelBlockInspectorProps) {
+  const [uploadingStepId, setUploadingStepId] = useState<string | null>(null);
+  const [recordingStepId, setRecordingStepId] = useState<string | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const [delayUnit, setDelayUnit] = useState<'s' | 'm' | 'h' | 'd'>(() => {
+    const secs = Number(data.seconds || 300);
+    if (secs >= 86400 && secs % 86400 === 0) return 'd';
+    if (secs >= 3600 && secs % 3600 === 0) return 'h';
+    if (secs >= 60 && secs % 60 === 0) return 'm';
+    return 's';
+  });
+
+  const unitMultiplier = delayUnit === 'd' ? 86400 : delayUnit === 'h' ? 3600 : delayUnit === 'm' ? 60 : 1;
+  const displayDelayValue = Math.max(
+    1,
+    Math.round(Number(data.seconds || 60) / unitMultiplier),
+  );
+
+  function addContentStep(kind: ContentStepItem['kind']) {
+    const currentItems = Array.isArray(data.items) ? data.items : [];
+    const newItem: ContentStepItem = {
+      id: `step_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      kind,
+      ...(kind === 'text' ? { text: 'Nova mensagem...' } : {}),
+      ...(kind === 'delay' ? { seconds: 3 } : {}),
+      ...(kind === 'ptt' || kind === 'image' || kind === 'video' || kind === 'file'
+        ? { fileUrl: '', fileName: '' }
+        : {}),
+    };
+    onUpdateData('items', [...currentItems, newItem]);
+  }
+
+  function updateContentStep(stepId: string, patch: Partial<ContentStepItem>) {
+    const currentItems = Array.isArray(data.items) ? data.items : [];
+    onUpdateData(
+      'items',
+      currentItems.map((it) => (it.id === stepId ? { ...it, ...patch } : it)),
+    );
+  }
+
+  function removeContentStep(stepId: string) {
+    const currentItems = Array.isArray(data.items) ? data.items : [];
+    onUpdateData(
+      'items',
+      currentItems.filter((it) => it.id !== stepId),
+    );
+  }
+
+  async function handleFileUpload(stepId: string | '__root__', file: File) {
+    setUploadingStepId(stepId);
+    try {
+      const dataBase64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Falha ao ler arquivo'));
+        reader.readAsDataURL(file);
+      });
+
+      const uploaded = await apiFetch<{ url: string; filename: string }>('/api/uploads', {
+        method: 'POST',
+        body: JSON.stringify({
+          filename: file.name,
+          mimeType: file.type,
+          dataBase64,
+        }),
+      });
+
+      if (stepId === '__root__') {
+        onUpdateData('fileUrl', uploaded.url);
+        onUpdateData('fileName', uploaded.filename);
+      } else {
+        updateContentStep(stepId, {
+          fileUrl: uploaded.url,
+          fileName: uploaded.filename,
+        });
+      }
+      onNotify('Anexo enviado!');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Erro ao enviar anexo.');
+    } finally {
+      setUploadingStepId(null);
+    }
+  }
+
+  async function toggleRecordAudio(stepId: string | '__root__') {
+    if (recordingStepId === stepId && mediaRecorderRef.current) {
+      mediaRecorderRef.current.stop();
+      setRecordingStepId(null);
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const chunks: Blob[] = [];
+      const preferredMime = ['audio/ogg;codecs=opus', 'audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find(
+        (m) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m),
+      );
+      const recorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
+
+      recorder.ondataavailable = (e) => {
+        if (e.data.size > 0) chunks.push(e.data);
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const actualMime = getCleanMimeType(recorder.mimeType || preferredMime || 'audio/webm');
+        const ext = resolveMimeExtension(actualMime);
+        const blob = new Blob(chunks, { type: actualMime });
+
+        setUploadingStepId(stepId);
+        try {
+          const dataBase64 = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || ''));
+            reader.onerror = reject;
+            reader.readAsDataURL(blob);
+          });
+          const res = await apiFetch<{ url: string; filename?: string }>('/api/uploads', {
+            method: 'POST',
+            body: JSON.stringify({
+              filename: `gravacao-${Date.now()}.${ext}`,
+              mimeType: actualMime,
+              dataBase64,
+            }),
+          });
+          if (stepId === '__root__') {
+            onUpdateData('fileUrl', res.url);
+            onUpdateData('fileName', `Áudio gravado.${ext}`);
+          } else {
+            updateContentStep(stepId, {
+              fileUrl: res.url,
+              fileName: `Áudio gravado.${ext}`,
+            });
+          }
+          onNotify('Áudio PTT gravado!');
+        } catch (err) {
+          onNotify(err instanceof Error ? err.message : 'Erro ao salvar áudio gravado.');
+        } finally {
+          setUploadingStepId(null);
+        }
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setRecordingStepId(stepId);
+    } catch {
+      onNotify('Permita o microfone no navegador para gravar áudio.');
+    }
+  }
+
+  return (
+    <div key={nodeId} className="space-y-4">
+      {/* Label */}
+      <div>
+        <label className="text-[11px] font-medium text-zinc-400">Nome do Bloco</label>
+        <input
+          type="text"
+          value={data.label || ''}
+          onChange={(e) => onUpdateData('label', e.target.value)}
+          className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
+        />
+      </div>
+
+      {/* CONTENT (Multi-step WhatsApp block) */}
+      {data.nodeType === 'content' && (() => {
+        const items = Array.isArray(data.items) ? data.items : [];
+        const choices = Array.isArray(data.choices) ? data.choices : [];
+        return (
+          <div className="space-y-3">
+            <div className="space-y-2">
+              {items.map((item, idx) => (
+                <div
+                  key={item.id || idx}
+                  className="space-y-2 rounded-xl border border-zinc-800 bg-[#09090b] p-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10.5px] font-semibold uppercase tracking-wider text-emerald-400">
+                      {item.kind === 'text'
+                        ? 'Texto'
+                        : item.kind === 'ptt'
+                          ? 'Áudio PTT'
+                          : item.kind === 'image'
+                            ? 'Imagem'
+                            : item.kind === 'video'
+                              ? 'Vídeo'
+                              : item.kind === 'file'
+                                ? 'Documento / PDF'
+                                : 'Pausa (digitando)'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => removeContentStep(item.id)}
+                      className="rounded p-1 text-zinc-500 hover:bg-rose-500/10 hover:text-rose-400"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+
+                  {item.kind === 'text' && (
+                    <div>
+                      <textarea
+                        rows={3}
+                        value={item.text || ''}
+                        onChange={(e) => updateContentStep(item.id, { text: e.target.value })}
+                        placeholder="{Oi|Olá} {{primeiro_nome}}..."
+                        className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-2 text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
+                      />
+                      <VariablePicker
+                        onInsert={(tok) =>
+                          updateContentStep(item.id, { text: `${item.text || ''}${tok}` })
+                        }
+                      />
+                    </div>
+                  )}
+
+                  {item.kind === 'delay' && (
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="text-zinc-400">Digitando por</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={15}
+                        value={item.seconds || 3}
+                        onChange={(e) =>
+                          updateContentStep(item.id, {
+                            seconds: Math.max(1, Math.min(15, Number(e.target.value) || 3)),
+                          })
+                        }
+                        className="w-16 rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1 text-center text-xs text-zinc-100"
+                      />
+                      <span className="text-zinc-400">segundos</span>
+                    </div>
+                  )}
+
+                  {(item.kind === 'ptt' ||
+                    item.kind === 'image' ||
+                    item.kind === 'video' ||
+                    item.kind === 'file') && (
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap gap-1.5">
+                        <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 hover:bg-zinc-700">
+                          <Upload className="h-3 w-3" />
+                          {uploadingStepId === item.id ? 'Enviando...' : 'Enviar arquivo'}
+                          <input
+                            type="file"
+                            className="hidden"
+                            accept={
+                              item.kind === 'image'
+                                ? 'image/*'
+                                : item.kind === 'video'
+                                  ? 'video/*'
+                                  : item.kind === 'ptt'
+                                    ? 'audio/*'
+                                    : '.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.zip'
+                            }
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              if (file) void handleFileUpload(item.id, file);
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
+
+                        {item.kind === 'ptt' && (
+                          <button
+                            type="button"
+                            onClick={() => void toggleRecordAudio(item.id)}
+                            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium ${
+                              recordingStepId === item.id
+                                ? 'border-rose-500/50 bg-rose-500/20 text-rose-300'
+                                : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                            }`}
+                          >
+                            {recordingStepId === item.id ? (
+                              <>
+                                <Square className="h-3 w-3 fill-current" /> Parar
+                              </>
+                            ) : (
+                              <>
+                                <Mic className="h-3 w-3" /> Gravar PTT
+                              </>
+                            )}
+                          </button>
+                        )}
+                      </div>
+
+                      {item.fileUrl && (
+                        <p className="truncate font-mono text-[10px] text-emerald-400">
+                          Anexo: {item.fileName || item.fileUrl}
+                        </p>
+                      )}
+
+                      {item.kind === 'image' || item.kind === 'video' || item.kind === 'file' ? (
+                        <div>
+                          <input
+                            type="text"
+                            value={item.text || ''}
+                            onChange={(e) => updateContentStep(item.id, { text: e.target.value })}
+                            placeholder="Legenda opcional..."
+                            className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
+                          />
+                          <VariablePicker
+                            compact
+                            onInsert={(tok) =>
+                              updateContentStep(item.id, { text: `${item.text || ''}${tok}` })
+                            }
+                          />
+                        </div>
+                      ) : null}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            {/* Add Step Buttons */}
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  { kind: 'text', label: 'Texto', icon: MessageSquare },
+                  { kind: 'ptt', label: 'Áudio', icon: Mic },
+                  { kind: 'image', label: 'Imagem', icon: ImageIcon },
+                  { kind: 'video', label: 'Vídeo', icon: Video },
+                  { kind: 'file', label: 'PDF', icon: FileText },
+                  { kind: 'delay', label: 'Pausa', icon: Clock },
+                ] as const
+              ).map(({ kind, label, icon: Icon }) => (
+                <button
+                  key={kind}
+                  type="button"
+                  onClick={() => addContentStep(kind)}
+                  className="flex items-center justify-center gap-1 rounded-lg border border-dashed border-zinc-700 bg-[#09090b] py-1.5 text-[10.5px] font-medium text-zinc-300 hover:border-emerald-500/40 hover:text-emerald-300"
+                >
+                  <Icon className="h-3 w-3" /> {label}
+                </button>
+              ))}
+            </div>
+
+            {/* Optional Interactive Choices */}
+            <div className="space-y-2 rounded-xl border border-zinc-800 bg-[#09090b] p-3">
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] font-medium text-zinc-300">
+                  Botões / Enquete (opcional)
+                </label>
+                <button
+                  type="button"
+                  onClick={() => onUpdateData('choices', [...choices, `Opção ${choices.length + 1}`])}
+                  className="inline-flex items-center gap-0.5 text-[10.5px] font-medium text-emerald-400 hover:underline"
+                >
+                  <Plus className="h-3 w-3" /> Adicionar
+                </button>
+              </div>
+              {choices.length > 0 && (
+                <>
+                  <input
+                    type="text"
+                    value={String(data.choicePrompt || '')}
+                    onChange={(e) => onUpdateData('choicePrompt', e.target.value)}
+                    placeholder="Pergunta dos botões..."
+                    className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
+                  />
+                  {choices.map((ch, i) => (
+                    <div key={i} className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={ch}
+                        onChange={(e) => {
+                          const next = [...choices];
+                          next[i] = e.target.value;
+                          onUpdateData('choices', next);
+                        }}
+                        className="min-w-0 flex-1 rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1 text-xs text-zinc-100"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateData(
+                            'choices',
+                            choices.filter((_, idx) => idx !== i),
+                          )
+                        }
+                        className="rounded px-1.5 text-zinc-500 hover:text-rose-400"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                  <select
+                    value={String(data.buttonMode || 'poll')}
+                    onChange={(e) => onUpdateData('buttonMode', e.target.value)}
+                    className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1.5 text-[11px] text-zinc-200"
+                  >
+                    <option value="poll">Enquete Nativa (mais estável)</option>
+                    <option value="text_menu">Menu Numerado (1, 2, 3)</option>
+                    <option value="native_buttons">Botões Nativos</option>
+                  </select>
+                </>
+              )}
+
+              <label className="flex items-center gap-2 pt-1 text-xs text-zinc-300">
+                <input
+                  type="checkbox"
+                  checked={Boolean(data.waitForReply)}
+                  onChange={(e) => onUpdateData('waitForReply', e.target.checked)}
+                  className="accent-emerald-500"
+                />
+                Aguardar resposta antes de avançar
+              </label>
+
+              {Boolean(data.waitForReply || choices.length > 0) && (
+                <div className="flex items-center gap-2 text-[11px] text-zinc-400">
+                  <span>Timeout:</span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={Math.max(1, Math.round(Number(data.timeoutSeconds || 7200) / 60))}
+                    onChange={(e) =>
+                      onUpdateData('timeoutSeconds', Math.max(60, (Number(e.target.value) || 60) * 60))
+                    }
+                    className="w-16 rounded border border-zinc-800 bg-[#111113] px-2 py-1 text-center text-zinc-100"
+                  />
+                  <span>min</span>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* SIMPLE MESSAGE */}
+      {data.nodeType === 'message' && (
+        <div className="space-y-3">
+          <div>
+            <label className="text-[11px] font-medium text-zinc-400">Mensagem</label>
+            <textarea
+              rows={5}
+              value={data.text || ''}
+              onChange={(e) => onUpdateData('text', e.target.value)}
+              placeholder="{Oi|Olá} {{primeiro_nome}}! Seu pedido de {{produto}}..."
+              className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
+            />
+            <VariablePicker
+              onInsert={(tok) => onUpdateData('text', `${data.text || ''}${tok}`)}
+            />
+          </div>
+          <label className="flex items-center gap-2 text-xs text-zinc-300">
+            <input
+              type="checkbox"
+              checked={Boolean(data.waitForReply)}
+              onChange={(e) => onUpdateData('waitForReply', e.target.checked)}
+              className="accent-emerald-500"
+            />
+            Aguardar resposta do lead após enviar
+          </label>
+          {Boolean(data.waitForReply) && (
+            <div className="flex items-center gap-2 text-xs text-zinc-400">
+              <span>Sem resposta em</span>
+              <input
+                type="number"
+                min={1}
+                value={Math.max(1, Math.round(Number(data.timeoutSeconds || 7200) / 60))}
+                onChange={(e) =>
+                  onUpdateData('timeoutSeconds', Math.max(60, (Number(e.target.value) || 60) * 60))
+                }
+                className="w-16 rounded-lg border border-zinc-800 bg-[#09090b] px-2 py-1 text-center text-zinc-100"
+              />
+              <span>minutos</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* LEGACY STANDALONE AUDIO */}
+      {data.nodeType === 'audio' && (
+        <div className="space-y-3 rounded-xl border border-zinc-800 bg-[#09090b] p-3">
+          <p className="text-[11px] text-zinc-400">Envie um áudio ou grave direto pelo microfone:</p>
+          <div className="flex flex-wrap gap-2">
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-700">
+              <Upload className="h-3.5 w-3.5" />
+              {uploadingStepId === '__root__' ? 'Enviando...' : 'Subir Áudio'}
+              <input
+                type="file"
+                className="hidden"
+                accept="audio/*"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void handleFileUpload('__root__', file);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() => void toggleRecordAudio('__root__')}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs ${
+                recordingStepId === '__root__'
+                  ? 'border-rose-500/50 bg-rose-500/20 text-rose-300'
+                  : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+              }`}
+            >
+              {recordingStepId === '__root__' ? (
+                <>
+                  <Square className="h-3.5 w-3.5 fill-current" /> Parar
+                </>
+              ) : (
+                <>
+                  <Mic className="h-3.5 w-3.5" /> Gravar
+                </>
+              )}
+            </button>
+          </div>
+          {data.fileUrl && (
+            <p className="truncate font-mono text-[10px] text-emerald-400">
+              {data.fileName || data.fileUrl}
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* MENU / POLL / BUTTONS */}
+      {data.nodeType === 'menu' && (() => {
+        const choices = Array.isArray(data.choices) ? data.choices : [];
+        return (
+          <div className="space-y-3">
+            <div>
+              <label className="text-[11px] font-medium text-zinc-400">Pergunta / Texto</label>
+              <textarea
+                rows={3}
+                value={data.text || ''}
+                onChange={(e) => onUpdateData('text', e.target.value)}
+                className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100"
+              />
+              <VariablePicker
+                compact
+                onInsert={(tok) => onUpdateData('text', `${data.text || ''}${tok}`)}
+              />
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] font-medium text-zinc-400">Opções</label>
+                <button
+                  type="button"
+                  onClick={() => onUpdateData('choices', [...choices, `Opção ${choices.length + 1}`])}
+                  className="text-[11px] font-medium text-emerald-400 hover:underline"
+                >
+                  + Opção
+                </button>
+              </div>
+              {choices.map((ch, idx) => (
+                <div key={idx} className="flex gap-1.5">
+                  <input
+                    value={ch}
+                    onChange={(e) => {
+                      const next = [...choices];
+                      next[idx] = e.target.value;
+                      onUpdateData('choices', next);
+                    }}
+                    className="min-w-0 flex-1 rounded-lg border border-zinc-800 bg-[#09090b] px-2.5 py-1.5 text-xs text-zinc-100"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateData(
+                        'choices',
+                        choices.filter((_, i) => i !== idx),
+                      )
+                    }
+                    className="rounded px-2 text-zinc-500 hover:text-rose-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div>
+              <label className="text-[11px] font-medium text-zinc-400">Formato no WhatsApp</label>
+              <select
+                value={String(data.buttonMode || 'poll')}
+                onChange={(e) => onUpdateData('buttonMode', e.target.value)}
+                className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#09090b] px-2.5 py-2 text-xs text-zinc-100"
+              >
+                <option value="poll">Enquete Nativa (Recomendado)</option>
+                <option value="text_menu">Menu Numerado (1, 2, 3)</option>
+                <option value="native_buttons">Botões Nativos</option>
+              </select>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* SMART DELAY (Friendly unit selector + weekend skip) */}
+      {data.nodeType === 'delay' && (
+        <div className="space-y-3">
+          <div className="space-y-2 rounded-xl border border-zinc-800 bg-[#09090b] p-3">
+            <label className="text-[11px] font-medium text-zinc-400">Tempo de espera</label>
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="number"
+                min={1}
+                value={displayDelayValue}
+                onChange={(e) => {
+                  const num = Math.max(1, Number(e.target.value) || 1);
+                  onUpdateData('seconds', num * unitMultiplier);
+                }}
+                className="rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
+              />
+              <select
+                value={delayUnit}
+                onChange={(e) => {
+                  const nextUnit = e.target.value as 's' | 'm' | 'h' | 'd';
+                  const nextMult =
+                    nextUnit === 'd' ? 86400 : nextUnit === 'h' ? 3600 : nextUnit === 'm' ? 60 : 1;
+                  setDelayUnit(nextUnit);
+                  onUpdateData('seconds', displayDelayValue * nextMult);
+                }}
+                className="rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-2 text-xs text-zinc-100"
+              >
+                <option value="s">Segundos</option>
+                <option value="m">Minutos</option>
+                <option value="h">Horas</option>
+                <option value="d">Dias</option>
+              </select>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              {[
+                { label: '5 min', s: 300, u: 'm' as const },
+                { label: '15 min', s: 900, u: 'm' as const },
+                { label: '1 hora', s: 3600, u: 'h' as const },
+                { label: '24 horas', s: 86400, u: 'd' as const },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => {
+                    setDelayUnit(preset.u);
+                    onUpdateData('seconds', preset.s);
+                  }}
+                  className="rounded border border-zinc-800 bg-[#111113] px-2 py-0.5 text-[10px] text-amber-300 hover:border-amber-500/40"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+            <p className="text-[10.5px] text-zinc-500">
+              Total: <span className="text-zinc-300">{formatDurationPtBr(Number(data.seconds || 60))}</span>
+            </p>
+          </div>
+
+          <div className="space-y-2 rounded-xl border border-zinc-800 bg-[#09090b] p-3">
+            <label className="text-[11px] font-medium text-zinc-400">
+              Janela de envio (Horário de Brasília)
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <span className="text-[10px] text-zinc-500">Das (hora)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={23}
+                  value={data.windowStartHour ?? 8}
+                  onChange={(e) => onUpdateData('windowStartHour', Number(e.target.value))}
+                  className="mt-0.5 w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
+                />
+              </div>
+              <div>
+                <span className="text-[10px] text-zinc-500">Até (hora)</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={24}
+                  value={data.windowEndHour ?? 21}
+                  onChange={(e) => onUpdateData('windowEndHour', Number(e.target.value))}
+                  className="mt-0.5 w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
+                />
+              </div>
+            </div>
+            <label className="flex items-center gap-2 pt-1 text-xs text-zinc-300">
+              <input
+                type="checkbox"
+                checked={Boolean(data.skipWeekends)}
+                onChange={(e) => onUpdateData('skipWeekends', e.target.checked)}
+                className="accent-emerald-500"
+              />
+              Não disparar em sábados e domingos
+            </label>
+          </div>
+        </div>
+      )}
+
+      {/* WAIT REPLY */}
+      {data.nodeType === 'wait_reply' && (
+        <div className="space-y-3 rounded-xl border border-zinc-800 bg-[#09090b] p-3">
+          <div>
+            <label className="text-[11px] font-medium text-zinc-400">
+              Timeout sem resposta (minutos)
+            </label>
+            <input
+              type="number"
+              min={1}
+              value={Math.max(1, Math.round(Number(data.timeoutSeconds || 7200) / 60))}
+              onChange={(e) =>
+                onUpdateData('timeoutSeconds', Math.max(60, (Number(e.target.value) || 60) * 60))
+              }
+              className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
+            />
+          </div>
+          <div>
+            <label className="text-[11px] font-medium text-zinc-400">
+              Salvar resposta no campo do CRM
+            </label>
+            <input
+              type="text"
+              value={String(data.saveToField || '')}
+              onChange={(e) => onUpdateData('saveToField', e.target.value)}
+              placeholder="name, email ou customFields.cidade"
+              className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
+            />
+          </div>
+          <div>
+            <label className="text-[11px] font-medium text-zinc-400">Validação da resposta</label>
+            <select
+              value={String(data.validationType || 'text')}
+              onChange={(e) => onUpdateData('validationType', e.target.value)}
+              className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-2 text-xs text-zinc-100"
+            >
+              <option value="text">Qualquer texto</option>
+              <option value="email">E-mail válido</option>
+              <option value="number">Número</option>
+              <option value="cpf">CPF (11 dígitos)</option>
+              <option value="date">Data (DD/MM/AAAA)</option>
+            </select>
+          </div>
+          {String(data.validationType || 'text') !== 'text' && (
+            <>
+              <div>
+                <label className="text-[11px] font-medium text-zinc-400">
+                  Tentativas máximas
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={5}
+                  value={Number(data.maxRetries || 3)}
+                  onChange={(e) => onUpdateData('maxRetries', Number(e.target.value) || 3)}
+                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-1.5 text-xs text-zinc-100"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] font-medium text-zinc-400">
+                  Mensagem se inválido
+                </label>
+                <input
+                  type="text"
+                  value={String(data.errorMessage || '')}
+                  onChange={(e) => onUpdateData('errorMessage', e.target.value)}
+                  placeholder="Resposta inválida. Tente novamente:"
+                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-1.5 text-xs text-zinc-100"
+                />
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* CONDITION (Rich Purchase / CRM / Reply Rules) */}
+      {data.nodeType === 'condition' && (() => {
+        const rules: ConditionRuleItem[] = Array.isArray(data.rules)
+          ? (data.rules as ConditionRuleItem[])
+          : [
+              {
+                field: 'last_reply',
+                operator: 'contains',
+                value: String(data.expectedReply || ''),
+              },
+            ];
+        const updateRules = (next: ConditionRuleItem[]) => onUpdateData('rules', next);
+
+        return (
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-zinc-400">Combinar regras:</span>
+              <select
+                value={String(data.combinator || 'AND')}
+                onChange={(e) => onUpdateData('combinator', e.target.value)}
+                className="rounded-lg border border-zinc-800 bg-[#09090b] px-2.5 py-1 text-[11px] text-zinc-100"
+              >
+                <option value="AND">TODAS (E)</option>
+                <option value="OR">QUALQUER (OU)</option>
+              </select>
+            </div>
+
+            {rules.map((r, idx) => {
+              const isBooleanOp = r.operator === 'is_true' || r.operator === 'is_false' || r.operator === 'filled' || r.operator === 'not_filled';
+              return (
+                <div
+                  key={idx}
+                  className="space-y-2 rounded-xl border border-zinc-800 bg-[#09090b] p-2.5"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-semibold uppercase text-zinc-500">
+                      Regra {idx + 1}
+                    </span>
+                    {rules.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => updateRules(rules.filter((_, i) => i !== idx))}
+                        className="text-[10px] text-rose-400 hover:underline"
+                      >
+                        Remover
+                      </button>
+                    )}
+                  </div>
+
+                  <select
+                    value={r.field.startsWith('customFields.') ? 'custom' : r.field}
+                    onChange={(e) => {
+                      const next = [...rules];
+                      const f = e.target.value;
+                      const defaultOp =
+                        f === 'tag'
+                          ? 'has'
+                          : f === 'is_buyer'
+                            ? 'is_true'
+                            : f === 'ltv_reais'
+                              ? 'gte'
+                              : f === 'business_hours'
+                                ? 'in_hours'
+                                : f === 'crm_stage'
+                                  ? 'equals'
+                                  : 'contains';
+                      next[idx] = {
+                        field: f === 'custom' ? 'customFields.cidade' : f,
+                        operator: defaultOp,
+                        value: f === 'crm_stage' ? 'buyer' : f === 'business_hours' ? '08:00-18:00' : '',
+                      };
+                      updateRules(next);
+                    }}
+                    className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1.5 text-xs text-zinc-100"
+                  >
+                    <optgroup label="Resposta & Lead">
+                      <option value="last_reply">Última Resposta</option>
+                      <option value="name">Nome do Lead</option>
+                      <option value="email">E-mail do Lead</option>
+                      <option value="tag">Etiqueta (Tag)</option>
+                      <option value="custom">Campo Personalizado...</option>
+                    </optgroup>
+                    <optgroup label="Compras & Pagamentos">
+                      <option value="is_buyer">Já é Comprador?</option>
+                      <option value="ltv_reais">LTV Total (R$)</option>
+                      <option value="produto">Último Produto</option>
+                      <option value="plataforma">Plataforma (Hotmart/Kiwify...)</option>
+                    </optgroup>
+                    <optgroup label="CRM & Tempo">
+                      <option value="crm_stage">Etapa no Kanban CRM</option>
+                      <option value="utm_source">Origem (utm_source)</option>
+                      <option value="business_hours">Horário Comercial</option>
+                      <option value="day_of_week">Dia da Semana</option>
+                    </optgroup>
+                  </select>
+
+                  {r.field.startsWith('customFields.') && (
+                    <input
+                      type="text"
+                      value={r.field.replace('customFields.', '')}
+                      onChange={(e) => {
+                        const next = [...rules];
+                        next[idx] = {
+                          ...r,
+                          field: `customFields.${e.target.value.replace(/[^a-zA-Z0-9_]/g, '')}`,
+                        };
+                        updateRules(next);
+                      }}
+                      placeholder="Chave (ex: cidade, plano)"
+                      className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1 text-xs text-zinc-100"
+                    />
+                  )}
+
+                  <div className={isBooleanOp ? 'grid grid-cols-1' : 'grid grid-cols-2 gap-1.5'}>
+                    <select
+                      value={r.operator}
+                      onChange={(e) => {
+                        const next = [...rules];
+                        next[idx] = { ...r, operator: e.target.value };
+                        updateRules(next);
+                      }}
+                      className="rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1.5 text-[11px] text-zinc-100"
+                    >
+                      {r.field === 'tag' ? (
+                        <>
+                          <option value="has">Tem a tag</option>
+                          <option value="not_has">Não tem a tag</option>
+                        </>
+                      ) : r.field === 'is_buyer' ? (
+                        <>
+                          <option value="is_true">Sim, já comprou</option>
+                          <option value="is_false">Não comprou ainda</option>
+                        </>
+                      ) : r.field === 'ltv_reais' ? (
+                        <>
+                          <option value="gte">Maior ou igual a</option>
+                          <option value="gt">Maior que</option>
+                          <option value="lt">Menor que</option>
+                          <option value="equals">Igual a</option>
+                        </>
+                      ) : r.field === 'business_hours' ? (
+                        <>
+                          <option value="in_hours">Dentro do horário</option>
+                          <option value="out_hours">Fora do horário</option>
+                        </>
+                      ) : (
+                        <>
+                          <option value="contains">Contém</option>
+                          <option value="not_contains">Não contém</option>
+                          <option value="equals">É igual a</option>
+                          <option value="not_equals">Diferente de</option>
+                          <option value="starts_with">Começa com</option>
+                          <option value="filled">Preenchido</option>
+                          <option value="not_filled">Vazio</option>
+                        </>
+                      )}
+                    </select>
+
+                    {!isBooleanOp &&
+                      (r.field === 'crm_stage' ? (
+                        <select
+                          value={r.value || 'buyer'}
+                          onChange={(e) => {
+                            const next = [...rules];
+                            next[idx] = { ...r, value: e.target.value };
+                            updateRules(next);
+                          }}
+                          className="rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1.5 text-[11px] text-zinc-100"
+                        >
+                          {CRM_STAGES.map((st) => (
+                            <option key={st.id} value={st.id}>
+                              {st.label}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          type="text"
+                          value={r.value || ''}
+                          onChange={(e) => {
+                            const next = [...rules];
+                            next[idx] = { ...r, value: e.target.value };
+                            updateRules(next);
+                          }}
+                          placeholder={
+                            r.field === 'business_hours'
+                              ? '08:00-18:00'
+                              : r.field === 'day_of_week'
+                                ? 'weekday, weekend ou seg,ter'
+                                : r.field === 'ltv_reais'
+                                  ? '497'
+                                  : 'Valor...'
+                          }
+                          className="rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1.5 text-xs text-zinc-100"
+                        />
+                      ))}
+                  </div>
+                </div>
+              );
+            })}
+
+            <button
+              type="button"
+              onClick={() => updateRules([...rules, { field: 'is_buyer', operator: 'is_true' }])}
+              className="flex w-full items-center justify-center gap-1 rounded-lg border border-dashed border-zinc-700 py-1.5 text-[11px] font-medium text-sky-300 hover:border-sky-500/50"
+            >
+              <Plus className="h-3 w-3" /> Adicionar Regra
+            </button>
+          </div>
+        );
+      })()}
+
+      {/* RANDOMIZER */}
+      {data.nodeType === 'randomizer' && (
+        <div className="space-y-3 rounded-xl border border-zinc-800 bg-[#09090b] p-3">
+          <div className="flex items-center justify-between text-xs">
+            <span className="text-zinc-400">Caminho A</span>
+            <span className="font-mono font-semibold text-cyan-400">
+              {Number(data.splitPercent ?? 50)}%
+            </span>
+          </div>
+          <input
+            type="range"
+            min={10}
+            max={90}
+            step={5}
+            value={Number(data.splitPercent ?? 50)}
+            onChange={(e) => onUpdateData('splitPercent', Number(e.target.value))}
+            className="w-full accent-cyan-400"
+          />
+          <p className="text-[11px] text-zinc-500">
+            Caminho B receberá {100 - Number(data.splitPercent ?? 50)}% dos leads.
+          </p>
+        </div>
+      )}
+
+      {/* CRM ACTIONS (tag node) */}
+      {data.nodeType === 'tag' && (() => {
+        const actions: CrmActionItem[] = Array.isArray(data.actions)
+          ? (data.actions as CrmActionItem[])
+          : [{ type: 'add_tag', value: String(data.tag || '') }];
+        const updateActions = (next: CrmActionItem[]) => onUpdateData('actions', next);
+
+        return (
+          <div className="space-y-3">
+            <p className="text-[11px] text-zinc-400">
+              Ações silenciosas executadas no CRM e grupos sem enviar mensagem ao lead:
+            </p>
+            {actions.map((op, idx) => (
+              <div
+                key={idx}
+                className="space-y-2 rounded-xl border border-zinc-800 bg-[#09090b] p-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <select
+                    value={op.type}
+                    onChange={(e) => {
+                      const next = [...actions];
+                      next[idx] = { type: e.target.value, key: '', value: '' };
+                      updateActions(next);
+                    }}
+                    className="min-w-0 flex-1 rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1 text-xs font-medium text-teal-300"
+                  >
+                    <option value="add_tag">+ Aplicar Etiqueta</option>
+                    <option value="remove_tag">- Remover Etiqueta</option>
+                    <option value="set_stage">Mover Etapa no Kanban</option>
+                    <option value="set_field">Preencher Campo</option>
+                    <option value="clear_field">Limpar Campo</option>
+                    <option value="remove_from_campaign_group">Remover Lead de Grupos</option>
+                    <option value="stop_other_funnels">Encerrar Outros Funis</option>
+                    <option value="pause_bot">Pausar Bot (Atendimento Humano)</option>
+                    <option value="notify_team">Notificar Equipe (WhatsApp)</option>
+                  </select>
+                  {actions.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => updateActions(actions.filter((_, i) => i !== idx))}
+                      className="shrink-0 text-[10px] text-rose-400 hover:underline"
+                    >
+                      Remover
+                    </button>
+                  )}
+                </div>
+
+                {op.type === 'set_stage' && (
+                  <select
+                    value={op.value || 'buyer'}
+                    onChange={(e) => {
+                      const next = [...actions];
+                      next[idx] = { ...op, value: e.target.value };
+                      updateActions(next);
+                    }}
+                    className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
+                  >
+                    {CRM_STAGES.map((st) => (
+                      <option key={st.id} value={st.id}>
+                        {st.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {op.type === 'remove_from_campaign_group' && (
+                  <select
+                    value={op.value || ''}
+                    onChange={(e) => {
+                      const next = [...actions];
+                      next[idx] = { ...op, value: e.target.value };
+                      updateActions(next);
+                    }}
+                    className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
+                  >
+                    <option value="">Selecione a campanha...</option>
+                    {campaigns.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {(op.type === 'set_field' || op.type === 'clear_field') && (
+                  <input
+                    type="text"
+                    value={op.key || ''}
+                    onChange={(e) => {
+                      const next = [...actions];
+                      next[idx] = { ...op, key: e.target.value };
+                      updateActions(next);
+                    }}
+                    placeholder="Nome do campo (ex: plano)"
+                    className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
+                  />
+                )}
+
+                {op.type === 'notify_team' && (
+                  <div className="space-y-2">
+                    <input
+                      type="text"
+                      value={op.value || ''}
+                      onChange={(e) => {
+                        const next = [...actions];
+                        next[idx] = { ...op, value: e.target.value };
+                        updateActions(next);
+                      }}
+                      placeholder="WhatsApp do atendente (5511...)"
+                      className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
+                    />
+                    <input
+                      type="text"
+                      value={op.key || ''}
+                      onChange={(e) => {
+                        const next = [...actions];
+                        next[idx] = { ...op, key: e.target.value };
+                        updateActions(next);
+                      }}
+                      placeholder="Nota (ex: Comprou {{produto}} - {{valor}})"
+                      className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
+                    />
+                    <VariablePicker
+                      compact
+                      onInsert={(tok) => {
+                        const next = [...actions];
+                        next[idx] = { ...op, key: `${op.key || ''}${tok}` };
+                        updateActions(next);
+                      }}
+                    />
+                  </div>
+                )}
+
+                {(op.type === 'add_tag' || op.type === 'remove_tag' || op.type === 'set_field') && (
+                  <div>
+                    <input
+                      type="text"
+                      value={op.value || ''}
+                      onChange={(e) => {
+                        const next = [...actions];
+                        next[idx] = { ...op, value: e.target.value };
+                        updateActions(next);
+                      }}
+                      placeholder={
+                        op.type === 'set_field'
+                          ? 'Valor (ex: VIP ou {{produto}})'
+                          : 'Nome da etiqueta'
+                      }
+                      className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
+                    />
+                    {op.type === 'set_field' && (
+                      <VariablePicker
+                        compact
+                        onInsert={(tok) => {
+                          const next = [...actions];
+                          next[idx] = { ...op, value: `${op.value || ''}${tok}` };
+                          updateActions(next);
+                        }}
+                      />
+                    )}
+                  </div>
+                )}
+
+                {op.type === 'stop_other_funnels' && (
+                  <p className="text-[10.5px] text-zinc-500">
+                    Cancela automaticamente qualquer outro funil de recuperação/sequência rodando para este lead.
+                  </p>
+                )}
+              </div>
+            ))}
+
+            <button
+              type="button"
+              onClick={() => updateActions([...actions, { type: 'add_tag', value: '' }])}
+              className="flex w-full items-center justify-center gap-1 rounded-lg border border-dashed border-zinc-700 py-1.5 text-[11px] font-medium text-teal-300 hover:border-teal-500/50"
+            >
+              <Plus className="h-3 w-3" /> Adicionar Ação
+            </button>
+          </div>
+        );
+      })()}
+
+      {/* SUBFUNNEL (Real dropdown of funnels) */}
+      {data.nodeType === 'subfunnel' && (
+        <div className="space-y-2 rounded-xl border border-zinc-800 bg-[#09090b] p-3">
+          <label className="text-[11px] font-medium text-zinc-400">Funil de Destino</label>
+          <select
+            value={data.targetFunnelId || ''}
+            onChange={(e) => {
+              const target = funnelsList.find((f) => f.id === e.target.value);
+              onUpdateData('targetFunnelId', e.target.value);
+              onUpdateData('targetFunnelName', target?.name || '');
+            }}
+            className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
+          >
+            <option value="">Selecione um funil...</option>
+            {funnelsList
+              .filter((f) => f.id !== currentFunnelId)
+              .map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.folder} / {f.name}
+                </option>
+              ))}
+          </select>
+          <p className="text-[10px] text-zinc-500">
+            Ao chegar neste bloco, a execução atual é concluída e o lead entra imediatamente no funil selecionado.
+          </p>
+        </div>
+      )}
+
+      {/* WEBHOOK */}
+      {data.nodeType === 'webhook' && (
+        <div className="space-y-3 rounded-xl border border-zinc-800 bg-[#09090b] p-3">
+          <div>
+            <label className="text-[11px] font-medium text-zinc-400">URL do Webhook (POST HTTPS)</label>
+            <input
+              type="url"
+              value={data.webhookUrl || ''}
+              onChange={(e) => onUpdateData('webhookUrl', e.target.value)}
+              placeholder="https://n8n.seudominio.com/webhook/..."
+              className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
+            />
+          </div>
+          <div>
+            <label className="text-[11px] font-medium text-zinc-400">
+              Header Authorization (opcional)
+            </label>
+            <input
+              type="text"
+              value={String(data.authHeader || '')}
+              onChange={(e) => onUpdateData('authHeader', e.target.value)}
+              placeholder="Bearer SEU_TOKEN"
+              className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
+            />
+          </div>
+          <pre className="rounded-lg border border-zinc-800 bg-[#111113] p-2.5 text-[10px] text-zinc-400 overflow-x-auto">
+{`{
+  "funnelId": "...",
+  "contact": { "phone", "name", "email", "ltvCents", "tags", "customFields" },
+  "purchase": { "plataforma", "produto", "valor", "codigo_pedido" }
+}`}
+          </pre>
+        </div>
+      )}
+
+      {/* GROUP ACTION (No mentionAll! Safe for Evolution v2) */}
+      {data.nodeType === 'group_action' && (
+        <div className="space-y-3 rounded-xl border border-zinc-800 bg-[#09090b] p-3">
+          <div>
+            <label className="text-[11px] font-medium text-zinc-400">Campanha</label>
+            <select
+              value={data.campaignId || ''}
+              onChange={(e) => onUpdateData('campaignId', e.target.value || undefined)}
+              className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
+            >
+              <option value="">Selecione uma campanha...</option>
+              {campaigns.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="text-[11px] font-medium text-zinc-400">Ação nos Grupos</label>
+            <select
+              value={data.groupAction || 'send_message'}
+              onChange={(e) => onUpdateData('groupAction', e.target.value)}
+              className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
+            >
+              <option value="send_message">Enviar Mensagem nos Grupos</option>
+              <option value="open_group">Abrir Grupos (Todos Falam)</option>
+              <option value="close_group">Fechar Grupos (Só Admins)</option>
+              <option value="remove_lead">Remover Lead dos Grupos</option>
+            </select>
+          </div>
+          {(data.groupAction || 'send_message') === 'send_message' && (
+            <div>
+              <label className="text-[11px] font-medium text-zinc-400">Mensagem no Grupo</label>
+              <textarea
+                rows={4}
+                value={data.text || ''}
+                onChange={(e) => onUpdateData('text', e.target.value)}
+                placeholder="Aviso de abertura de carrinho..."
+                className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
+              />
+              <VariablePicker
+                onInsert={(tok) => onUpdateData('text', `${data.text || ''}${tok}`)}
+              />
+            </div>
+          )}
+          {data.groupAction === 'remove_lead' && (
+            <p className="text-[10.5px] text-zinc-500">
+              Remove o telefone deste lead de todos os grupos da campanha (ex.: após compra aprovada).
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

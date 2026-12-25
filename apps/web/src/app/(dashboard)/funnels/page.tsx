@@ -13,6 +13,7 @@ import {
   Search,
   Sparkles,
   ExternalLink,
+  Plug,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 
@@ -22,6 +23,7 @@ interface FunnelSummary {
   folder: string;
   triggerType: string;
   triggerKey?: string | null;
+  productFilter?: string | null;
   active: boolean;
   updatedAt: string;
   _count?: { nodes: number; executions: number };
@@ -29,30 +31,52 @@ interface FunnelSummary {
 
 const TRIGGER_LABELS: Record<string, { label: string; color: string }> = {
   keyword: { label: 'Palavra-chave', color: 'bg-sky-500/15 text-sky-300 border-sky-500/30' },
+  welcome: { label: 'Boas-vindas (1ª msg)', color: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' },
+  media_fallback: { label: 'Mídia (áudio/foto/PDF)', color: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30' },
+  default_fallback: { label: 'Fallback Padrão', color: 'bg-zinc-800 text-zinc-300 border-zinc-700' },
   group_join: { label: 'Entrou no Grupo', color: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' },
   group_leave: { label: 'Saiu do Grupo', color: 'bg-orange-500/15 text-orange-300 border-orange-500/30' },
   checkout_pix: { label: 'PIX Pendente', color: 'bg-amber-500/15 text-amber-300 border-amber-500/30' },
   checkout_abandoned: { label: 'Carrinho Abandonado', color: 'bg-rose-500/15 text-rose-300 border-rose-500/30' },
   checkout_boleto: { label: 'Boleto Gerado', color: 'bg-orange-500/15 text-orange-300 border-orange-500/30' },
   checkout_approved: { label: 'Compra Aprovada', color: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' },
-  manual: { label: 'Manual / Disparo', color: 'bg-zinc-800 text-zinc-300 border-zinc-700' },
+  checkout_refunded: { label: 'Reembolso / Chargeback', color: 'bg-rose-500/15 text-rose-300 border-rose-500/30' },
+  checkout_subscription_canceled: { label: 'Assinatura Cancelada', color: 'bg-orange-500/15 text-orange-300 border-orange-500/30' },
+  tag_added: { label: 'Tag Adicionada', color: 'bg-teal-500/15 text-teal-300 border-teal-500/30' },
+  stage_changed: { label: 'Etapa CRM Alterada', color: 'bg-sky-500/15 text-sky-300 border-sky-500/30' },
+  manual: { label: 'Manual / API', color: 'bg-zinc-800 text-zinc-300 border-zinc-700' },
 };
+
+const PAYMENT_TRIGGERS = new Set([
+  'checkout_pix',
+  'checkout_abandoned',
+  'checkout_boleto',
+  'checkout_approved',
+  'checkout_refunded',
+  'checkout_subscription_canceled',
+]);
+
+type TemplateKey = 'blank' | 'welcome' | 'pix' | 'abandoned' | 'post_purchase' | 'meteoric_open';
 
 export default function FunnelsDirectoryPage() {
   const router = useRouter();
   const [funnels, setFunnels] = useState<FunnelSummary[]>([]);
   const [selectedFolder, setSelectedFolder] = useState<string>('ALL');
-  const [categoryTab, setCategoryTab] = useState<'all' | '1x1' | 'groups'>('all');
-  const [customFolders, setCustomFolders] = useState<string[]>(['Geral', 'Lançamento Abril', 'Recuperação Checkout']);
+  const [categoryTab, setCategoryTab] = useState<'all' | '1x1' | 'payment' | 'groups'>('all');
+  const [customFolders, setCustomFolders] = useState<string[]>([
+    'Geral',
+    'Lançamento',
+    'Recuperação Checkout',
+    'Pós-Compra VIP',
+  ]);
   const [newFolderName, setNewFolderName] = useState('');
   const [search, setSearch] = useState('');
   const [showCreateModal, setShowCreateModal] = useState(false);
 
-  // Create modal state
   const [newName, setNewName] = useState('');
   const [newFolder, setNewFolder] = useState('Geral');
   const [newTrigger, setNewTrigger] = useState('keyword');
-  const [newTemplate, setNewTemplate] = useState<'blank' | 'pix' | 'welcome' | 'meteoric_open'>('welcome');
+  const [newTemplate, setNewTemplate] = useState<TemplateKey>('welcome');
   const [creatingFunnel, setCreatingFunnel] = useState(false);
   const [createError, setCreateError] = useState('');
 
@@ -94,20 +118,29 @@ export default function FunnelsDirectoryPage() {
   async function handleCreateFunnel(e: React.FormEvent) {
     e.preventDefault();
 
-    const templates = {
+    const templates: Record<
+      TemplateKey,
+      {
+        defaultTrigger: string;
+        nodes: Array<{ id: string; type: string; label: string; position: { x: number; y: number }; data: Record<string, unknown> }>;
+        edges: Array<{ sourceNodeId: string; targetNodeId: string; sourceHandle: string | null }>;
+      }
+    > = {
       blank: {
+        defaultTrigger: newTrigger,
         nodes: [
-          { id: 'n_start', type: 'start', label: 'Início', position: { x: 250, y: 40 }, data: {} },
-          { id: 'n_msg1', type: 'message', label: 'Mensagem 1', position: { x: 250, y: 180 }, data: { text: '{Oi|Olá} {{nome}}!' } },
+          { id: 'n_start', type: 'start', label: 'Início', position: { x: 60, y: 120 }, data: {} },
+          { id: 'n_msg1', type: 'message', label: 'Mensagem 1', position: { x: 420, y: 120 }, data: { text: '{Oi|Olá} {{primeiro_nome}}!' } },
         ],
         edges: [{ sourceNodeId: 'n_start', targetNodeId: 'n_msg1', sourceHandle: null }],
       },
       welcome: {
+        defaultTrigger: newTrigger,
         nodes: [
-          { id: 'n_start', type: 'start', label: 'Entrou no Grupo / Palavra-chave', position: { x: 250, y: 40 }, data: {} },
-          { id: 'n_msg1', type: 'message', label: 'Boas-vindas VIP', position: { x: 250, y: 170 }, data: { text: '{Oi|Olá} {{nome}}! Que bom ter você no lançamento.' } },
-          { id: 'n_delay', type: 'delay', label: 'Espera 3 min', position: { x: 250, y: 310 }, data: { seconds: 180 } },
-          { id: 'n_menu', type: 'menu', label: 'Pergunta de Qualificação', position: { x: 250, y: 440 }, data: { text: 'Você já garantiu sua vaga?', choices: ['Sim', 'Ainda não'], waitForReply: true } },
+          { id: 'n_start', type: 'start', label: 'Gatilho Inicial', position: { x: 60, y: 120 }, data: {} },
+          { id: 'n_msg1', type: 'message', label: 'Boas-vindas VIP', position: { x: 400, y: 120 }, data: { text: '{Oi|Olá} {{primeiro_nome}}! Que bom ter você por aqui.' } },
+          { id: 'n_delay', type: 'delay', label: 'Espera 3 min', position: { x: 760, y: 120 }, data: { seconds: 180, windowStartHour: 8, windowEndHour: 21 } },
+          { id: 'n_menu', type: 'menu', label: 'Pergunta de Qualificação', position: { x: 1120, y: 120 }, data: { text: 'Você já conhece nossa oferta principal?', choices: ['Sim, quero detalhes', 'Ainda não'], waitForReply: true } },
         ],
         edges: [
           { sourceNodeId: 'n_start', targetNodeId: 'n_msg1', sourceHandle: null },
@@ -116,22 +149,114 @@ export default function FunnelsDirectoryPage() {
         ],
       },
       pix: {
+        defaultTrigger: 'checkout_pix',
         nodes: [
-          { id: 'n_start', type: 'start', label: 'PIX Pendente', position: { x: 250, y: 40 }, data: {} },
-          { id: 'n_delay', type: 'delay', label: 'Espera 15 min', position: { x: 250, y: 170 }, data: { seconds: 900 } },
-          { id: 'n_msg1', type: 'message', label: 'Lembrete + PIX Copia e Cola', position: { x: 250, y: 300 }, data: { text: '{Oi|Olá} {{nome}}, seu PIX para {{produto}} ainda está ativo! Copie abaixo:\n\n{{pix_copia_cola}}' } },
+          { id: 'n_start', type: 'start', label: 'PIX Pendente', position: { x: 60, y: 120 }, data: {} },
+          { id: 'n_delay', type: 'delay', label: 'Espera 15 min', position: { x: 400, y: 120 }, data: { seconds: 900, windowStartHour: 8, windowEndHour: 22 } },
+          {
+            id: 'n_msg1',
+            type: 'message',
+            label: 'Lembrete + PIX Copia e Cola',
+            position: { x: 760, y: 120 },
+            data: {
+              text: '{Oi|Olá} {{primeiro_nome}}! Vi que seu PIX de *{{valor}}* para *{{produto}}* ainda está pendente.\n\nPara facilitar, copie o código abaixo e pague pelo app do banco:',
+            },
+          },
+          {
+            id: 'n_msg2',
+            type: 'message',
+            label: 'Código PIX',
+            position: { x: 1120, y: 120 },
+            data: { text: '{{pix_copia_cola}}' },
+          },
+        ],
+        edges: [
+          { sourceNodeId: 'n_start', targetNodeId: 'n_delay', sourceHandle: null },
+          { sourceNodeId: 'n_delay', targetNodeId: 'n_msg1', sourceHandle: null },
+          { sourceNodeId: 'n_msg1', targetNodeId: 'n_msg2', sourceHandle: null },
+        ],
+      },
+      abandoned: {
+        defaultTrigger: 'checkout_abandoned',
+        nodes: [
+          { id: 'n_start', type: 'start', label: 'Carrinho Abandonado', position: { x: 60, y: 120 }, data: {} },
+          { id: 'n_delay', type: 'delay', label: 'Espera 10 min', position: { x: 400, y: 120 }, data: { seconds: 600, windowStartHour: 8, windowEndHour: 21 } },
+          {
+            id: 'n_msg1',
+            type: 'message',
+            label: 'Resgate de Checkout',
+            position: { x: 760, y: 120 },
+            data: {
+              text: '{Oi|Olá} {{primeiro_nome}}! Notei que você quase garantiu *{{produto}}* ({{valor}}).\n\nFicou alguma dúvida ou problema no pagamento? Se quiser retomar agora:\n{{checkout_url}}',
+              waitForReply: true,
+            },
+          },
         ],
         edges: [
           { sourceNodeId: 'n_start', targetNodeId: 'n_delay', sourceHandle: null },
           { sourceNodeId: 'n_delay', targetNodeId: 'n_msg1', sourceHandle: null },
         ],
       },
-      meteoric_open: {
+      post_purchase: {
+        defaultTrigger: 'checkout_approved',
         nodes: [
-          { id: 'n_start', type: 'start', label: 'Abertura Meteórica', position: { x: 80, y: 120 }, data: {} },
-          { id: 'n_grp_open', type: 'group_action', label: 'Abrir Grupos + Aviso', position: { x: 420, y: 120 }, data: { groupAction: 'send_message', text: '🚨 CARRINHO ABERTO! O link com bônus está liberado apenas por hoje:\n\nhttps://seucheckout.com', mentionAll: true } },
-          { id: 'n_msg_pv', type: 'message', label: 'Link no Privado', position: { x: 760, y: 120 }, data: { text: '{Oi|Olá} {{nome}}! Acabamos de liberar o link oficial do Lançamento Meteórico no seu privado 👇' } },
-          { id: 'n_tag', type: 'tag', label: 'Tag Carrinho Aberto', position: { x: 1100, y: 120 }, data: { tag: 'meteorico-aberto' } },
+          { id: 'n_start', type: 'start', label: 'Compra Aprovada', position: { x: 60, y: 120 }, data: {} },
+          {
+            id: 'n_crm',
+            type: 'tag',
+            label: 'Atualizar CRM',
+            position: { x: 400, y: 120 },
+            data: {
+              actions: [
+                { type: 'add_tag', value: 'comprador-vip' },
+                { type: 'set_stage', value: 'buyer' },
+                { type: 'stop_other_funnels' },
+              ],
+            },
+          },
+          {
+            id: 'n_msg1',
+            type: 'message',
+            label: 'Boas-vindas Pós-Compra',
+            position: { x: 760, y: 120 },
+            data: {
+              text: 'Parabéns, {{primeiro_nome}}! Sua compra de *{{produto}}* ({{valor}}) via {{plataforma}} foi aprovada com sucesso.\n\nSeu acesso já está sendo liberado no e-mail cadastrado. Se precisar de qualquer suporte, é só me chamar aqui!',
+            },
+          },
+        ],
+        edges: [
+          { sourceNodeId: 'n_start', targetNodeId: 'n_crm', sourceHandle: null },
+          { sourceNodeId: 'n_crm', targetNodeId: 'n_msg1', sourceHandle: null },
+        ],
+      },
+      meteoric_open: {
+        defaultTrigger: newTrigger,
+        nodes: [
+          { id: 'n_start', type: 'start', label: 'Abertura Meteórica', position: { x: 60, y: 120 }, data: {} },
+          {
+            id: 'n_grp_open',
+            type: 'group_action',
+            label: 'Abrir Grupos + Aviso',
+            position: { x: 400, y: 120 },
+            data: {
+              groupAction: 'send_message',
+              text: 'CARRINHO ABERTO! O link com bônus está liberado apenas por hoje:\n\nhttps://seucheckout.com',
+            },
+          },
+          {
+            id: 'n_msg_pv',
+            type: 'message',
+            label: 'Link no Privado',
+            position: { x: 760, y: 120 },
+            data: { text: '{Oi|Olá} {{primeiro_nome}}! Acabamos de liberar o link oficial no seu privado.' },
+          },
+          {
+            id: 'n_tag',
+            type: 'tag',
+            label: 'Tag Carrinho Aberto',
+            position: { x: 1120, y: 120 },
+            data: { actions: [{ type: 'add_tag', value: 'meteorico-aberto' }] },
+          },
         ],
         edges: [
           { sourceNodeId: 'n_start', targetNodeId: 'n_grp_open', sourceHandle: null },
@@ -150,7 +275,7 @@ export default function FunnelsDirectoryPage() {
         body: JSON.stringify({
           name: newName,
           folder: newFolder,
-          triggerType: newTemplate === 'pix' ? 'checkout_pix' : newTrigger,
+          triggerType: tpl.defaultTrigger,
           active: true,
           nodes: tpl.nodes,
           edges: tpl.edges,
@@ -170,38 +295,49 @@ export default function FunnelsDirectoryPage() {
     const matchFolder = selectedFolder === 'ALL' || f.folder === selectedFolder;
     const matchSearch = !search || f.name.toLowerCase().includes(search.toLowerCase());
     const isGroupTrigger = f.triggerType === 'group_join' || f.triggerType === 'group_leave';
+    const isPaymentTrigger = PAYMENT_TRIGGERS.has(f.triggerType);
     const matchCategory =
       categoryTab === 'all' ||
       (categoryTab === 'groups' && isGroupTrigger) ||
-      (categoryTab === '1x1' && !isGroupTrigger);
+      (categoryTab === 'payment' && isPaymentTrigger) ||
+      (categoryTab === '1x1' && !isGroupTrigger && !isPaymentTrigger);
     return matchFolder && matchSearch && matchCategory;
   });
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
+        <div className="min-w-0">
           <h1 className="text-lg font-semibold tracking-tight text-zinc-100">
             Fluxos &amp; Funis 1x1
           </h1>
           <p className="text-xs text-zinc-500">
-            Organize seus fluxos em pastas por lançamento ou produto e edite em tela cheia.
+            Organize seus fluxos de WhatsApp, recuperação de checkout e pós-compra em pastas.
           </p>
         </div>
-        <button
-          onClick={() => {
-            setNewFolder(selectedFolder === 'ALL' ? 'Geral' : selectedFolder);
-            setShowCreateModal(true);
-          }}
-          className="flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
-        >
-          <Plus className="h-3.5 w-3.5" /> Criar Novo Fluxo
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/integrations"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs font-medium text-zinc-200 hover:border-zinc-700 hover:bg-zinc-900"
+          >
+            <Plug className="h-3.5 w-3.5 text-amber-400" />
+            Integrações de Pagamento
+          </Link>
+          <button
+            onClick={() => {
+              setNewFolder(selectedFolder === 'ALL' ? 'Geral' : selectedFolder);
+              setShowCreateModal(true);
+            }}
+            className="flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
+          >
+            <Plus className="h-3.5 w-3.5" /> Criar Novo Fluxo
+          </button>
+        </div>
       </div>
 
       <div className="grid gap-6 lg:grid-cols-12">
         {/* Left Folders Sidebar */}
-        <div className="lg:col-span-3 space-y-3 rounded-xl border border-zinc-800/80 bg-[#111113] p-4 h-fit">
+        <div className="h-fit space-y-3 rounded-xl border border-zinc-800/80 bg-[#111113] p-4 lg:col-span-3">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
             Pastas / Campanhas
           </div>
@@ -247,17 +383,17 @@ export default function FunnelsDirectoryPage() {
             })}
           </div>
 
-          <form onSubmit={handleAddFolder} className="pt-2 border-t border-zinc-800/80 flex gap-1.5">
+          <form onSubmit={handleAddFolder} className="flex gap-1.5 border-t border-zinc-800/80 pt-2">
             <input
               type="text"
               value={newFolderName}
               onChange={(e) => setNewFolderName(e.target.value)}
               placeholder="Nova pasta..."
-              className="flex-1 rounded-lg border border-zinc-800 bg-[#09090b] px-2.5 py-1.5 text-xs text-zinc-200 outline-none focus:border-emerald-500"
+              className="min-w-0 flex-1 rounded-lg border border-zinc-800 bg-[#09090b] px-2.5 py-1.5 text-xs text-zinc-200 outline-none focus:border-emerald-500"
             />
             <button
               type="submit"
-              className="rounded-lg bg-zinc-800 p-1.5 text-zinc-200 hover:bg-zinc-700"
+              className="shrink-0 rounded-lg bg-zinc-800 p-1.5 text-zinc-200 hover:bg-zinc-700"
               title="Criar Pasta"
             >
               <FolderPlus className="h-3.5 w-3.5" />
@@ -266,14 +402,15 @@ export default function FunnelsDirectoryPage() {
         </div>
 
         {/* Right Flows Table */}
-        <div className="lg:col-span-9 space-y-4">
+        <div className="min-w-0 space-y-4 lg:col-span-9">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="inline-flex rounded-lg border border-zinc-800 bg-[#111113] p-1 text-xs">
+            <div className="inline-flex flex-wrap rounded-lg border border-zinc-800 bg-[#111113] p-1 text-xs">
               {(
                 [
                   { id: 'all', label: 'Todos' },
-                  { id: '1x1', label: 'Funis 1x1 (Vendas / PV)' },
-                  { id: 'groups', label: 'Disparador de Grupos' },
+                  { id: '1x1', label: 'WhatsApp 1x1' },
+                  { id: 'payment', label: 'Pagamentos / Checkout' },
+                  { id: 'groups', label: 'Grupos' },
                 ] as const
               ).map((tab) => (
                 <button
@@ -282,7 +419,7 @@ export default function FunnelsDirectoryPage() {
                   onClick={() => setCategoryTab(tab.id)}
                   className={`rounded-md px-3 py-1.5 font-medium transition ${
                     categoryTab === tab.id
-                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                      ? 'border border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
                       : 'text-zinc-400 hover:text-zinc-200'
                   }`}
                 >
@@ -290,7 +427,7 @@ export default function FunnelsDirectoryPage() {
                 </button>
               ))}
             </div>
-            <div className="flex flex-1 min-w-[220px] items-center gap-2 rounded-xl border border-zinc-800/80 bg-[#111113] px-3.5 py-2">
+            <div className="flex min-w-[200px] flex-1 items-center gap-2 rounded-xl border border-zinc-800/80 bg-[#111113] px-3.5 py-2">
               <Search className="h-4 w-4 text-zinc-500" />
               <input
                 type="text"
@@ -306,10 +443,10 @@ export default function FunnelsDirectoryPage() {
             <div className="rounded-xl border border-dashed border-zinc-800 bg-[#111113] p-12 text-center">
               <Sparkles className="mx-auto h-7 w-7 text-emerald-500/70" />
               <h3 className="mt-3 text-sm font-medium text-zinc-200">
-                Nenhum fluxo nesta pasta ainda
+                Nenhum fluxo encontrado neste filtro
               </h3>
               <p className="mt-1 text-xs text-zinc-500">
-                Crie um fluxo do zero ou comece de um template pronto de Lançamento / PIX.
+                Crie um fluxo do zero ou use um template pronto de PIX, Carrinho Abandonado ou Pós-Compra VIP.
               </p>
               <button
                 onClick={() => setShowCreateModal(true)}
@@ -319,7 +456,7 @@ export default function FunnelsDirectoryPage() {
               </button>
             </div>
           ) : (
-            <div className="overflow-hidden rounded-xl border border-zinc-800/80 bg-[#111113]">
+            <div className="overflow-x-auto rounded-xl border border-zinc-800/80 bg-[#111113]">
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-zinc-800/80 bg-zinc-900/50 text-[11px] uppercase text-zinc-500">
                   <tr>
@@ -358,6 +495,7 @@ export default function FunnelsDirectoryPage() {
                           </Link>
                           <div className="text-[11px] text-zinc-500">
                             {f._count?.nodes || 0} blocos · {f._count?.executions || 0} execuções
+                            {f.productFilter ? ` · Produto: ${f.productFilter}` : ''}
                           </div>
                         </td>
                         <td className="px-4 py-3">
@@ -366,7 +504,7 @@ export default function FunnelsDirectoryPage() {
                           </span>
                         </td>
                         <td className="px-4 py-3">
-                          <span className={`rounded border px-2 py-0.5 text-[11px] font-medium ${trig.color}`}>
+                          <span className={`whitespace-nowrap rounded border px-2 py-0.5 text-[11px] font-medium ${trig.color}`}>
                             {trig.label}
                           </span>
                         </td>
@@ -409,7 +547,7 @@ export default function FunnelsDirectoryPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
           <form
             onSubmit={handleCreateFunnel}
-            className="w-full max-w-md space-y-4 rounded-xl border border-zinc-800 bg-[#111113] p-6 shadow-2xl"
+            className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl border border-zinc-800 bg-[#111113] p-6 shadow-2xl"
           >
             <h2 className="text-base font-semibold text-zinc-100">Novo Fluxo de Automação</h2>
 
@@ -421,17 +559,17 @@ export default function FunnelsDirectoryPage() {
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
                 placeholder="Ex: Recuperação PIX 15min"
-                className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-700 focus:outline-none"
+                className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500 focus:outline-none"
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
                 <label className="text-xs font-medium text-zinc-400">Pasta / Campanha</label>
                 <select
                   value={newFolder}
                   onChange={(e) => setNewFolder(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-zinc-700 focus:outline-none"
+                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100"
                 >
                   {customFolders.map((f) => (
                     <option key={f} value={f}>
@@ -445,13 +583,19 @@ export default function FunnelsDirectoryPage() {
                 <select
                   value={newTrigger}
                   onChange={(e) => setNewTrigger(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-zinc-700 focus:outline-none"
+                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100"
                 >
                   <option value="keyword">Palavra-chave</option>
+                  <option value="welcome">Boas-vindas (1ª msg)</option>
                   <option value="group_join">Entrou no Grupo</option>
                   <option value="checkout_pix">PIX Pendente</option>
                   <option value="checkout_abandoned">Carrinho Abandonado</option>
-                  <option value="manual">Manual / Disparo</option>
+                  <option value="checkout_boleto">Boleto Gerado</option>
+                  <option value="checkout_approved">Compra Aprovada</option>
+                  <option value="checkout_refunded">Reembolso / Chargeback</option>
+                  <option value="tag_added">Tag Adicionada</option>
+                  <option value="stage_changed">Etapa CRM Alterada</option>
+                  <option value="manual">Manual / API</option>
                 </select>
               </div>
             </div>
@@ -461,17 +605,19 @@ export default function FunnelsDirectoryPage() {
               <div className="mt-1.5 grid grid-cols-2 gap-2">
                 {(
                   [
-                    ['welcome', 'Meteórico: Boas-vindas'],
-                    ['meteoric_open', 'Meteórico: Abrir Carrinho'],
-                    ['pix', 'Recuperar PIX'],
-                    ['blank', 'Em branco'],
+                    ['welcome', 'Boas-vindas & Qualificação'],
+                    ['pix', 'Recuperar PIX ({{valor}})'],
+                    ['abandoned', 'Carrinho Abandonado'],
+                    ['post_purchase', 'Pós-Compra VIP'],
+                    ['meteoric_open', 'Abertura de Grupos'],
+                    ['blank', 'Começar em Branco'],
                   ] as const
                 ).map(([key, label]) => (
                   <button
                     type="button"
                     key={key}
                     onClick={() => setNewTemplate(key)}
-                    className={`rounded-lg border px-2 py-2 text-xs font-medium ${
+                    className={`rounded-lg border px-2.5 py-2 text-xs font-medium transition ${
                       newTemplate === key
                         ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-400'
                         : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'

@@ -3,7 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../../lib/prisma.js';
 import { authenticate } from '../auth/auth.guard.js';
-import { startFunnelExecution } from '../funnels/funnel-engine.js';
+import { startFunnelExecution, triggerFunnelsByEvent } from '../funnels/funnel-engine.js';
 import { extractTrackingParams, trackLeadEvent } from './tracking.service.js';
 
 const trackEventSchema = z
@@ -240,6 +240,16 @@ export async function leadsRoutes(app: FastifyInstance) {
           toStage: body.stage,
         },
       }).catch(() => {});
+      await triggerFunnelsByEvent('stage_changed', id, body.stage).catch(() => {});
+    }
+
+    if (body.tags !== undefined) {
+      const addedTags = body.tags.filter(
+        (tag) => !existing.tags.some((prev) => prev.toLowerCase() === tag.toLowerCase()),
+      );
+      for (const addedTag of addedTags) {
+        await triggerFunnelsByEvent('tag_added', id, addedTag).catch(() => {});
+      }
     }
 
     return { lead };

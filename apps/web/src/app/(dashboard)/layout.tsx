@@ -14,6 +14,7 @@ import {
   Menu,
   X,
   Bot,
+  Plug,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 
@@ -23,7 +24,7 @@ interface SidebarCampaign {
   status: string;
 }
 
-const DOT_COLORS = ['bg-rose-500', 'bg-sky-500', 'bg-emerald-500', 'bg-violet-500', 'bg-amber-500'];
+const DOT_COLORS = ['bg-rose-500', 'bg-sky-500', 'bg-emerald-500', 'bg-teal-500', 'bg-amber-500'];
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -179,7 +180,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
           {/* DevFunil */}
           <div className="space-y-1">
-            <div className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-violet-400/80">
+            <div className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-sky-400/80">
               DevFunil · 1x1 &amp; CRM
             </div>
             <div className="space-y-0.5">
@@ -191,6 +192,16 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 <span className="flex items-center gap-2.5">
                   <GitBranch className="h-4 w-4 text-zinc-400" />
                   Funis 1x1
+                </span>
+              </Link>
+              <Link
+                href="/integrations"
+                onClick={() => setSidebarOpen(false)}
+                className={navLinkClass(pathname.startsWith('/integrations'))}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Plug className="h-4 w-4 text-amber-400" />
+                  Integrações &amp; Checkout
                 </span>
               </Link>
               <Link

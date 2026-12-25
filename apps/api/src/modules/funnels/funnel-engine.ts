@@ -1,6 +1,7 @@
 import { prisma } from '../../lib/prisma.js';
 import { getProvider } from '../../providers/provider.factory.js';
 import { funnelQueue } from '../../queues/queues.js';
+import { formatCentsBRL } from '../webhooks/checkout-platforms.js';
 
 export interface FunnelNodeRecord {
   id: string;
@@ -14,9 +15,11 @@ export interface FunnelEdgeRecord {
   sourceHandle: string | null;
 }
 
+const BRT_DAYS = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sab'] as const;
+
 /**
  * Computes delay in ms, optionally shifting execution into an allowed [startHour, endHour) window
- * (using BRT UTC-3 by default) so follow-ups never fire in the middle of the night.
+ * (using BRT UTC-3 by default) and optionally skipping Saturdays/Sundays so follow-ups feel human.
  */
 export function computeSmartDelayMs(
   seconds: number,
@@ -24,28 +27,41 @@ export function computeSmartDelayMs(
   windowEndHour?: number,
   now: Date = new Date(),
   tzOffsetHours = -3,
+  skipWeekends = false,
 ): number {
   const baseTargetMs = now.getTime() + Math.max(1, seconds) * 1000;
-  if (
-    windowStartHour === undefined ||
-    windowEndHour === undefined ||
-    windowStartHour === windowEndHour
-  ) {
+  const hasWindow =
+    windowStartHour !== undefined &&
+    windowEndHour !== undefined &&
+    windowStartHour !== windowEndHour;
+
+  if (!hasWindow && !skipWeekends) {
     return baseTargetMs - now.getTime();
   }
 
   const localTarget = new Date(baseTargetMs + tzOffsetHours * 3600 * 1000);
-  const hour = localTarget.getUTCHours();
-
-  if (hour >= windowStartHour && hour < windowEndHour) {
-    return baseTargetMs - now.getTime();
-  }
-
   const adjustedLocal = new Date(localTarget);
-  if (hour >= windowEndHour) {
-    adjustedLocal.setUTCDate(adjustedLocal.getUTCDate() + 1);
+
+  if (hasWindow) {
+    const hour = adjustedLocal.getUTCHours();
+    if (hour < windowStartHour! || hour >= windowEndHour!) {
+      if (hour >= windowEndHour!) {
+        adjustedLocal.setUTCDate(adjustedLocal.getUTCDate() + 1);
+      }
+      adjustedLocal.setUTCHours(windowStartHour!, 0, 0, 0);
+    }
   }
-  adjustedLocal.setUTCHours(windowStartHour, 0, 0, 0);
+
+  if (skipWeekends) {
+    const day = adjustedLocal.getUTCDay(); // 0 = Sun, 6 = Sat
+    if (day === 6) {
+      adjustedLocal.setUTCDate(adjustedLocal.getUTCDate() + 2);
+      adjustedLocal.setUTCHours(hasWindow ? windowStartHour! : 8, 0, 0, 0);
+    } else if (day === 0) {
+      adjustedLocal.setUTCDate(adjustedLocal.getUTCDate() + 1);
+      adjustedLocal.setUTCHours(hasWindow ? windowStartHour! : 8, 0, 0, 0);
+    }
+  }
 
   const adjustedUtcMs = adjustedLocal.getTime() - tzOffsetHours * 3600 * 1000;
   return Math.max(1000, adjustedUtcMs - now.getTime());
@@ -73,11 +89,24 @@ export interface ConditionRule {
     | 'equals'
     | 'not_equals'
     | 'contains'
+    | 'not_contains'
     | 'starts_with'
     | 'filled'
+    | 'not_filled'
+    | 'gt'
+    | 'gte'
+    | 'lt'
+    | 'is_true'
+    | 'is_false'
     | 'in_hours'
     | 'out_hours';
   value?: string;
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
 }
 
 export function evaluateConditionNode(
@@ -87,9 +116,13 @@ export function evaluateConditionNode(
     email?: string | null;
     tags: string[];
     customFields?: unknown;
+    metadata?: unknown;
+    ltvCents?: number;
+    utmSource?: string | null;
   },
   ctx: Record<string, unknown>,
   replyText?: string,
+  now: Date = new Date(),
 ): boolean {
   const rules = Array.isArray(node.data.rules) ? (node.data.rules as ConditionRule[]) : [];
   if (rules.length === 0) {
@@ -98,29 +131,73 @@ export function evaluateConditionNode(
     return Boolean(expected && candidate.includes(expected));
   }
 
-  const custom = (contact.customFields as Record<string, unknown>) || {};
+  const custom = asRecord(contact.customFields);
+  const meta = asRecord(contact.metadata);
+
   const evalRule = (r: ConditionRule): boolean => {
     const val = (r.value || '').trim().toLowerCase();
+
     if (r.field === 'tag') {
       const has = contact.tags.some((t) => t.toLowerCase() === val);
       return r.operator === 'not_has' ? !has : has;
     }
+
+    if (r.field === 'is_buyer') {
+      const isBuyer =
+        (contact.ltvCents || 0) > 0 ||
+        contact.tags.some((t) => t.toLowerCase() === 'comprador');
+      return r.operator === 'is_false' ? !isBuyer : isBuyer;
+    }
+
+    if (r.field === 'ltv_reais') {
+      const ltvReais = (contact.ltvCents || 0) / 100;
+      const target = Number(String(r.value || '').replace(',', '.'));
+      if (!Number.isFinite(target)) return false;
+      if (r.operator === 'gt') return ltvReais > target;
+      if (r.operator === 'gte') return ltvReais >= target;
+      if (r.operator === 'lt') return ltvReais < target;
+      if (r.operator === 'not_equals') return ltvReais !== target;
+      return ltvReais === target;
+    }
+
     if (r.field === 'business_hours') {
       const [startStr, endStr] = (r.value || '08:00-18:00').split('-');
       const toMin = (hhmm: string) => {
         const [h, m] = hhmm.split(':').map(Number);
         return (h || 0) * 60 + (m || 0);
       };
-      const brtNow = new Date(Date.now() - 3 * 3600 * 1000);
+      const brtNow = new Date(now.getTime() - 3 * 3600 * 1000);
       const curMin = brtNow.getUTCHours() * 60 + brtNow.getUTCMinutes();
       const inside = curMin >= toMin(startStr || '08:00') && curMin < toMin(endStr || '18:00');
       return r.operator === 'out_hours' ? !inside : inside;
+    }
+
+    if (r.field === 'day_of_week') {
+      const brtNow = new Date(now.getTime() - 3 * 3600 * 1000);
+      const dayIdx = brtNow.getUTCDay();
+      const todayLabel = BRT_DAYS[dayIdx];
+      const isWeekend = dayIdx === 0 || dayIdx === 6;
+      const expected = val || 'weekday';
+      const matches =
+        expected === 'weekend' || expected === 'fim_de_semana'
+          ? isWeekend
+          : expected === 'weekday' || expected === 'dia_util'
+            ? !isWeekend
+            : expected
+                .split(',')
+                .map((d) => d.trim())
+                .includes(todayLabel);
+      return r.operator === 'not_equals' ? !matches : matches;
     }
 
     let rawField = '';
     if (r.field === 'last_reply') rawField = String(replyText ?? ctx.lastReply ?? '');
     else if (r.field === 'name') rawField = String(contact.name || '');
     else if (r.field === 'email') rawField = String(contact.email || '');
+    else if (r.field === 'produto') rawField = String(meta.produto || '');
+    else if (r.field === 'plataforma') rawField = String(meta.plataforma || meta.lastProvider || '');
+    else if (r.field === 'crm_stage') rawField = String(custom.crmStage || 'new');
+    else if (r.field === 'utm_source') rawField = String(contact.utmSource || '');
     else {
       const key = r.field.replace(/^customFields\./, '');
       rawField = String(custom[key] ?? '');
@@ -128,9 +205,19 @@ export function evaluateConditionNode(
 
     const low = rawField.trim().toLowerCase();
     if (r.operator === 'filled') return low.length > 0;
+    if (r.operator === 'not_filled') return low.length === 0;
     if (r.operator === 'equals') return low === val;
     if (r.operator === 'not_equals') return low !== val;
     if (r.operator === 'starts_with') return low.startsWith(val);
+    if (r.operator === 'not_contains') return !val || !low.includes(val);
+    if (r.operator === 'gt' || r.operator === 'gte' || r.operator === 'lt') {
+      const left = Number(low.replace(',', '.'));
+      const right = Number(val.replace(',', '.'));
+      if (!Number.isFinite(left) || !Number.isFinite(right)) return false;
+      if (r.operator === 'gt') return left > right;
+      if (r.operator === 'gte') return left >= right;
+      return left < right;
+    }
     return low.includes(val);
   };
 
@@ -249,6 +336,59 @@ export async function startFunnelExecution(
   return execution;
 }
 
+/**
+ * Fires active funnels matching a CRM lifecycle trigger (e.g. `tag_added`, `stage_changed`)
+ * with anti-loop depth limiting and 30s deduplication per (funnel, contact).
+ */
+export async function triggerFunnelsByEvent(
+  triggerType: string,
+  contactId: string,
+  matchKey?: string,
+  depth = 0,
+): Promise<number> {
+  if (depth >= 4) return 0;
+
+  const funnels = await prisma.funnel.findMany({
+    where: { active: true, triggerType },
+    orderBy: [{ priority: 'asc' }, { updatedAt: 'desc' }],
+    select: { id: true, triggerKey: true },
+  });
+
+  if (funnels.length === 0) return 0;
+
+  const normalizedMatch = (matchKey || '').trim().toLowerCase();
+  const dedupeSince = new Date(Date.now() - 30_000);
+  let triggered = 0;
+
+  for (const funnel of funnels) {
+    const rawKey = (funnel.triggerKey || '').trim().toLowerCase();
+    if (rawKey) {
+      const allowed = rawKey
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (allowed.length > 0 && !allowed.includes(normalizedMatch)) {
+        continue;
+      }
+    }
+
+    const recent = await prisma.funnelExecution.findFirst({
+      where: {
+        funnelId: funnel.id,
+        contactId,
+        createdAt: { gte: dedupeSince },
+      },
+      select: { id: true },
+    });
+    if (recent) continue;
+
+    const exec = await startFunnelExecution(funnel.id, contactId, undefined, depth);
+    if (exec) triggered += 1;
+  }
+
+  return triggered;
+}
+
 export async function stepFunnelExecution(
   executionId: string,
   incomingReply?: string,
@@ -271,7 +411,7 @@ export async function stepFunnelExecution(
     return;
   }
 
-  const rawCtx = ((execution.context || {}) as Record<string, unknown>);
+  const rawCtx = asRecord(execution.context);
   const stepCount = Number(rawCtx.stepCount || 0);
   if (stepCount >= 100) {
     await prisma.funnelExecution.update({
@@ -321,7 +461,7 @@ export async function stepFunnelExecution(
     return;
   }
 
-  const ctx = (execution.context as Record<string, unknown>) || {};
+  const ctx = asRecord(execution.context);
   const resolvedInstId = ctx.instanceId
     ? String(ctx.instanceId)
     : execution.funnel.instanceId || undefined;
@@ -386,7 +526,7 @@ export async function stepFunnelExecution(
         });
       } else {
         const key = saveToField.replace(/^customFields\./, '');
-        const curCustom = (execution.contact.customFields as Record<string, unknown>) || {};
+        const curCustom = asRecord(execution.contact.customFields);
         await prisma.contact.update({
           where: { id: execution.contact.id },
           data: { customFields: { ...curCustom, [key]: cleanVal } as object },
@@ -417,21 +557,49 @@ export async function stepFunnelExecution(
     return;
   }
 
-  const meta = (execution.contact.metadata as Record<string, unknown>) || {};
-  const custom = (execution.contact.customFields as Record<string, unknown>) || {};
+  const meta = asRecord(execution.contact.metadata);
+  const custom = asRecord(execution.contact.customFields);
   const customVars: Record<string, string | undefined> = {};
   for (const [k, v] of Object.entries(custom)) {
     if (v !== undefined && v !== null) customVars[k] = String(v);
   }
+  const fullName = execution.contact.name || 'amigo(a)';
+  const firstName = fullName.trim().split(/\s+/)[0] || fullName;
+  const valorCentsNum = Number(meta.valor_centavos || 0);
+  const valorFormatted = meta.valor
+    ? String(meta.valor)
+    : valorCentsNum > 0
+      ? formatCentsBRL(valorCentsNum)
+      : undefined;
+
   const templateVars: Record<string, string | undefined> = {
     ...customVars,
-    nome: execution.contact.name || 'amigo(a)',
+    nome: fullName,
+    primeiro_nome: firstName,
     email: execution.contact.email || undefined,
+    telefone: execution.contact.phone,
+    ltv: formatCentsBRL(execution.contact.ltvCents),
     ultima_resposta: ctx.lastReply ? String(ctx.lastReply) : undefined,
     produto: meta.produto ? String(meta.produto) : undefined,
+    valor: valorFormatted,
+    valor_centavos: valorCentsNum > 0 ? String(valorCentsNum) : undefined,
+    plataforma: meta.plataforma
+      ? String(meta.plataforma)
+      : meta.lastProvider
+        ? String(meta.lastProvider)
+        : undefined,
+    status_pagamento: meta.status_pagamento ? String(meta.status_pagamento) : undefined,
+    metodo_pagamento: meta.metodo_pagamento ? String(meta.metodo_pagamento) : undefined,
+    parcelas: meta.parcelas ? String(meta.parcelas) : undefined,
+    codigo_pedido: meta.codigo_pedido ? String(meta.codigo_pedido) : undefined,
+    oferta: meta.oferta ? String(meta.oferta) : undefined,
+    cupom: meta.cupom ? String(meta.cupom) : undefined,
     pix_copia_cola: meta.pix_copia_cola ? String(meta.pix_copia_cola) : undefined,
     link_boleto: meta.link_boleto ? String(meta.link_boleto) : undefined,
     checkout_url: meta.checkout_url ? String(meta.checkout_url) : undefined,
+    utm_source: execution.contact.utmSource || undefined,
+    utm_campaign: execution.contact.utmCampaign || undefined,
+    etapa_crm: custom.crmStage ? String(custom.crmStage) : 'new',
   };
 
   if (currentNode.type === 'content' && instance) {
@@ -474,11 +642,16 @@ export async function stepFunnelExecution(
       }
     }
     const choices = Array.isArray(currentNode.data.choices)
-      ? currentNode.data.choices.map(String).filter(Boolean)
+      ? currentNode.data.choices
+          .map((c) => renderMessageTemplate(String(c), templateVars))
+          .filter(Boolean)
       : [];
     if (choices.length > 0) {
       const mode = String(currentNode.data.buttonMode || 'poll');
-      const promptText = String(currentNode.data.choicePrompt || 'Escolha uma opção:');
+      const promptText = renderMessageTemplate(
+        String(currentNode.data.choicePrompt || 'Escolha uma opção:'),
+        templateVars,
+      );
       if (mode === 'text_menu') {
         await provider.sendText(instance.apiToken, {
           to: execution.contact.phone,
@@ -537,9 +710,10 @@ export async function stepFunnelExecution(
     });
   } else if (currentNode.type === 'menu' && instance) {
     const provider = getProvider(instance.provider);
-    const text = String(currentNode.data.text || '');
+    const { renderMessageTemplate } = await import('../../lib/text-utils.js');
+    const text = renderMessageTemplate(String(currentNode.data.text || ''), templateVars);
     const choices = Array.isArray(currentNode.data.choices)
-      ? currentNode.data.choices.map(String)
+      ? currentNode.data.choices.map((c) => renderMessageTemplate(String(c), templateVars))
       : [];
     const mode = String(currentNode.data.buttonMode || 'poll');
 
@@ -585,13 +759,14 @@ export async function stepFunnelExecution(
   } else if (currentNode.type === 'delay') {
     const delaySeconds = Number(currentNode.data.seconds || 60);
     const winStart =
-      currentNode.data.windowStartHour !== undefined
+      currentNode.data.windowStartHour !== undefined && currentNode.data.windowStartHour !== ''
         ? Number(currentNode.data.windowStartHour)
         : undefined;
     const winEnd =
-      currentNode.data.windowEndHour !== undefined
+      currentNode.data.windowEndHour !== undefined && currentNode.data.windowEndHour !== ''
         ? Number(currentNode.data.windowEndHour)
         : undefined;
+    const skipWeekends = Boolean(currentNode.data.skipWeekends);
 
     const nextNodeId = resolveNextNodeId(currentNode, edges);
     if (!nextNodeId) {
@@ -602,7 +777,7 @@ export async function stepFunnelExecution(
       return;
     }
 
-    const delayMs = computeSmartDelayMs(delaySeconds, winStart, winEnd);
+    const delayMs = computeSmartDelayMs(delaySeconds, winStart, winEnd, new Date(), -3, skipWeekends);
     await prisma.funnelExecution.update({
       where: { id: execution.id },
       data: { status: 'waiting_delay', currentNodeId: nextNodeId },
@@ -621,31 +796,80 @@ export async function stepFunnelExecution(
           ? [{ type: 'add_tag', value: legacyTag }]
           : [];
 
+    const { renderMessageTemplate } = await import('../../lib/text-utils.js');
+    const depth = Number(ctx.subfunnelDepth || 0);
     let tags = [...execution.contact.tags];
-    let customFields = { ...((execution.contact.customFields as Record<string, unknown>) || {}) };
+    const customFields: Record<string, unknown> = { ...custom };
     let contactChanged = false;
     let shouldPauseBot = false;
+    const newlyAddedTags: string[] = [];
+    let stageChangedTo: string | null = null;
 
     for (const op of ops) {
       const val = String(op.value || '').trim();
       if (op.type === 'add_tag' && val && !tags.includes(val)) {
         tags.push(val);
+        newlyAddedTags.push(val);
         contactChanged = true;
       } else if (op.type === 'remove_tag' && val) {
         tags = tags.filter((t) => t !== val);
         contactChanged = true;
+      } else if (op.type === 'set_stage' && val) {
+        if (customFields.crmStage !== val) {
+          customFields.crmStage = val;
+          stageChangedTo = val;
+          contactChanged = true;
+        }
       } else if (op.type === 'set_field' && op.key) {
         const key = String(op.key).replace(/^customFields\./, '').trim();
         if (key) {
-          const { renderMessageTemplate } = await import('../../lib/text-utils.js');
           customFields[key] = renderMessageTemplate(val, templateVars);
           contactChanged = true;
+        }
+      } else if (op.type === 'clear_field' && op.key) {
+        const key = String(op.key).replace(/^customFields\./, '').trim();
+        if (key && key in customFields) {
+          delete customFields[key];
+          contactChanged = true;
+        }
+      } else if (op.type === 'stop_other_funnels') {
+        const others = await prisma.funnelExecution.findMany({
+          where: {
+            contactId: execution.contact.id,
+            id: { not: execution.id },
+            status: { in: ['running', 'waiting_delay', 'waiting_reply', 'paused'] },
+          },
+          select: { id: true },
+        });
+        if (others.length > 0) {
+          await prisma.funnelExecution.updateMany({
+            where: { id: { in: others.map((o) => o.id) } },
+            data: { status: 'completed' },
+          });
+          await Promise.all(others.map((o) => cancelFunnelExecutionJobs(o.id)));
+        }
+      } else if (op.type === 'remove_from_campaign_group' && val) {
+        const campaign = await prisma.campaign.findUnique({
+          where: { id: val },
+          include: { instance: true, groups: true },
+        }).catch(() => null);
+        if (campaign && campaign.groups.length > 0) {
+          const groupProvider = getProvider(campaign.instance.provider);
+          for (const g of campaign.groups) {
+            await groupProvider
+              .removeGroupParticipant(campaign.instance.apiToken, g.groupJid, execution.contact.phone)
+              .catch(() => {});
+          }
         }
       } else if (op.type === 'pause_bot') {
         shouldPauseBot = true;
       } else if (op.type === 'notify_team' && val && instance) {
         const provider = getProvider(instance.provider);
-        const alertText = `🔔 *Alerta ZapLaunch*\nLead: ${execution.contact.name || execution.contact.phone} (${execution.contact.phone})\nFunil: ${execution.funnel.name}\nNota: ${op.key || 'Solicitou atenção humana'}`;
+        const noteRendered = renderMessageTemplate(
+          op.key || 'Lead solicitou atenção humana',
+          templateVars,
+        );
+        const alertText = `🔔 *Alerta ZapLaunch*\nLead: ${execution.contact.name || execution.contact.phone} (${execution.contact.phone})\nFunil: ${execution.funnel.name}\nNota: ${noteRendered}`;
         await provider
           .sendText(instance.apiToken, { to: val.replace(/\D/g, ''), text: alertText })
           .catch(() => {});
@@ -658,6 +882,23 @@ export async function stepFunnelExecution(
         data: { tags, customFields: customFields as object },
       });
     }
+
+    if (stageChangedTo) {
+      const { trackLeadEvent } = await import('../leads/tracking.service.js');
+      await trackLeadEvent({
+        contactId: execution.contact.id,
+        eventType: 'stage_changed',
+        title: `Funil moveu etapa no Kanban para ${stageChangedTo}`,
+        origin: 'funnel_action',
+        metadata: { funnelId: execution.funnelId, toStage: stageChangedTo },
+      }).catch(() => {});
+      await triggerFunnelsByEvent('stage_changed', execution.contact.id, stageChangedTo, depth + 1).catch(() => {});
+    }
+
+    for (const addedTag of newlyAddedTags) {
+      await triggerFunnelsByEvent('tag_added', execution.contact.id, addedTag, depth + 1).catch(() => {});
+    }
+
     if (shouldPauseBot) {
       await prisma.funnelExecution.update({
         where: { id: execution.id },
@@ -672,19 +913,36 @@ export async function stepFunnelExecution(
       try {
         const { assertSafeExternalUrl } = await import('../../lib/url-safety.js');
         await assertSafeExternalUrl(url, { allowHttp: false });
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        const authHeader = String(currentNode.data.authHeader || '').trim();
+        if (authHeader) {
+          headers.Authorization = authHeader;
+        }
         await fetch(url, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             funnelId: execution.funnelId,
+            funnelName: execution.funnel.name,
             executionId: execution.id,
             contact: {
               id: execution.contact.id,
               phone: execution.contact.phone,
               name: execution.contact.name,
               email: execution.contact.email,
+              ltvCents: execution.contact.ltvCents,
+              utmSource: execution.contact.utmSource,
               tags: execution.contact.tags,
               customFields: execution.contact.customFields,
+              metadata: execution.contact.metadata,
+            },
+            purchase: {
+              plataforma: templateVars.plataforma,
+              produto: templateVars.produto,
+              valor: templateVars.valor,
+              status: templateVars.status_pagamento,
+              codigo_pedido: templateVars.codigo_pedido,
+              metodo_pagamento: templateVars.metodo_pagamento,
             },
           }),
           redirect: 'error',
@@ -726,21 +984,45 @@ export async function stepFunnelExecution(
     if (campaign && campaign.groups.length > 0) {
       const provider = getProvider(campaign.instance.provider);
       const groupAction = String(currentNode.data.groupAction || 'send_message');
-      const mentionAll = Boolean(currentNode.data.mentionAll);
       const { renderMessageTemplate } = await import('../../lib/text-utils.js');
       const text = renderMessageTemplate(String(currentNode.data.text || ''), templateVars);
+      const mediaUrl = String(currentNode.data.fileUrl || '').trim();
+      const mediaType = String(currentNode.data.mediaType || 'image') as
+        | 'image'
+        | 'video'
+        | 'audio'
+        | 'ptt'
+        | 'document';
 
       for (const group of campaign.groups) {
         if (groupAction === 'open_group' || groupAction === 'close_group') {
           const close = groupAction === 'close_group';
           await provider.setGroupAnnounce(campaign.instance.apiToken, group.groupJid, close).catch(() => {});
           await prisma.whatsappGroup.update({ where: { id: group.id }, data: { isClosed: close } });
+        } else if (groupAction === 'remove_lead') {
+          await provider
+            .removeGroupParticipant(campaign.instance.apiToken, group.groupJid, execution.contact.phone)
+            .catch(() => {});
+        } else if (mediaUrl) {
+          const { resolveMediaForProvider } = await import('../../lib/media-resolver.js');
+          const resolved = await resolveMediaForProvider(mediaUrl);
+          // Never pass mentions: 'all' on Evolution API v2 (breaks WhatsApp Web display)
+          await provider
+            .sendMedia(campaign.instance.apiToken, {
+              to: group.groupJid,
+              type: mediaType,
+              fileUrl: resolved.source,
+              mimeType: resolved.mimeType,
+              docName: resolved.fileName,
+              caption: text || undefined,
+            })
+            .catch(() => {});
         } else if (text) {
+          // Never pass mentions: 'all' on Evolution API v2 (breaks WhatsApp Web display)
           await provider
             .sendText(campaign.instance.apiToken, {
               to: group.groupJid,
               text,
-              mentions: mentionAll ? 'all' : undefined,
             })
             .catch(() => {});
         }
