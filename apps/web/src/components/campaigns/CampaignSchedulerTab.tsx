@@ -137,6 +137,7 @@ export function CampaignSchedulerTab({
   const [choices, setChoices] = useState<string[]>(['Sim, vou participar!', 'Quero saber mais']);
   const [targetAll, setTargetAll] = useState(true);
   const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
+  const [mentionAll, setMentionAll] = useState(true);
   const [speed, setSpeed] = useState<'safe' | 'normal' | 'fast'>('normal');
   const [sendMode, setSendMode] = useState<'schedule' | 'now'>('schedule');
   const [scheduledFor, setScheduledFor] = useState(() =>
@@ -162,6 +163,7 @@ export function CampaignSchedulerTab({
     setChoices(['Sim, vou participar!', 'Quero saber mais']);
     setTargetAll(true);
     setSelectedGroupIds([]);
+    setMentionAll(true);
     setSpeed('normal');
     setSendMode('schedule');
     setScheduledFor(toLocalDatetimeInput(new Date(Date.now() + 60 * 60 * 1000)));
@@ -212,6 +214,7 @@ export function CampaignSchedulerTab({
     const ids = s.payload?.targetGroupIds || [];
     setTargetAll(ids.length === 0);
     setSelectedGroupIds(ids);
+    setMentionAll(Boolean(s.payload?.mentionAll));
     setSpeed(s.payload?.speed || 'normal');
     setSendMode('schedule');
     setScheduledFor(toLocalDatetimeInput(s.scheduledFor));
@@ -303,6 +306,8 @@ export function CampaignSchedulerTab({
           ? choices.map((c) => c.trim()).filter(Boolean)
           : undefined,
       targetGroupIds: targetAll ? undefined : selectedGroupIds,
+      mentionAll:
+        actionType === 'send_message' && messageType !== 'poll' ? mentionAll : undefined,
       speed,
     };
 
@@ -1113,6 +1118,25 @@ export function CampaignSchedulerTab({
                         className="w-full rounded-xl border border-zinc-800 bg-[#111114] px-3 py-2.5 text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
                       />
                     </div>
+
+                    {messageType !== 'poll' && (
+                      <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-[#111114] px-3 py-2.5 text-xs text-zinc-200 transition hover:border-emerald-500/30">
+                        <div>
+                          <p className="font-medium text-zinc-100">
+                            Marcar todos do grupo (<span className="text-emerald-400">@todos</span>)
+                          </p>
+                          <p className="text-[10.5px] text-zinc-500">
+                            Usa notificação nativa de grupo compatível com celular e WhatsApp Web.
+                          </p>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={mentionAll}
+                          onChange={(e) => setMentionAll(e.target.checked)}
+                          className="h-4 w-4 accent-emerald-500"
+                        />
+                      </label>
+                    )}
 
                     {messageType === 'poll' && (
                       <div className="space-y-2">

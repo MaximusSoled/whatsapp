@@ -607,7 +607,7 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
                   ? 'Fechar grupos da campanha'
                   : nodeData.groupAction === 'remove_lead'
                     ? 'Remover lead dos grupos'
-                    : `Enviar nos grupos: ${(nodeData.text || 'Mensagem...').slice(0, 48)}`}
+                    : `${nodeData.mentionAll ? '[@todos] ' : ''}Enviar nos grupos: ${(nodeData.text || 'Mensagem...').slice(0, 48)}`}
             </div>
           )}
 

@@ -289,10 +289,11 @@ export const schedulerWorker = new Worker(
           } else if (action.actionType === 'send_message') {
             const rawText = String(payload.text || '');
             const renderedText = renderMessageTemplate(rawText, groupVars);
+            const mentions = payload.mentionAll ? 'all' : undefined;
 
-            // Never send mentions: 'all' on Evolution API v2 (prevents WhatsApp Web message disappearing bug)
+            // Uses official Evolution API v2 mentionsEveryOne: true via provider (never sends raw mentions: 'all')
             if (msgType === 'text') {
-              await provider.sendText(token, { to: group.groupJid, text: renderedText });
+              await provider.sendText(token, { to: group.groupJid, text: renderedText, mentions });
             } else if (msgType === 'poll' || msgType === 'menu') {
               await provider.sendMenu(token, {
                 to: group.groupJid,
@@ -311,6 +312,7 @@ export const schedulerWorker = new Worker(
                 mimeType: resolvedMedia.mimeType,
                 docName: (typeof payload.fileName === 'string' && payload.fileName) || resolvedMedia.fileName,
                 caption: renderedText || undefined,
+                mentions,
               });
             }
           }

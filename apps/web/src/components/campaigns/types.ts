@@ -86,6 +86,7 @@ export interface SchedulePayload {
   followUpText?: string;
   targetGroupIds?: string[];
   retryGroupIds?: string[];
+  mentionAll?: boolean;
   speed?: 'safe' | 'normal' | 'fast';
   executionReport?: ExecutionReport;
 }

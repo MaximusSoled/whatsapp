@@ -1196,7 +1196,7 @@ export async function stepFunnelExecution(
         } else if (mediaUrl) {
           const { resolveMediaForProvider } = await import('../../lib/media-resolver.js');
           const resolved = await resolveMediaForProvider(mediaUrl);
-          // Never pass mentions: 'all' on Evolution API v2 (breaks WhatsApp Web display)
+          // Uses official Evolution API v2 mentionsEveryOne: true via provider (never sends raw mentions: 'all')
           await provider
             .sendMedia(campaign.instance.apiToken, {
               to: group.groupJid,
@@ -1205,14 +1205,16 @@ export async function stepFunnelExecution(
               mimeType: resolved.mimeType,
               docName: resolved.fileName,
               caption: text || undefined,
+              mentions: currentNode.data.mentionAll ? 'all' : undefined,
             })
             .catch(() => {});
         } else if (text) {
-          // Never pass mentions: 'all' on Evolution API v2 (breaks WhatsApp Web display)
+          // Uses official Evolution API v2 mentionsEveryOne: true via provider (never sends raw mentions: 'all')
           await provider
             .sendText(campaign.instance.apiToken, {
               to: group.groupJid,
               text,
+              mentions: currentNode.data.mentionAll ? 'all' : undefined,
             })
             .catch(() => {});
         }

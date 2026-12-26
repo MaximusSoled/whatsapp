@@ -48,6 +48,7 @@
 - **MUST-11:** Responder sempre de forma concisa em **Português do Brasil**, com links `file://` clicáveis e resultados exatos de testes/CI/smoke checks.
 - **MUST-12:** Toda mudança enviada para `main` deve passar por `typecheck`, testes da API, `next build`, GitHub Actions (`CI Quality & Security Gate` + `Deploy ZapLaunch to Hostinger VPS`) e smoke checks em `https://api.fluxohub.tech/health` e `https://zap.fluxohub.tech/login`.
 - **MUST-13:** Usar o agente **`decisions-guardian`** (`.agents/decisions-guardian.md`) como padrão para auditar o pedido do usuário + a proposta da IA contra este documento antes de executar ou sugerir alterações, corrigindo qualquer violação (`NO-XX`/`MUST-XX`) e atualizando este arquivo quando o usuário definir ou alterar regras.
+- **MUST-14:** Suportar menção de todos (**`@todos` / `mentionAll`**) nas automações de grupo de lançamento (agendamentos de campanha e `group_action` no funil), usando **exclusivamente** o campo oficial `mentionsEveryOne: true` na Evolution API v2 (somente em grupos `@g.us`), nunca enviando `mentions: 'all'` (`NO-03`).
 
 ---
 

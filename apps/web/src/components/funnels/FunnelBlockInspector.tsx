@@ -1598,7 +1598,7 @@ export function FunnelBlockInspector({
         </div>
       )}
 
-      {/* GROUP ACTION (No mentionAll! Safe for Evolution v2) */}
+      {/* GROUP ACTION (Supports @todos via official Evolution v2 mentionsEveryOne: true) */}
       {data.nodeType === 'group_action' && (
         <div className="space-y-3 rounded-xl border border-zinc-800 bg-[#09090b] p-3">
           <div>
@@ -1685,6 +1685,18 @@ export function FunnelBlockInspector({
                   onChange={(url) => onUpdateData('fileUrl', url)}
                 />
               </div>
+
+              <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-200">
+                <input
+                  type="checkbox"
+                  checked={Boolean(data.mentionAll)}
+                  onChange={(e) => onUpdateData('mentionAll', e.target.checked)}
+                  className="accent-emerald-500"
+                />
+                <span>
+                  Marcar todos do grupo (<strong className="text-emerald-400">@todos</strong>)
+                </span>
+              </label>
             </div>
           )}
           {data.groupAction === 'remove_lead' && (

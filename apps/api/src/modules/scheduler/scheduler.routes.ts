@@ -28,6 +28,7 @@ const schedulePayloadSchema = z.object({
   groupAccess: z.enum(['keep', 'open', 'close']).optional(),
   followUpText: z.string().max(4000).optional(),
   targetGroupIds: z.array(z.string().uuid()).max(200).optional(),
+  mentionAll: z.boolean().optional(),
   speed: z.enum(['safe', 'normal', 'fast']).optional(),
 });
 

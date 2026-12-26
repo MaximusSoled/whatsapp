@@ -227,7 +227,10 @@ export class EvolutionProvider implements WhatsAppProvider {
     });
   }
 
-  private buildMentionsPayload(mentions?: string | string[]): Record<string, unknown> {
+  private buildMentionsPayload(mentions?: string | string[], to?: string): Record<string, unknown> {
+    if (mentions === 'all') {
+      return to && to.includes('@g.us') ? { mentionsEveryOne: true } : {};
+    }
     if (Array.isArray(mentions) && mentions.length > 0) {
       return {
         mentioned: mentions.map((m) =>
@@ -247,7 +250,7 @@ export class EvolutionProvider implements WhatsAppProvider {
           number: this.normalizeRecipient(input.to),
           text: input.text,
           delay: input.delayMs ?? 1200,
-          ...this.buildMentionsPayload(input.mentions),
+          ...this.buildMentionsPayload(input.mentions, input.to),
         },
       },
     );
@@ -315,7 +318,7 @@ export class EvolutionProvider implements WhatsAppProvider {
           caption: input.caption,
           ...(mediatype === 'document' && fileName ? { fileName } : {}),
           delay: input.delayMs ?? 1200,
-          ...this.buildMentionsPayload(input.mentions),
+          ...this.buildMentionsPayload(input.mentions, input.to),
         },
       },
     );
