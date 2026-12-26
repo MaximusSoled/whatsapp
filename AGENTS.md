@@ -9,7 +9,9 @@
    - Seção **2. Padrões Obrigatórios ("DEVE TER")**
    - Seção **3. Lembretes Ativos & Pendências**
    - Seção **4. Bugs Já Resolvidos (Não Regredir)**
-2. **Validar compatibilidade:** se a solicitação atual entrar em conflito com alguma regra de `docs/DECISIONS.md`, **avise o usuário antes** e peça confirmação explícita para atualizar a decisão.
+2. **Validar com o agente `decisions-guardian`:** antes de sugerir soluções, planejar ou executar alterações de código/UX/configuração, acione o subagente **`decisions-guardian`** (especificação em [`.agents/decisions-guardian.md`](.agents/decisions-guardian.md)) passando o pedido do usuário e o plano proposto.
+   - Se o veredito for `CORRIGIR ANTES DE EXECUTAR`, ajuste o plano/código conforme os IDs (`NO-XX` / `MUST-XX`) apontados antes de prosseguir.
+   - Se o veredito for `ATUALIZAR DECISIONS.md` (o usuário alterou ou criou uma nova regra), confirme se há conflito relevante e atualize `docs/DECISIONS.md`.
 3. **Atualizar a memória do projeto:** sempre que o usuário definir uma nova preferência, restrição ("não quero X", "sempre faça Y", "lembra disso") ou aprovar uma decisão, **registre imediatamente em `docs/DECISIONS.md`** (no mesmo commit ou em commit próprio).
 
 ## Checklist Obrigatório (Pós-execução)
