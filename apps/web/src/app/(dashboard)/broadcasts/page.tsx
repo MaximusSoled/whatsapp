@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
 import {
   Play,
   Pause,
@@ -22,9 +23,31 @@ import {
   ShieldCheck,
   Sparkles,
   FileSpreadsheet,
+  Eye,
+  X,
+  MessageCircleReply,
 } from 'lucide-react';
 import { apiFetch, getApiBaseUrl } from '@/lib/api';
-import { formatBroadcastStatus } from '@/lib/labels';
+import { formatBroadcastStatus, formatExecutionStatus } from '@/lib/labels';
+
+type BroadcastObjective =
+  | 'reativacao'
+  | 'convite'
+  | 'oferta'
+  | 'pesquisa'
+  | 'aviso'
+  | 'funil'
+  | 'outro';
+
+const OBJECTIVE_LABELS: Record<BroadcastObjective, string> = {
+  reativacao: 'Reativação',
+  convite: 'Convite',
+  oferta: 'Oferta',
+  pesquisa: 'Pesquisa',
+  aviso: 'Aviso',
+  funil: 'Iniciar Funil',
+  outro: 'Outro',
+};
 
 interface Instance {
   id: string;
@@ -43,19 +66,62 @@ interface ContactOption {
   surveyCompleted?: boolean;
 }
 
+interface BroadcastPayloadMeta {
+  type?: string;
+  funnelId?: string;
+  text?: string;
+  objective?: BroadcastObjective;
+  audienceLabel?: string;
+  goalNote?: string;
+}
+
 interface Broadcast {
   id: string;
   name: string;
   status: string;
   minDelaySec: number;
   maxDelaySec: number;
+  createdAt?: string;
+  messagePayload?: BroadcastPayloadMeta;
   _count: { items: number };
-  stats?: { sent: number; failed: number; queued: number };
+  stats?: { sent: number; failed: number; queued: number; interacted?: number };
+}
+
+interface BroadcastDetailItem {
+  id: string;
+  status: string;
+  errorMessage?: string | null;
+  sentAt?: string | null;
+  interacted?: boolean;
+  lastReplyAt?: string | null;
+  lastReplyPreview?: string | null;
+  funnelStatus?: string | null;
+  contact: {
+    id: string;
+    name?: string | null;
+    phone: string;
+    leadScore?: number;
+    tags?: string[];
+  };
+  instance?: { id: string; name: string } | null;
+}
+
+interface BroadcastDetail extends Broadcast {
+  items: BroadcastDetailItem[];
+  summary?: {
+    total: number;
+    sent: number;
+    failed: number;
+    queued: number;
+    interacted: number;
+    notInteracted: number;
+  };
 }
 
 type AudienceTab = 'whatsapp' | 'group' | 'crm' | 'manual';
 type CrmFilter = 'all' | 'hot' | 'warm' | 'cold' | 'survey';
 type MsgType = 'text' | 'image' | 'video' | 'ptt' | 'audio' | 'document' | 'poll' | 'menu' | 'funnel';
+type DetailFilter = 'all' | 'interacted' | 'not_interacted' | 'failed' | 'queued';
 
 const MSG_TYPES: Array<{ id: MsgType; label: string; Icon: typeof MessageSquare }> = [
   { id: 'text', label: 'Texto', Icon: MessageSquare },
@@ -89,6 +155,8 @@ export default function BroadcastsPage() {
 
   // Message & Cadence state
   const [name, setName] = useState('');
+  const [objective, setObjective] = useState<BroadcastObjective>('reativacao');
+  const [goalNote, setGoalNote] = useState('');
   const [msgType, setMsgType] = useState<MsgType>('text');
   const [buttonMode, setButtonMode] = useState<'poll' | 'text_menu' | 'native_buttons'>('poll');
   const [text, setText] = useState('{Oi|Olá} {{nome}}, tudo bem? Passando para te avisar que...');
@@ -102,6 +170,10 @@ export default function BroadcastsPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [infoMsg, setInfoMsg] = useState('');
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailData, setDetailData] = useState<BroadcastDetail | null>(null);
+  const [detailFilter, setDetailFilter] = useState<DetailFilter>('all');
   const prefilledRef = useRef(false);
   const didAutoLoadContactsRef = useRef(false);
 
@@ -399,6 +471,25 @@ export default function BroadcastsPage() {
       return;
     }
 
+    const audienceLabel = (() => {
+      if (audienceTab === 'group') {
+        const g = groups.find((x) => x.groupJid === selectedGroupJid);
+        return g ? `Grupo · ${g.name}` : 'Grupo WhatsApp';
+      }
+      if (audienceTab === 'crm') {
+        const crmMap: Record<CrmFilter, string> = {
+          all: 'Todos',
+          hot: 'Quentes',
+          warm: 'Mornos',
+          cold: 'Frios',
+          survey: 'Responderam Pesquisa',
+        };
+        return `CRM · ${crmMap[crmFilter]}`;
+      }
+      if (audienceTab === 'manual') return 'Lista Manual / CSV';
+      return 'Agenda WhatsApp';
+    })();
+
     setSubmitting(true);
     try {
       const res = await apiFetch<{ broadcast: Broadcast }>('/api/broadcasts', {
@@ -417,6 +508,9 @@ export default function BroadcastsPage() {
             fileUrl: fileUrl || undefined,
             choices: choices ? choices.split('\n').map((s) => s.trim()).filter(Boolean) : undefined,
             buttonMode,
+            objective: msgType === 'funnel' ? 'funil' : objective,
+            audienceLabel,
+            goalNote: goalNote.trim() || undefined,
           },
         }),
       });
@@ -440,12 +534,62 @@ export default function BroadcastsPage() {
       }
 
       setName('');
+      setGoalNote('');
       await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao criar disparo');
     } finally {
       setSubmitting(false);
     }
+  }
+
+  async function openBroadcastDetail(id: string) {
+    setDetailOpen(true);
+    setDetailLoading(true);
+    setDetailFilter('all');
+    setDetailData(null);
+    try {
+      const res = await apiFetch<{ broadcast: BroadcastDetail }>(`/api/broadcasts/${id}`);
+      setDetailData(res.broadcast);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao carregar detalhes do disparo.');
+      setDetailOpen(false);
+    } finally {
+      setDetailLoading(false);
+    }
+  }
+
+  function retargetFromDetail(mode: 'interacted' | 'not_interacted') {
+    if (!detailData) return;
+    const filtered = detailData.items.filter((it) =>
+      mode === 'interacted' ? Boolean(it.interacted) : it.status === 'sent' && !it.interacted,
+    );
+    if (filtered.length === 0) return;
+
+    const preMap: Record<string, ContactOption> = {};
+    for (const it of filtered) {
+      const clean = it.contact.phone.replace(/\D/g, '');
+      if (!clean) continue;
+      preMap[clean] = {
+        phone: clean,
+        name: it.contact.name || undefined,
+        source: mode === 'interacted' ? 'Interagiu' : 'Não interagiu',
+      };
+    }
+    setSelectedPhones(preMap);
+    setAvailableContacts(Object.values(preMap));
+    setName(
+      `${mode === 'interacted' ? 'Follow-up (Interagiram)' : 'Reativação (Sem resposta)'} — ${detailData.name}`.slice(
+        0,
+        95,
+      ),
+    );
+    setObjective(mode === 'interacted' ? 'oferta' : 'reativacao');
+    setDetailOpen(false);
+    setInfoMsg(
+      `${Object.keys(preMap).length} contato(s) carregado(s) do disparo "${detailData.name}".`,
+    );
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
   async function handleAction(id: string, action: 'start' | 'pause') {
@@ -523,6 +667,37 @@ export default function BroadcastsPage() {
                   onChange={(e) => setName(e.target.value)}
                   placeholder="Ex: Recuperação Lançamento — Dia D"
                   className="w-full rounded-xl border border-zinc-800 bg-[#09090b] px-3.5 py-2.5 text-xs text-zinc-100 outline-none transition focus:border-emerald-500"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-zinc-400">
+                  Objetivo do Disparo
+                </label>
+                <select
+                  value={msgType === 'funnel' ? 'funil' : objective}
+                  disabled={msgType === 'funnel'}
+                  onChange={(e) => setObjective(e.target.value as BroadcastObjective)}
+                  className="w-full rounded-xl border border-zinc-800 bg-[#09090b] px-3.5 py-2.5 text-xs text-zinc-100 outline-none transition focus:border-emerald-500 disabled:opacity-60"
+                >
+                  {(Object.keys(OBJECTIVE_LABELS) as BroadcastObjective[]).map((k) => (
+                    <option key={k} value={k}>
+                      {OBJECTIVE_LABELS[k]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="md:col-span-2">
+                <label className="mb-1.5 block text-xs font-medium text-zinc-400">
+                  Observação / Meta (opcional — ajuda a identificar depois no histórico)
+                </label>
+                <input
+                  type="text"
+                  value={goalNote}
+                  onChange={(e) => setGoalNote(e.target.value)}
+                  placeholder="Ex: Reativar leads quentes que responderam pesquisa e não compraram"
+                  className="w-full rounded-xl border border-zinc-800 bg-[#09090b] px-3.5 py-2 text-xs text-zinc-100 outline-none transition focus:border-emerald-500"
                 />
               </div>
 
@@ -1128,21 +1303,51 @@ export default function BroadcastsPage() {
             const sent = b.stats?.sent || 0;
             const failed = b.stats?.failed || 0;
             const queued = b.stats?.queued || 0;
+            const interacted = b.stats?.interacted || 0;
             const pct = total > 0 ? Math.round(((sent + failed) / total) * 100) : 0;
+            const replyRate = sent > 0 ? Math.round((interacted / sent) * 100) : 0;
+            const meta = b.messagePayload || {};
+            const objLabel = meta.objective ? OBJECTIVE_LABELS[meta.objective] : undefined;
+            const linkedFunnel = meta.funnelId
+              ? funnels.find((f) => f.id === meta.funnelId)?.name
+              : undefined;
 
             return (
               <div
                 key={b.id}
-                className="space-y-3 rounded-2xl border border-zinc-800/80 bg-[#111113] p-4"
+                className="space-y-3 rounded-2xl border border-zinc-800/80 bg-[#111113] p-4 transition hover:border-zinc-700"
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-semibold text-zinc-100">{b.name}</h3>
-                    <p className="text-xs text-zinc-500">
+                  <div className="min-w-0 space-y-1">
+                    <h3 className="truncate text-sm font-semibold text-zinc-100">{b.name}</h3>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {objLabel && (
+                        <span className="rounded-md border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                          {objLabel}
+                        </span>
+                      )}
+                      {meta.audienceLabel && (
+                        <span className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[10px] text-zinc-300">
+                          {meta.audienceLabel}
+                        </span>
+                      )}
+                      {linkedFunnel && (
+                        <span className="max-w-[180px] truncate rounded-md border border-sky-500/25 bg-sky-500/10 px-2 py-0.5 text-[10px] text-sky-300">
+                          Funil: {linkedFunnel}
+                        </span>
+                      )}
+                    </div>
+                    {meta.goalNote && (
+                      <p className="line-clamp-1 text-[11px] text-zinc-400">{meta.goalNote}</p>
+                    )}
+                    <p className="text-[11px] text-zinc-500">
                       {total} contatos · Delay {b.minDelaySec}–{b.maxDelaySec}s
+                      {b.createdAt
+                        ? ` · ${new Date(b.createdAt).toLocaleDateString('pt-BR')}`
+                        : ''}
                     </p>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex shrink-0 items-center gap-1.5">
                     <span
                       className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase ${
                         b.status === 'running'
@@ -1156,6 +1361,13 @@ export default function BroadcastsPage() {
                     >
                       {formatBroadcastStatus(b.status)}
                     </span>
+                    <button
+                      onClick={() => void openBroadcastDetail(b.id)}
+                      className="rounded-lg border border-zinc-700 bg-zinc-900 p-1.5 text-zinc-300 hover:border-emerald-500/40 hover:text-emerald-300"
+                      title="Ver detalhes e interações"
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                    </button>
                     {b.status !== 'running' && b.status !== 'completed' && (
                       <button
                         onClick={() => handleAction(b.id, 'start')}
@@ -1184,17 +1396,23 @@ export default function BroadcastsPage() {
                   </div>
                 </div>
 
-                {/* Progress Bar */}
-                <div className="space-y-1">
+                {/* Progress & Interaction Stats */}
+                <div className="space-y-1.5">
                   <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
                     <div
                       className="h-full rounded-full bg-emerald-500 transition-all"
                       style={{ width: `${pct}%` }}
                     />
                   </div>
-                  <div className="flex justify-between text-[11px] text-zinc-500">
-                    <span>{sent} enviados · {failed} falhas · {queued} na fila</span>
-                    <span className="font-mono text-zinc-300">{pct}%</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
+                    <span>{sent} enviados · {failed} falhas · {queued} fila</span>
+                    <div className="flex items-center gap-2">
+                      <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/10 px-2 py-0.5 text-[10.5px] font-medium text-emerald-300">
+                        <MessageCircleReply className="h-3 w-3" />
+                        {interacted} interagiram ({replyRate}%)
+                      </span>
+                      <span className="font-mono text-zinc-300">{pct}%</span>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1203,6 +1421,229 @@ export default function BroadcastsPage() {
         </div>
         )}
       </div>
+
+      {/* Broadcast Detail Modal */}
+      {detailOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-zinc-800 bg-[#111113] p-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-zinc-800 pb-3">
+              <div className="min-w-0">
+                <h3 className="truncate text-base font-semibold text-zinc-100">
+                  {detailData?.name || 'Carregando detalhes...'}
+                </h3>
+                {detailData?.messagePayload && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    {detailData.messagePayload.objective && (
+                      <span className="rounded-md border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[10.5px] font-medium text-emerald-300">
+                        {OBJECTIVE_LABELS[detailData.messagePayload.objective]}
+                      </span>
+                    )}
+                    {detailData.messagePayload.audienceLabel && (
+                      <span className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[10.5px] text-zinc-300">
+                        {detailData.messagePayload.audienceLabel}
+                      </span>
+                    )}
+                    {detailData.messagePayload.goalNote && (
+                      <span className="text-xs text-zinc-400">
+                        · {detailData.messagePayload.goalNote}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailOpen(false)}
+                className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {detailLoading ? (
+              <p className="py-12 text-center text-xs text-zinc-400">
+                Carregando destinatários e interações...
+              </p>
+            ) : detailData ? (
+              <div className="mt-4 space-y-4">
+                {/* Summary KPIs */}
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+                  {[
+                    { label: 'Total', value: detailData.summary?.total || 0, cls: 'text-zinc-100' },
+                    { label: 'Enviados', value: detailData.summary?.sent || 0, cls: 'text-sky-300' },
+                    {
+                      label: 'Interagiram',
+                      value: `${detailData.summary?.interacted || 0} (${
+                        detailData.summary?.sent
+                          ? Math.round(
+                              ((detailData.summary?.interacted || 0) / detailData.summary.sent) *
+                                100,
+                            )
+                          : 0
+                      }%)`,
+                      cls: 'text-emerald-400',
+                    },
+                    {
+                      label: 'Sem resposta',
+                      value: detailData.summary?.notInteracted || 0,
+                      cls: 'text-amber-300',
+                    },
+                    { label: 'Falhas', value: detailData.summary?.failed || 0, cls: 'text-rose-400' },
+                  ].map((kpi) => (
+                    <div
+                      key={kpi.label}
+                      className="rounded-xl border border-zinc-800 bg-[#09090b] p-3"
+                    >
+                      <p className="text-[10.5px] text-zinc-500">{kpi.label}</p>
+                      <p className={`mt-1 text-base font-semibold tabular-nums ${kpi.cls}`}>
+                        {kpi.value}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Filters + Retarget Actions */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        { id: 'all', label: 'Todos' },
+                        { id: 'interacted', label: 'Interagiram' },
+                        { id: 'not_interacted', label: 'Não interagiram' },
+                        { id: 'failed', label: 'Falhas' },
+                        { id: 'queued', label: 'Na fila' },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setDetailFilter(f.id)}
+                        className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                          detailFilter === f.id
+                            ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                            : 'border-zinc-800 bg-[#09090b] text-zinc-400 hover:border-zinc-700'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={(detailData.summary?.notInteracted || 0) === 0}
+                      onClick={() => retargetFromDetail('not_interacted')}
+                      className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-300 hover:bg-amber-500/20 disabled:opacity-40"
+                    >
+                      Reativar sem resposta ({detailData.summary?.notInteracted || 0})
+                    </button>
+                    <button
+                      type="button"
+                      disabled={(detailData.summary?.interacted || 0) === 0}
+                      onClick={() => retargetFromDetail('interacted')}
+                      className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-40"
+                    >
+                      Novo disparo p/ quem interagiu ({detailData.summary?.interacted || 0})
+                    </button>
+                  </div>
+                </div>
+
+                {/* Recipient Table */}
+                <div className="max-h-[45vh] overflow-auto rounded-xl border border-zinc-800">
+                  <table className="w-full text-left text-xs">
+                    <thead className="sticky top-0 bg-[#09090b] text-[10.5px] uppercase tracking-wider text-zinc-500">
+                      <tr>
+                        <th className="px-3 py-2.5">Lead</th>
+                        <th className="px-3 py-2.5">Chip</th>
+                        <th className="px-3 py-2.5">Entrega</th>
+                        <th className="px-3 py-2.5">Interação</th>
+                        {detailData.messagePayload?.type === 'funnel' && (
+                          <th className="px-3 py-2.5">Funil</th>
+                        )}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-zinc-800/80">
+                      {detailData.items
+                        .filter((it) => {
+                          if (detailFilter === 'interacted') return Boolean(it.interacted);
+                          if (detailFilter === 'not_interacted')
+                            return it.status === 'sent' && !it.interacted;
+                          if (detailFilter === 'failed') return it.status === 'failed';
+                          if (detailFilter === 'queued') return it.status === 'queued';
+                          return true;
+                        })
+                        .map((it) => (
+                          <tr key={it.id} className="hover:bg-zinc-900/50">
+                            <td className="px-3 py-2.5">
+                              <Link
+                                href={`/leads/${it.contact.id}`}
+                                className="font-medium text-zinc-100 hover:text-emerald-400"
+                              >
+                                {it.contact.name || it.contact.phone}
+                              </Link>
+                              <p className="font-mono text-[10.5px] text-zinc-500">
+                                {it.contact.phone}
+                              </p>
+                            </td>
+                            <td className="px-3 py-2.5 text-zinc-400">
+                              {it.instance?.name || '—'}
+                            </td>
+                            <td className="px-3 py-2.5">
+                              <span
+                                className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                                  it.status === 'sent'
+                                    ? 'bg-sky-500/15 text-sky-300'
+                                    : it.status === 'failed'
+                                      ? 'bg-rose-500/15 text-rose-300'
+                                      : 'bg-zinc-800 text-zinc-400'
+                                }`}
+                              >
+                                {it.status === 'sent'
+                                  ? 'Enviado'
+                                  : it.status === 'failed'
+                                    ? 'Falhou'
+                                    : 'Na fila'}
+                              </span>
+                              {it.errorMessage && (
+                                <p className="mt-0.5 max-w-[180px] truncate text-[10px] text-rose-400">
+                                  {it.errorMessage}
+                                </p>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5">
+                              {it.interacted ? (
+                                <div>
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                                    <MessageCircleReply className="h-3 w-3" /> Respondeu
+                                  </span>
+                                  {it.lastReplyAt && (
+                                    <p className="mt-0.5 text-[10px] text-zinc-500">
+                                      {new Date(it.lastReplyAt).toLocaleString('pt-BR')}
+                                    </p>
+                                  )}
+                                </div>
+                              ) : it.status === 'sent' ? (
+                                <span className="text-[11px] text-zinc-500">Sem resposta</span>
+                              ) : (
+                                <span className="text-[11px] text-zinc-600">—</span>
+                              )}
+                            </td>
+                            {detailData.messagePayload?.type === 'funnel' && (
+                              <td className="px-3 py-2.5 text-[11px] text-zinc-300">
+                                {it.funnelStatus ? formatExecutionStatus(it.funnelStatus) : '—'}
+                              </td>
+                            )}
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

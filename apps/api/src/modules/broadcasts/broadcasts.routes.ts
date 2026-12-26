@@ -24,6 +24,11 @@ const createBroadcastSchema = z.object({
     fileUrl: z.string().optional(),
     choices: z.array(z.string()).optional(),
     buttonMode: z.enum(['native_buttons', 'poll', 'text_menu']).default('poll'),
+    objective: z
+      .enum(['reativacao', 'convite', 'oferta', 'pesquisa', 'aviso', 'funil', 'outro'])
+      .optional(),
+    audienceLabel: z.string().max(120).optional(),
+    goalNote: z.string().max(240).optional(),
   }),
 });
 
@@ -43,19 +48,74 @@ export async function broadcastsRoutes(app: FastifyInstance) {
       _count: { _all: true },
     });
 
-    const statsMap = new Map<string, { sent: number; failed: number; queued: number }>();
+    const statsMap = new Map<
+      string,
+      { sent: number; failed: number; queued: number; interacted: number }
+    >();
     for (const s of stats) {
-      const entry = statsMap.get(s.broadcastId) || { sent: 0, failed: 0, queued: 0 };
+      const entry = statsMap.get(s.broadcastId) || {
+        sent: 0,
+        failed: 0,
+        queued: 0,
+        interacted: 0,
+      };
       if (s.status === 'sent') entry.sent += s._count._all;
       else if (s.status === 'failed') entry.failed += s._count._all;
       else entry.queued += s._count._all;
       statsMap.set(s.broadcastId, entry);
     }
 
+    const sentItems = await prisma.broadcastItem.findMany({
+      where: { status: 'sent', sentAt: { not: null } },
+      select: { broadcastId: true, contactId: true, sentAt: true },
+    });
+
+    if (sentItems.length > 0) {
+      const contactIds = Array.from(new Set(sentItems.map((i) => i.contactId)));
+      const minSentAt = sentItems.reduce(
+        (min, i) => (i.sentAt && i.sentAt < min ? i.sentAt : min),
+        sentItems[0].sentAt!,
+      );
+      const replyEvents = await prisma.leadEvent.findMany({
+        where: {
+          eventType: 'message_received',
+          contactId: { in: contactIds },
+          createdAt: { gte: minSentAt },
+        },
+        select: { contactId: true, createdAt: true },
+      });
+
+      const repliesByContact = new Map<string, Date[]>();
+      for (const ev of replyEvents) {
+        if (!ev.contactId) continue;
+        const arr = repliesByContact.get(ev.contactId) || [];
+        arr.push(ev.createdAt);
+        repliesByContact.set(ev.contactId, arr);
+      }
+
+      const counted = new Set<string>();
+      for (const item of sentItems) {
+        const key = `${item.broadcastId}:${item.contactId}`;
+        if (counted.has(key) || !item.sentAt) continue;
+        const times = repliesByContact.get(item.contactId);
+        if (times && times.some((t) => t >= item.sentAt!)) {
+          counted.add(key);
+          const entry = statsMap.get(item.broadcastId) || {
+            sent: 0,
+            failed: 0,
+            queued: 0,
+            interacted: 0,
+          };
+          entry.interacted += 1;
+          statsMap.set(item.broadcastId, entry);
+        }
+      }
+    }
+
     return {
       broadcasts: broadcasts.map((b) => ({
         ...b,
-        stats: statsMap.get(b.id) || { sent: 0, failed: 0, queued: 0 },
+        stats: statsMap.get(b.id) || { sent: 0, failed: 0, queued: 0, interacted: 0 },
       })),
     };
   });
@@ -66,13 +126,109 @@ export async function broadcastsRoutes(app: FastifyInstance) {
       where: { id },
       include: {
         items: {
-          take: 100,
-          include: { contact: true, instance: { select: { id: true, name: true } } },
+          take: 300,
+          orderBy: [{ status: 'asc' }, { createdAt: 'asc' }],
+          include: {
+            contact: {
+              select: {
+                id: true,
+                name: true,
+                phone: true,
+                leadScore: true,
+                tags: true,
+              },
+            },
+            instance: { select: { id: true, name: true } },
+          },
         },
       },
     });
     if (!broadcast) return reply.code(404).send({ error: 'Disparo não encontrado' });
-    return { broadcast };
+
+    const payload =
+      broadcast.messagePayload && typeof broadcast.messagePayload === 'object'
+        ? (broadcast.messagePayload as Record<string, unknown>)
+        : {};
+    const funnelId = typeof payload.funnelId === 'string' ? payload.funnelId : null;
+
+    const contactIds = Array.from(new Set(broadcast.items.map((i) => i.contactId)));
+    const sentDates = broadcast.items
+      .map((i) => i.sentAt)
+      .filter((d): d is Date => d instanceof Date);
+    const minSentAt = sentDates.length > 0 ? new Date(Math.min(...sentDates.map((d) => d.getTime()))) : null;
+
+    const repliesByContact = new Map<string, Array<{ createdAt: Date; title: string }>>();
+    if (contactIds.length > 0 && minSentAt) {
+      const replyEvents = await prisma.leadEvent.findMany({
+        where: {
+          eventType: 'message_received',
+          contactId: { in: contactIds },
+          createdAt: { gte: minSentAt },
+        },
+        orderBy: { createdAt: 'desc' },
+        select: { contactId: true, createdAt: true, title: true },
+      });
+      for (const ev of replyEvents) {
+        if (!ev.contactId) continue;
+        const arr = repliesByContact.get(ev.contactId) || [];
+        arr.push({ createdAt: ev.createdAt, title: ev.title });
+        repliesByContact.set(ev.contactId, arr);
+      }
+    }
+
+    const funnelStatusByContact = new Map<string, string>();
+    if (funnelId && contactIds.length > 0) {
+      const execs = await prisma.funnelExecution.findMany({
+        where: { funnelId, contactId: { in: contactIds } },
+        orderBy: { updatedAt: 'desc' },
+        select: { contactId: true, status: true },
+      });
+      for (const ex of execs) {
+        if (!funnelStatusByContact.has(ex.contactId)) {
+          funnelStatusByContact.set(ex.contactId, ex.status);
+        }
+      }
+    }
+
+    let sent = 0;
+    let failed = 0;
+    let queued = 0;
+    let interacted = 0;
+
+    const enrichedItems = broadcast.items.map((item) => {
+      if (item.status === 'sent') sent += 1;
+      else if (item.status === 'failed') failed += 1;
+      else queued += 1;
+
+      const reply =
+        item.status === 'sent' && item.sentAt
+          ? (repliesByContact.get(item.contactId) || []).find((ev) => ev.createdAt >= item.sentAt!)
+          : undefined;
+      if (reply) interacted += 1;
+
+      return {
+        ...item,
+        interacted: Boolean(reply),
+        lastReplyAt: reply ? reply.createdAt.toISOString() : null,
+        lastReplyPreview: reply ? reply.title : null,
+        funnelStatus: funnelStatusByContact.get(item.contactId) || null,
+      };
+    });
+
+    return {
+      broadcast: {
+        ...broadcast,
+        items: enrichedItems,
+        summary: {
+          total: enrichedItems.length,
+          sent,
+          failed,
+          queued,
+          interacted,
+          notInteracted: Math.max(0, sent - interacted),
+        },
+      },
+    };
   });
 
   app.post('/api/broadcasts', async (request, reply) => {
