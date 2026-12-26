@@ -1,0 +1,87 @@
+# DECISIONS.md — Fonte Única de Verdade (ZapLaunch)
+
+> Documento vivo de decisões de produto, UX/UI, arquitetura e restrições definidas pelo dono do projeto.
+> **Todo agente ou desenvolvedor DEVE ler este arquivo antes de sugerir ou executar qualquer alteração.**
+>
+> **Última atualização:** 2026-12-25
+
+---
+
+## 1. Regras Inegociáveis ("NÃO FAZER" / Proibido)
+
+| ID | Regra | Motivo / Contexto |
+| --- | --- | --- |
+| **NO-01** | **NÃO criar ou reintroduzir `Playbook` em `apps/web/src/`** | O usuário pediu pesquisa de lançamento pago/gratuito apenas como referência de poder da ferramenta — não quer nenhum playbook na interface. |
+| **NO-02** | **NÃO usar classes Tailwind `purple-*`, `violet-*`, `fuchsia-*` ou `pink-*`** | Identidade visual oficial é **Obsidian dark + emerald** (com acentos neutros/funcionais: `zinc`, `emerald`, `amber`, `rose`, `sky`, `cyan`, `teal`, `orange`). |
+| **NO-03** | **NUNCA enviar `mentions: 'all'` na Evolution API v2** | Quebra a exibição de mensagens no WhatsApp Web. |
+| **NO-04** | **NUNCA adicionar chips reservas/admins automaticamente sem seleção explícita** | `backupInstanceIds` deve iniciar `[]` por padrão. O usuário pode ter chips de outros projetos que não são admins da campanha. |
+| **NO-05** | **NÃO conectar cards automaticamente ao clicar em "Adicionar Bloco" no editor de fluxos** | O usuário quer controle manual das conexões arrastando das bolinhas e desconectando com o botão direito na linha. |
+| **NO-06** | **NÃO abrir o menu lateral direito automaticamente ao carregar o editor de fluxos** | Ele só deve abrir quando o usuário clicar em um card (ou no botão *Testar* / ícone de toggle). |
+| **NO-07** | **NÃO fazer fallback silencioso entre `replied` e `timeout` em `resolveNextNodeId`** | Se um handle específico não estiver conectado, retornar `null` — nunca rotear lead silencioso pelo caminho oposto. |
+| **NO-08** | **NÃO fazer alterações destrutivas no Prisma** | Migrations sempre aditivas; preferir reaproveitar campos JSON quando fizer sentido sem migration. |
+| **NO-09** | **NÃO alterar, pausar ou apagar campanhas/funis reais do usuário sem pedido explícito** | Preservar `Meteórico Maximus 21D`, `Jornada X1 90 Dias — Interativa & Score`, `tete`, etc. |
+| **NO-10** | **NÃO imprimir ou expor credenciais, tokens ou senhas** | Variáveis como `ZAP_ADMIN_EMAIL` / `ZAP_ADMIN_PASSWORD` e tokens em `/opt/antigravity/tokens` nunca devem aparecer em logs ou chat. |
+| **NO-11** | **NÃO remover ou quebrar endpoints `/api/external/*`** | Usados por integrações externas. |
+| **NO-12** | **NÃO encher a UI de abas/formulários manuais burocráticos** | Simplificar a experiência mantendo o motor de automação poderoso para casos complexos. |
+
+---
+
+## 2. Padrões Obrigatórios ("DEVE TER")
+
+### Campanhas & Smart Links (`/g/:slug`)
+- **MUST-01:** Ao criar um link automático de grupos (**Novo Lançamento**), é **obrigatório** configurar **nome do grupo**, **foto** e **descrição**.
+- **MUST-02:** Na tela de carregamento/espera e erro do `/g/:slug`, exibir apenas a **foto**, **nome limpo** (sem `#01`, `#20`, etc.) e **descrição** do grupo.
+- **MUST-03:** Auto-escala inteligente de novos grupos (`#02`, `#03`...) ao atingir limite de membros/cliques com trava Redis, `maxAutoGroups` e chips reservas explicitamente selecionados (`backupInstanceIds`).
+
+### Editor de Fluxos X1 (`/funnels/[id]`)
+- **MUST-04:** Menu lateral direito abre **somente ao clicar em um card**, fecha ao clicar fora no canvas (`onPaneClick`) e possui botão explícito **`X`** para fechar.
+- **MUST-05:** Bolinha verde padrão de saída (`source`) fica posicionada no **topo** do card (`!top-6`), para nunca sobrepor `Respondeu` e `Sem resposta` quando **"Aguardar resposta"** estiver marcado.
+- **MUST-06:** Clicar com o **botão direito** em qualquer linha de conexão abre menu de contexto com opção **"Desconectar"** (além de `interactionWidth={24}`).
+- **MUST-07:** Paleta de blocos deve manter a opção **"Fim do Fluxo"** (`end`), sem handle de saída, com encerramento imediato no backend (`completeFunnelExecution`) e no simulador.
+- **MUST-08:** Suportar jornadas longas (até 90 dias+): `stepCount` de segurança `>= 250`, atalhos de espera (`3d`, `7d`, `14d`, `30d`), preview de `add_lead_score` / `set_temperature` nos cards CRM e simulador com `guard >= 80`.
+
+### Lead Score, Pesquisas & Disparos 1x1
+- **MUST-09:** Pesquisas públicas (`/p/[slug]`) vinculadas ao WhatsApp do lead com **Lead Score 360°** e temperatura (`hot`/`warm`/`cold`) integrados ao CRM, filtros do disparador 1x1 e gatilhos/condições/ações dos funis.
+- **MUST-10:** **Disparos 1x1** devem registrar **Objetivo**, **Origem do Público** (`audienceLabel`), **Observação/Meta** opcional, **Taxa de Interação real** (`message_received` após `sentAt`), modal **"Ver detalhes"** com filtros e retargeting em 1 clique.
+
+### Operação & Comunicação
+- **MUST-11:** Responder sempre de forma concisa em **Português do Brasil**, com links `file://` clicáveis e resultados exatos de testes/CI/smoke checks.
+- **MUST-12:** Toda mudança enviada para `main` deve passar por `typecheck`, testes da API, `next build`, GitHub Actions (`CI Quality & Security Gate` + `Deploy ZapLaunch to Hostinger VPS`) e smoke checks em `https://api.fluxohub.tech/health` e `https://zap.fluxohub.tech/login`.
+
+---
+
+## 3. Lembretes Ativos & Pendências
+
+- **PEND-01 — Plano WhatsApp Dual-API (Meta Cloud Oficial + Não Oficial):**
+  - Salvo no artefato `whatsapp_dual_api_plan.md`.
+  - Sempre lembrar brevemente o usuário até que as 3 decisões abertas sejam aprovadas:
+    1. Fase 1 vs Fase 2 para Embedded Signup;
+    2. Fallback da janela de 24h (opção A vs B);
+    3. Auto-pausa em `smb_message_echoes` (Coexistence).
+
+---
+
+## 4. Bugs Já Resolvidos (Não Regredir)
+
+| Commit | Problema | Solução aplicada |
+| --- | --- | --- |
+| `17979b4` | Erros Zod apareciam como `[object Object]` | Formatação legível em `apps/web/src/lib/api.ts`. |
+| `56dff81` | Truncamento de slug em campanhas / UUID inválido dando 500 | `slugTouched` em `campaigns/page.tsx` e `P2023 -> 400` em `server.ts`. |
+| `134c2a2` | `/g/:slug` sem foto/descrição e mostrando `#01`/`#20` | Campos obrigatórios no cadastro e strip de `#NN` na tela pública. |
+| `010cfc8` | `surveyResponses` em array não gerava variáveis no funil | Parser de array + `{{pesquisa_<id>}}` + fallback `{{var\|default}}` em `funnel-engine.ts`. |
+| `c368f1f` | `/g/tete` travado em "Preparando sua vaga..." | Evolution v2 `connectionState` omite `owner`; fallback em `fetchInstances` + self-heal de `phoneNumber`. |
+| `c9c4cf4` | Drawer sempre aberto, bolinhas sobrepostas, sem desconectar linha, sem bloco fim | `inspectorOpen: false`, `onPaneClick`, botão `X`, handle verde em `!top-6`, menu direito `Desconectar` e bloco `end`. |
+| `922825c` | `timeout` cruzando para `replied` + limite de 100 passos | `resolveNextNodeId` retorna `null` se handle exato não existir; `stepCount` -> `250`; simulador -> `80`. |
+| `46e1340` | Disparos sem objetivo, origem ou rastreio de interação | Metadados em `messagePayload` + cruzamento `LeadEvent` (`message_received`) + modal de detalhes. |
+
+---
+
+## 5. Como Atualizar Este Documento
+
+Sempre que o usuário disser algo como:
+- *"não quero mais X"* → adicionar em **1. Regras Inegociáveis (`NO-XX`)**.
+- *"sempre faça Y"* / *"tem que ter Z"* → adicionar em **2. Padrões Obrigatórios (`MUST-XX`)**.
+- *"guarda esse plano e sempre me lembra"* → adicionar em **3. Lembretes Ativos (`PEND-XX`)**.
+- *"corrigiu um bug que não pode voltar"* → registrar em **4. Bugs Já Resolvidos**.
+
+Manter itens curtos, objetivos e acionáveis — nunca transformar este arquivo em um texto longo e difuso.
