@@ -564,6 +564,8 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
                       {op.type === 'add_tag' && `+ tag: ${op.value || '...'}`}
                       {op.type === 'remove_tag' && `- tag: ${op.value || '...'}`}
                       {op.type === 'set_stage' && `→ etapa: ${op.value || '...'}`}
+                      {op.type === 'add_lead_score' && `★ score: ${Number(op.value || 0) >= 0 ? `+${op.value || 0}` : op.value}`}
+                      {op.type === 'set_temperature' && `● temp: ${op.value || '...'}`}
                       {op.type === 'set_field' && `= ${op.key || 'campo'}`}
                       {op.type === 'clear_field' && `× limpar ${op.key || 'campo'}`}
                       {op.type === 'remove_from_campaign_group' && '− remover de grupos'}

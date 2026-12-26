@@ -273,6 +273,9 @@ export function resolveNextNodeId(
   if (forcedHandle) {
     const match = outgoing.find((e) => e.sourceHandle === forcedHandle);
     if (match) return match.targetNodeId;
+    if (forcedHandle === 'timeout' || forcedHandle === 'replied') {
+      return null;
+    }
   }
 
   if ((currentNode.type === 'menu' || currentNode.type === 'content') && replyText !== undefined) {
@@ -506,12 +509,12 @@ export async function stepFunnelExecution(
 
   const rawCtx = asRecord(execution.context);
   const stepCount = Number(rawCtx.stepCount || 0);
-  if (stepCount >= 100) {
+  if (stepCount >= 250) {
     await prisma.funnelExecution.update({
       where: { id: execution.id },
       data: {
         status: 'failed',
-        context: { ...rawCtx, error: 'Limite máximo de 100 passos atingido (possível loop no funil).' },
+        context: { ...rawCtx, error: 'Limite máximo de 250 passos atingido (possível loop no funil).' },
       },
     });
     return;

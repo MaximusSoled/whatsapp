@@ -775,9 +775,12 @@ export function FunnelBlockInspector({
             <div className="flex flex-wrap gap-1.5 pt-1">
               {[
                 { label: '5 min', s: 300, u: 'm' as const },
-                { label: '15 min', s: 900, u: 'm' as const },
                 { label: '1 hora', s: 3600, u: 'h' as const },
                 { label: '24 horas', s: 86400, u: 'd' as const },
+                { label: '3 dias', s: 3 * 86400, u: 'd' as const },
+                { label: '7 dias', s: 7 * 86400, u: 'd' as const },
+                { label: '14 dias', s: 14 * 86400, u: 'd' as const },
+                { label: '30 dias', s: 30 * 86400, u: 'd' as const },
               ].map((preset) => (
                 <button
                   key={preset.label}
@@ -854,6 +857,27 @@ export function FunnelBlockInspector({
               }
               className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
             />
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              {[
+                { label: '2h', s: 7200 },
+                { label: '24h', s: 86400 },
+                { label: '48h', s: 172800 },
+                { label: '72h', s: 259200 },
+                { label: '7 dias', s: 604800 },
+              ].map((p) => (
+                <button
+                  key={p.label}
+                  type="button"
+                  onClick={() => onUpdateData('timeoutSeconds', p.s)}
+                  className="rounded border border-zinc-800 bg-[#111113] px-2 py-0.5 text-[10px] text-amber-300 hover:border-amber-500/40"
+                >
+                  {p.label}
+                </button>
+              ))}
+              <span className="ml-auto text-[10px] text-zinc-500">
+                {formatDurationPtBr(Number(data.timeoutSeconds || 7200))}
+              </span>
+            </div>
           </div>
           <div>
             <label className="text-[11px] font-medium text-zinc-400">

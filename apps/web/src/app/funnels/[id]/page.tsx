@@ -51,6 +51,7 @@ import {
 } from '@/components/funnels/FunnelSimulatorPanel';
 import {
   TRIGGER_MAP,
+  formatDurationPtBr,
   type IntegrationSummaryItem,
 } from '@/components/funnels/funnel-catalog';
 
@@ -58,15 +59,28 @@ const nodeTypes = { custom: FunnelNodeCard };
 
 function resolveSimTemplate(text: string, ctx: SimContext): string {
   const firstName = ctx.nome.trim().split(/\s+/)[0] || ctx.nome;
+  const now = new Date();
+  const hour = now.getHours();
+  const saudacao = hour < 12 ? 'Bom dia' : hour < 18 ? 'Boa tarde' : 'Boa noite';
+  const vars: Record<string, string> = {
+    nome: ctx.nome,
+    primeiro_nome: firstName,
+    produto: ctx.produto,
+    valor: ctx.valor,
+    plataforma: ctx.plataforma,
+    pix_copia_cola: ctx.pixCode,
+    checkout_url: 'https://pay.exemplo.com/checkout',
+    link_boleto: 'https://boleto.exemplo.com/doc.pdf',
+    saudacao,
+    data_hoje: now.toLocaleDateString('pt-BR'),
+    lead_score: ctx.tags.toLowerCase().includes('quente') ? '85' : '40',
+    temperatura: ctx.tags.toLowerCase().includes('quente') ? 'Quente' : 'Morno',
+  };
   return text
-    .replace(/\{\{nome\}\}/gi, ctx.nome)
-    .replace(/\{\{primeiro_nome\}\}/gi, firstName)
-    .replace(/\{\{produto\}\}/gi, ctx.produto)
-    .replace(/\{\{valor\}\}/gi, ctx.valor)
-    .replace(/\{\{plataforma\}\}/gi, ctx.plataforma)
-    .replace(/\{\{pix_copia_cola\}\}/gi, ctx.pixCode)
-    .replace(/\{\{checkout_url\}\}/gi, 'https://pay.exemplo.com/checkout')
-    .replace(/\{\{link_boleto\}\}/gi, 'https://boleto.exemplo.com/doc.pdf')
+    .replace(/\{\{([a-zA-Z0-9_]+)(?:\|([^}]*))?\}\}/g, (_m, key: string, fallback?: string) => {
+      const val = vars[key.toLowerCase()];
+      return val !== undefined && val !== '' ? val : fallback ?? '';
+    })
     .replace(/\{([^{}]+\|[^{}]+)\}/g, (_m, group: string) => group.split('|')[0] ?? '');
 }
 
@@ -559,7 +573,7 @@ export default function FunnelEditorPage() {
     const newMsgs: Array<{ from: 'bot' | 'user'; text: string }> = [];
     let guard = 0;
 
-    while (cursor && guard < 18) {
+    while (cursor && guard < 80) {
       guard += 1;
       const node = nodes.find((n) => n.id === cursor);
       if (!node) break;
@@ -575,6 +589,13 @@ export default function FunnelEditorPage() {
             newMsgs.push({ from: 'bot', text: `[Imagem: ${item.text || item.fileName || 'anexo'}]` });
           }
         }
+        if (Array.isArray(d.choices) && d.choices.length > 0) {
+          const opts = d.choices.map((c, i) => `${i + 1}. ${c}`).join('\n');
+          newMsgs.push({
+            from: 'bot',
+            text: `${resolveSimTemplate(String(d.choicePrompt || 'Escolha uma opção:'), simContext)}\n\n${opts}`,
+          });
+        }
       } else if (d.nodeType === 'message' && d.text) {
         newMsgs.push({ from: 'bot', text: resolveSimTemplate(d.text, simContext) });
       } else if (d.nodeType === 'audio') {
@@ -586,7 +607,7 @@ export default function FunnelEditorPage() {
           text: `${resolveSimTemplate(d.text || '', simContext)}\n\n${opts}`,
         });
       } else if (d.nodeType === 'delay') {
-        newMsgs.push({ from: 'bot', text: `[Atraso de ${Math.round((d.seconds || 60) / 60)} min]` });
+        newMsgs.push({ from: 'bot', text: `[Atraso de ${formatDurationPtBr(d.seconds || 60)}]` });
       } else if (d.nodeType === 'tag') {
         newMsgs.push({ from: 'bot', text: `[Ação CRM silenciosa executada]` });
       } else if (d.nodeType === 'group_action') {
@@ -617,7 +638,12 @@ export default function FunnelEditorPage() {
         return;
       }
 
-      if (d.nodeType === 'wait_reply' || d.nodeType === 'menu' || d.waitForReply) {
+      if (
+        d.nodeType === 'wait_reply' ||
+        d.nodeType === 'menu' ||
+        d.waitForReply ||
+        (d.nodeType === 'content' && Array.isArray(d.choices) && d.choices.length > 0)
+      ) {
         setSimNodeId(node.id);
         setSimMessages((prev) => [...prev, ...newMsgs]);
         return;
@@ -651,7 +677,11 @@ export default function FunnelEditorPage() {
     if (!curNode) return;
     const outgoing = edges.filter((ed) => ed.source === curNode.id);
 
-    if (curNode.data.nodeType === 'menu' && Array.isArray(curNode.data.choices)) {
+    if (
+      (curNode.data.nodeType === 'menu' || curNode.data.nodeType === 'content') &&
+      Array.isArray(curNode.data.choices) &&
+      curNode.data.choices.length > 0
+    ) {
       const idx = curNode.data.choices.findIndex(
         (c, i) => String(i + 1) === reply || c.toLowerCase().includes(reply.toLowerCase()),
       );

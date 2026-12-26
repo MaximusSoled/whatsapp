@@ -24,6 +24,21 @@ describe('FunnelEngine', () => {
     assert.equal(resolveNextNodeId(node, edges, 'Agora não'), 'node_no');
   });
 
+  it('does not cross-route wait_reply timeout into replied handle or vice versa', () => {
+    const waitNode = { id: 'w1', type: 'wait_reply', data: {} };
+    const onlyReplied = [
+      { sourceNodeId: 'w1', targetNodeId: 'node_replied', sourceHandle: 'replied' },
+    ];
+    const onlyTimeout = [
+      { sourceNodeId: 'w1', targetNodeId: 'node_timeout', sourceHandle: 'timeout' },
+    ];
+
+    assert.equal(resolveNextNodeId(waitNode, onlyReplied, undefined, 'timeout'), null);
+    assert.equal(resolveNextNodeId(waitNode, onlyTimeout, 'oi', 'replied'), null);
+    assert.equal(resolveNextNodeId(waitNode, onlyReplied, 'oi', 'replied'), 'node_replied');
+    assert.equal(resolveNextNodeId(waitNode, onlyTimeout, undefined, 'timeout'), 'node_timeout');
+  });
+
   it('evaluates rich purchase, LTV, CRM stage, UTM, and AND/OR rules', () => {
     const buyerContact = {
       name: 'Maria Silva',
