@@ -4,7 +4,7 @@ import { prisma } from '../../lib/prisma.js';
 import { authenticate } from '../auth/auth.guard.js';
 import {
   ALLOWED_PROJECT_COLORS,
-  getOrCreateDefaultProject,
+  ensureDefaultProjectAndBackfill,
   isValidUuid,
   slugifyProjectName,
 } from './project-context.js';
@@ -40,7 +40,7 @@ async function uniqueProjectSlug(base: string): Promise<string> {
 
 export async function projectsRoutes(app: FastifyInstance) {
   app.get('/api/projects', { preHandler: [authenticate] }, async () => {
-    await getOrCreateDefaultProject();
+    await ensureDefaultProjectAndBackfill();
     const projects = await prisma.project.findMany({
       orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
       include: {

@@ -80,29 +80,56 @@ export async function getOrCreateDefaultProject() {
   });
 }
 
+let backfillDone = false;
+let backfillInFlight: Promise<string> | null = null;
+
 /**
- * Idempotent startup bootstrap: ensures the default "Principal" project exists
+ * Idempotent bootstrap: ensures the default "Principal" project exists
  * and assigns any legacy records with projectId = NULL to it without altering
  * any other fields (NO-08 / NO-09).
+ * Uses single-flight caching and resets on error so if the API starts before
+ * `deploy.yml` creates the columns, the very next request executes the backfill.
  */
-export async function ensureDefaultProjectAndBackfill(): Promise<string> {
-  const def = await getOrCreateDefaultProject();
-  const data = { projectId: def.id };
+export async function ensureDefaultProjectAndBackfill(force = false): Promise<string> {
+  if (backfillDone && !force) {
+    const def = await getOrCreateDefaultProject();
+    return def.id;
+  }
 
-  await Promise.all([
-    prisma.instance.updateMany({ where: { projectId: null }, data }),
-    prisma.campaign.updateMany({ where: { projectId: null }, data }),
-    prisma.contact.updateMany({ where: { projectId: null }, data }),
-    prisma.broadcast.updateMany({ where: { projectId: null }, data }),
-    prisma.funnel.updateMany({ where: { projectId: null }, data }),
-    prisma.shortLink.updateMany({ where: { projectId: null }, data }),
-  ]);
+  if (backfillInFlight) {
+    return backfillInFlight;
+  }
 
-  return def.id;
+  backfillInFlight = (async () => {
+    try {
+      const def = await getOrCreateDefaultProject();
+      const data = { projectId: def.id };
+
+      await Promise.all([
+        prisma.instance.updateMany({ where: { projectId: null }, data }),
+        prisma.campaign.updateMany({ where: { projectId: null }, data }),
+        prisma.contact.updateMany({ where: { projectId: null }, data }),
+        prisma.broadcast.updateMany({ where: { projectId: null }, data }),
+        prisma.funnel.updateMany({ where: { projectId: null }, data }),
+        prisma.shortLink.updateMany({ where: { projectId: null }, data }),
+      ]);
+
+      backfillDone = true;
+      return def.id;
+    } catch (err) {
+      backfillDone = false;
+      throw err;
+    } finally {
+      backfillInFlight = null;
+    }
+  })();
+
+  return backfillInFlight;
 }
 
 /**
  * Resolves the active project for authenticated dashboard routes.
+ * - Ensures any legacy records with projectId = NULL are attached to "Principal" first.
  * - If header `x-project-id` (or `?projectId=`) is omitted -> falls back to default "Principal".
  * - If provided with invalid UUID -> returns 400.
  * - If provided with unknown UUID -> returns 404 (never silently falls back to another client!).
@@ -111,6 +138,7 @@ export async function resolveRequestProject(
   request: FastifyRequest,
   reply: FastifyReply,
 ): Promise<{ id: string; name: string; slug: string; color: string; isDefault: boolean } | null> {
+  await ensureDefaultProjectAndBackfill();
   const { provided, value } = extractRequestedProjectId(request);
 
   if (!provided || !value) {
