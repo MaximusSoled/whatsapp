@@ -1,16 +1,22 @@
 'use client';
 
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlertCircle,
+  ArrowDown,
+  ArrowRight,
+  ArrowUp,
   Calendar,
   CheckCircle2,
   ClipboardList,
   Clock,
+  Columns3,
   Copy,
   FileText,
   Image as ImageIcon,
   Layers,
+  List,
   ListChecks,
   Lock,
   Mic,
@@ -25,12 +31,14 @@ import {
   Unlock,
   Upload,
   Video,
+  Wifi,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import { MediaUploadField } from './MediaUploadField';
 import { WhatsAppPreview } from './WhatsAppPreview';
-import type { CampaignDetail, ScheduleItem } from './types';
+import type { CampaignDetail, ScheduleBlock, ScheduleItem } from './types';
 
 interface CampaignSchedulerTabProps {
   campaign: CampaignDetail;
@@ -41,6 +49,39 @@ interface CampaignSchedulerTabProps {
 }
 
 type MsgType = 'text' | 'image' | 'video' | 'ptt' | 'document' | 'poll';
+
+interface ComposerBlock {
+  id: string;
+  type: MsgType;
+  text: string;
+  fileUrl: string;
+  fileName: string;
+  choices: string[];
+  mentionAll: boolean;
+  delaySec: number;
+}
+
+const MAX_SCHEDULE_BLOCKS = 8;
+
+let blockIdCounter = 0;
+function nextBlockId(): string {
+  blockIdCounter += 1;
+  return `blk_${Date.now()}_${blockIdCounter}`;
+}
+
+function createEmptyBlock(overrides?: Partial<ComposerBlock>): ComposerBlock {
+  return {
+    id: nextBlockId(),
+    type: 'text',
+    text: '',
+    fileUrl: '',
+    fileName: '',
+    choices: ['Sim, vou participar!', 'Quero saber mais'],
+    mentionAll: true,
+    delaySec: 2,
+    ...overrides,
+  };
+}
 
 const MEDIA_TYPES: Array<{ id: MsgType; label: string; icon: typeof FileText }> = [
   { id: 'text', label: 'Texto', icon: FileText },
@@ -79,6 +120,55 @@ function toLocalDatetimeInput(isoOrDate: string | Date): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+function formatClockLimit(iso?: string | null): { short: string; full: string } | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  const short = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  const full = d.toLocaleString('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  return { short, full };
+}
+
+function getTrafficCounts(
+  item: ScheduleItem,
+  totalCampaignGroups: number,
+): { pending: number; delivered: number; failed: number; targetCount: number } {
+  const targetCount = item.payload?.targetGroupIds?.length
+    ? item.payload.targetGroupIds.length
+    : totalCampaignGroups;
+  const report = item.payload?.executionReport;
+  if (report) {
+    const delivered = report.delivered ?? 0;
+    const failed = report.failed ?? 0;
+    const pending =
+      item.status === 'pending' || item.status === 'processing'
+        ? Math.max((report.total || targetCount) - delivered - failed, 0)
+        : 0;
+    return { pending, delivered, failed, targetCount };
+  }
+  if (item.status === 'done') {
+    return { pending: 0, delivered: targetCount, failed: 0, targetCount };
+  }
+  if (item.status === 'failed') {
+    return { pending: 0, delivered: 0, failed: targetCount, targetCount };
+  }
+  return { pending: targetCount, delivered: 0, failed: 0, targetCount };
+}
+
+function getCardPreviewText(item: ScheduleItem): string {
+  return (
+    item.payload?.text ||
+    item.payload?.blocks?.find((b) => b.text?.trim())?.text ||
+    item.payload?.followUpText ||
+    ''
+  );
+}
+
 function getActionLabel(item: ScheduleItem): string {
   if (item.payload?.title) return item.payload.title;
   switch (item.actionType) {
@@ -92,7 +182,7 @@ function getActionLabel(item: ScheduleItem): string {
       if (item.payload?.metaKind === 'description') return 'Trocar descrição dos grupos';
       return 'Renomear grupos';
     default: {
-      const mt = item.payload?.messageType || 'text';
+      const mt = item.payload?.blocks?.[0]?.type || item.payload?.messageType || 'text';
       if (mt === 'poll') return 'Enquete nos grupos';
       if (mt === 'image') return 'Imagem com legenda';
       if (mt === 'video') return 'Vídeo nos grupos';
@@ -110,11 +200,12 @@ export function CampaignSchedulerTab({
   onOpenIdentityDrawer,
   onOpenSurveyDrawer,
 }: CampaignSchedulerTabProps) {
-  const textAreaRef = useRef<HTMLTextAreaElement | null>(null);
+  const textAreaRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
 
   // Timeline filter & details
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'done' | 'failed'>('all');
   const [phaseFilter, setPhaseFilter] = useState<string>('all');
+  const [viewMode, setViewMode] = useState<'list' | 'lanes'>('list');
   const [expandedReportId, setExpandedReportId] = useState<string | null>(null);
 
   // Bulk JSON sequence import modal
@@ -130,21 +221,75 @@ export function CampaignSchedulerTab({
   const [title, setTitle] = useState('');
   const [phaseTag, setPhaseTag] = useState('');
   const [actionType, setActionType] = useState<'send_message' | 'open_group' | 'close_group'>('send_message');
-  const [messageType, setMessageType] = useState<MsgType>('text');
-  const [text, setText] = useState('');
-  const [fileUrl, setFileUrl] = useState('');
-  const [fileName, setFileName] = useState('');
-  const [choices, setChoices] = useState<string[]>(['Sim, vou participar!', 'Quero saber mais']);
+  const [blocks, setBlocks] = useState<ComposerBlock[]>(() => [createEmptyBlock()]);
+  const [focusedBlockIdx, setFocusedBlockIdx] = useState(0);
   const [targetAll, setTargetAll] = useState(true);
   const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
-  const [mentionAll, setMentionAll] = useState(true);
   const [speed, setSpeed] = useState<'safe' | 'normal' | 'fast'>('normal');
   const [sendMode, setSendMode] = useState<'schedule' | 'now'>('schedule');
   const [scheduledFor, setScheduledFor] = useState(() =>
     toLocalDatetimeInput(new Date(Date.now() + 60 * 60 * 1000)),
   );
+  const [hasExpiresAt, setHasExpiresAt] = useState(false);
+  const [expiresAt, setExpiresAt] = useState('');
   const [recurrenceRule, setRecurrenceRule] = useState<'none' | 'daily' | 'weekdays' | 'weekly'>('none');
   const [submitting, setSubmitting] = useState(false);
+  const [headerBusy, setHeaderBusy] = useState<'duplicate' | 'retry' | null>(null);
+
+  useEffect(() => {
+    if (!composerOpen && !bulkOpen) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        if (composerOpen) setComposerOpen(false);
+        else if (bulkOpen) setBulkOpen(false);
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [composerOpen, bulkOpen]);
+
+  const editingItem = useMemo(
+    () => (editingId ? campaign.scheduledActions.find((s) => s.id === editingId) || null : null),
+    [editingId, campaign.scheduledActions],
+  );
+
+  function updateBlock(idx: number, patch: Partial<ComposerBlock>) {
+    setBlocks((prev) => prev.map((b, i) => (i === idx ? { ...b, ...patch } : b)));
+  }
+
+  function addBlock() {
+    setBlocks((prev) => {
+      if (prev.length >= MAX_SCHEDULE_BLOCKS) return prev;
+      const next = [...prev, createEmptyBlock({ type: 'text', delaySec: 2, mentionAll: false })];
+      setFocusedBlockIdx(next.length - 1);
+      return next;
+    });
+  }
+
+  function removeBlock(idx: number) {
+    setBlocks((prev) => {
+      if (prev.length <= 1) return prev;
+      const next = prev.filter((_, i) => i !== idx);
+      setFocusedBlockIdx((cur) => Math.min(cur, next.length - 1));
+      return next;
+    });
+  }
+
+  function moveBlock(idx: number, dir: -1 | 1) {
+    const target = idx + dir;
+    setBlocks((prev) => {
+      if (target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(idx, 1);
+      next.splice(target, 0, moved);
+      return next;
+    });
+    setFocusedBlockIdx((cur) => {
+      if (cur === idx) return target;
+      if (cur === target) return idx;
+      return cur;
+    });
+  }
 
   function openNewMessage(prefill?: {
     title?: string;
@@ -156,17 +301,22 @@ export function CampaignSchedulerTab({
     setTitle(prefill?.title || '');
     setPhaseTag(prefill?.phaseTag || '');
     setActionType(prefill?.type || 'send_message');
-    setMessageType('text');
-    setText(prefill?.text || '');
-    setFileUrl('');
-    setFileName('');
-    setChoices(['Sim, vou participar!', 'Quero saber mais']);
+    setBlocks([
+      createEmptyBlock({
+        type: 'text',
+        text: prefill?.text || '',
+        mentionAll: true,
+        delaySec: 2,
+      }),
+    ]);
+    setFocusedBlockIdx(0);
     setTargetAll(true);
     setSelectedGroupIds([]);
-    setMentionAll(true);
     setSpeed('normal');
     setSendMode('schedule');
     setScheduledFor(toLocalDatetimeInput(new Date(Date.now() + 60 * 60 * 1000)));
+    setHasExpiresAt(false);
+    setExpiresAt('');
     setRecurrenceRule('none');
     setComposerOpen(true);
   }
@@ -198,26 +348,65 @@ export function CampaignSchedulerTab({
     setTitle(s.payload?.title || '');
     setPhaseTag(s.payload?.phaseTag || '');
     setActionType(s.actionType);
-    setMessageType(
-      s.payload?.messageType === 'audio'
-        ? 'ptt'
-        : (s.payload?.messageType as MsgType) || 'text',
-    );
-    setText(s.payload?.text || s.payload?.followUpText || '');
-    setFileUrl(s.payload?.fileUrl || '');
-    setFileName(s.payload?.fileName || '');
-    setChoices(
-      Array.isArray(s.payload?.choices) && s.payload.choices.length > 0
-        ? s.payload.choices
-        : ['Opção 1', 'Opção 2'],
-    );
+
+    if (
+      s.actionType === 'send_message' &&
+      Array.isArray(s.payload?.blocks) &&
+      s.payload.blocks.length > 0
+    ) {
+      setBlocks(
+        s.payload.blocks.slice(0, MAX_SCHEDULE_BLOCKS).map((b, idx) =>
+          createEmptyBlock({
+            type: b.type === 'audio' ? 'ptt' : ((b.type as MsgType) || 'text'),
+            text: b.text || '',
+            fileUrl: b.fileUrl || '',
+            fileName: b.fileName || '',
+            choices:
+              Array.isArray(b.choices) && b.choices.length > 0
+                ? b.choices
+                : ['Opção 1', 'Opção 2'],
+            mentionAll: b.mentionAll !== undefined ? Boolean(b.mentionAll) : idx === 0,
+            delaySec:
+              typeof b.delaySec === 'number' && Number.isFinite(b.delaySec)
+                ? Math.min(15, Math.max(1, Math.round(b.delaySec)))
+                : 2,
+          }),
+        ),
+      );
+    } else {
+      setBlocks([
+        createEmptyBlock({
+          type:
+            s.payload?.messageType === 'audio'
+              ? 'ptt'
+              : ((s.payload?.messageType as MsgType) || 'text'),
+          text: s.payload?.text || s.payload?.followUpText || '',
+          fileUrl: s.payload?.fileUrl || '',
+          fileName: s.payload?.fileName || '',
+          choices:
+            Array.isArray(s.payload?.choices) && s.payload.choices.length > 0
+              ? s.payload.choices
+              : ['Opção 1', 'Opção 2'],
+          mentionAll: Boolean(s.payload?.mentionAll),
+          delaySec: 2,
+        }),
+      ]);
+    }
+    setFocusedBlockIdx(0);
+
     const ids = s.payload?.targetGroupIds || [];
     setTargetAll(ids.length === 0);
     setSelectedGroupIds(ids);
-    setMentionAll(Boolean(s.payload?.mentionAll));
     setSpeed(s.payload?.speed || 'normal');
     setSendMode('schedule');
     setScheduledFor(toLocalDatetimeInput(s.scheduledFor));
+    if (s.payload?.expiresAt && !Number.isNaN(new Date(s.payload.expiresAt).getTime())) {
+      setHasExpiresAt(true);
+      setExpiresAt(toLocalDatetimeInput(s.payload.expiresAt));
+    } else {
+      setHasExpiresAt(false);
+      setExpiresAt('');
+    }
     setRecurrenceRule(
       s.recurrenceRule === 'daily' ||
         s.recurrenceRule === 'weekdays' ||
@@ -228,31 +417,39 @@ export function CampaignSchedulerTab({
     setComposerOpen(true);
   }
 
-  function insertTextToken(token: string) {
-    const el = textAreaRef.current;
+  function insertTextToken(token: string, blockIdx = 0) {
+    const blk = blocks[blockIdx];
+    if (!blk) return;
+    const el = textAreaRefs.current[blk.id];
     if (!el) {
-      setText((prev) => `${prev}${token}`);
+      updateBlock(blockIdx, { text: `${blk.text}${token}` });
       return;
     }
-    const start = el.selectionStart ?? text.length;
-    const end = el.selectionEnd ?? text.length;
-    setText(text.slice(0, start) + token + text.slice(end));
+    const start = el.selectionStart ?? blk.text.length;
+    const end = el.selectionEnd ?? blk.text.length;
+    updateBlock(blockIdx, {
+      text: blk.text.slice(0, start) + token + blk.text.slice(end),
+    });
     setTimeout(() => {
       el.focus();
       el.setSelectionRange(start + token.length, start + token.length);
     }, 0);
   }
 
-  function wrapSelection(marker: string) {
-    const el = textAreaRef.current;
+  function wrapSelection(marker: string, blockIdx = 0) {
+    const blk = blocks[blockIdx];
+    if (!blk) return;
+    const el = textAreaRefs.current[blk.id];
     if (!el) {
-      setText((prev) => `${prev}${marker}texto${marker}`);
+      updateBlock(blockIdx, { text: `${blk.text}${marker}texto${marker}` });
       return;
     }
-    const start = el.selectionStart ?? text.length;
-    const end = el.selectionEnd ?? text.length;
-    const selected = text.slice(start, end) || 'texto';
-    setText(text.slice(0, start) + marker + selected + marker + text.slice(end));
+    const start = el.selectionStart ?? blk.text.length;
+    const end = el.selectionEnd ?? blk.text.length;
+    const selected = blk.text.slice(start, end) || 'texto';
+    updateBlock(blockIdx, {
+      text: blk.text.slice(0, start) + marker + selected + marker + blk.text.slice(end),
+    });
     setTimeout(() => el.focus(), 0);
   }
 
@@ -266,49 +463,90 @@ export function CampaignSchedulerTab({
       onFeedback({ type: 'err', text: 'Selecione pelo menos 1 grupo de destino.' });
       return;
     }
+
+    const sanitizedBlocks: ScheduleBlock[] = blocks.map((b) => {
+      const cleanChoices = b.choices.map((c) => c.trim()).filter(Boolean);
+      return {
+        type: b.type,
+        text: b.text.trim() || undefined,
+        fileUrl: b.type !== 'text' && b.type !== 'poll' ? b.fileUrl.trim() || undefined : undefined,
+        fileName: b.type === 'document' ? b.fileName.trim() || undefined : undefined,
+        choices: b.type === 'poll' ? cleanChoices : undefined,
+        mentionAll: b.type !== 'poll' ? b.mentionAll : undefined,
+        delaySec: Math.min(15, Math.max(1, Math.round(b.delaySec || 2))),
+      };
+    });
+
     if (actionType === 'send_message') {
-      if (messageType === 'text' && !text.trim()) {
-        onFeedback({ type: 'err', text: 'Escreva a mensagem antes de continuar.' });
-        return;
-      }
-      if (messageType !== 'text' && messageType !== 'poll' && !fileUrl.trim()) {
-        onFeedback({ type: 'err', text: 'Envie o arquivo de mídia ou informe um link válido.' });
-        return;
-      }
-      if (messageType === 'poll' && choices.map((c) => c.trim()).filter(Boolean).length < 2) {
-        onFeedback({ type: 'err', text: 'A enquete precisa de pelo menos 2 opções.' });
-        return;
+      for (let i = 0; i < sanitizedBlocks.length; i += 1) {
+        const blk = sanitizedBlocks[i];
+        const prefix = sanitizedBlocks.length > 1 ? `Bloco ${i + 1}: ` : '';
+        if (blk.type === 'text' && !blk.text) {
+          onFeedback({ type: 'err', text: `${prefix}Escreva a mensagem antes de continuar.` });
+          setFocusedBlockIdx(i);
+          return;
+        }
+        if (blk.type !== 'text' && blk.type !== 'poll' && !blk.fileUrl) {
+          onFeedback({
+            type: 'err',
+            text: `${prefix}Envie o arquivo de mídia ou informe um link válido.`,
+          });
+          setFocusedBlockIdx(i);
+          return;
+        }
+        if (blk.type === 'poll' && (blk.choices?.length || 0) < 2) {
+          onFeedback({ type: 'err', text: `${prefix}A enquete precisa de pelo menos 2 opções.` });
+          setFocusedBlockIdx(i);
+          return;
+        }
       }
     }
+
     if (sendMode === 'schedule' || editingId) {
       const parsedDate = new Date(scheduledFor);
       if (!scheduledFor || Number.isNaN(parsedDate.getTime())) {
         onFeedback({ type: 'err', text: 'Informe uma data e hora válidas para agendar.' });
         return;
       }
+      if (hasExpiresAt) {
+        const parsedExp = new Date(expiresAt);
+        if (!expiresAt || Number.isNaN(parsedExp.getTime())) {
+          onFeedback({ type: 'err', text: 'Informe uma data e hora limite válidas.' });
+          return;
+        }
+        if (parsedExp.getTime() <= parsedDate.getTime()) {
+          onFeedback({
+            type: 'err',
+            text: 'A data limite deve ser posterior ao horário agendado.',
+          });
+          return;
+        }
+      }
     }
 
+    const primary = sanitizedBlocks[0];
     const payload = {
       title: title.trim() || undefined,
       phaseTag: phaseTag || undefined,
-      messageType: actionType === 'send_message' ? messageType : undefined,
-      text: text.trim() || undefined,
+      messageType: actionType === 'send_message' ? primary.type : undefined,
+      text: primary.text || undefined,
       fileUrl:
-        actionType === 'send_message' && messageType !== 'text' && messageType !== 'poll'
-          ? fileUrl.trim() || undefined
+        actionType === 'send_message' && primary.type !== 'text' && primary.type !== 'poll'
+          ? primary.fileUrl
           : undefined,
       fileName:
-        actionType === 'send_message' && messageType === 'document'
-          ? fileName.trim() || undefined
-          : undefined,
-      choices:
-        actionType === 'send_message' && messageType === 'poll'
-          ? choices.map((c) => c.trim()).filter(Boolean)
-          : undefined,
+        actionType === 'send_message' && primary.type === 'document' ? primary.fileName : undefined,
+      choices: actionType === 'send_message' && primary.type === 'poll' ? primary.choices : undefined,
       targetGroupIds: targetAll ? undefined : selectedGroupIds,
       mentionAll:
-        actionType === 'send_message' && messageType !== 'poll' ? mentionAll : undefined,
+        actionType === 'send_message' && primary.type !== 'poll' ? primary.mentionAll : undefined,
       speed,
+      expiresAt:
+        (sendMode === 'schedule' || editingId) && hasExpiresAt && expiresAt
+          ? new Date(expiresAt).toISOString()
+          : null,
+      blocks:
+        actionType === 'send_message' && sanitizedBlocks.length > 1 ? sanitizedBlocks : undefined,
     };
 
     setSubmitting(true);
@@ -350,6 +588,38 @@ export function CampaignSchedulerTab({
       onFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Erro ao salvar ação.' });
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleComposerQuickAction(op: 'duplicate' | 'retry') {
+    if (!editingId) return;
+    setHeaderBusy(op);
+    try {
+      if (op === 'duplicate') {
+        await apiFetch(`/api/schedules/${editingId}/duplicate`, {
+          method: 'POST',
+          body: JSON.stringify({ offsetDays: 1 }),
+        });
+        onFeedback({
+          type: 'ok',
+          text: 'Cópia agendada para +1 dia (sem disparar agora).',
+        });
+      } else {
+        await apiFetch(`/api/schedules/${editingId}/retry`, {
+          method: 'POST',
+          body: JSON.stringify({}),
+        });
+        onFeedback({ type: 'ok', text: 'Reenvio dos grupos que falharam iniciado!' });
+      }
+      setComposerOpen(false);
+      await onUpdated();
+    } catch (err) {
+      onFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao executar ação rápida.',
+      });
+    } finally {
+      setHeaderBusy(null);
     }
   }
 
@@ -453,12 +723,14 @@ export function CampaignSchedulerTab({
   );
 
   const groupedSchedules = useMemo(() => {
-    const filtered = campaign.scheduledActions.filter((s) => {
-      const matchStatus = statusFilter === 'all' ? true : s.status === statusFilter;
-      const matchPhase =
-        phaseFilter === 'all' ? true : (s.payload?.phaseTag || '') === phaseFilter;
-      return matchStatus && matchPhase;
-    });
+    const filtered = campaign.scheduledActions
+      .filter((s) => {
+        const matchStatus = statusFilter === 'all' ? true : s.status === statusFilter;
+        const matchPhase =
+          phaseFilter === 'all' ? true : (s.payload?.phaseTag || '') === phaseFilter;
+        return matchStatus && matchPhase;
+      })
+      .sort((a, b) => new Date(a.scheduledFor).getTime() - new Date(b.scheduledFor).getTime());
     const groups = new Map<string, ScheduleItem[]>();
     for (const item of filtered) {
       const dayKey = new Date(item.scheduledFor).toLocaleDateString('pt-BR', {
@@ -474,6 +746,17 @@ export function CampaignSchedulerTab({
   }, [campaign.scheduledActions, statusFilter, phaseFilter]);
 
   const previewGroup = campaign.groups[0] || { name: `${campaign.name} #01`, sortOrder: 1 };
+  const focusedBlock = blocks[focusedBlockIdx] || blocks[0];
+  const canRetryEditing = Boolean(
+    editingItem &&
+      (editingItem.status === 'failed' || editingItem.payload?.executionReport?.partial),
+  );
+  const health = campaign.health ?? {
+    connectedChips:
+      campaign.instance.status === 'connected' || campaign.instance.status === 'open' ? 1 : 0,
+    totalChips: 1,
+    sendsLastMinute: 0,
+  };
 
   return (
     <div className="space-y-5">
@@ -652,11 +935,44 @@ export function CampaignSchedulerTab({
             </button>
           ))}
           </div>
+
+          {/* Lista | Raias view toggle */}
+          <div
+            className="inline-flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-[11px]"
+            role="group"
+            aria-label="Modo de visualização"
+          >
+            <button
+              type="button"
+              onClick={() => setViewMode('list')}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition ${
+                viewMode === 'list'
+                  ? 'bg-zinc-800 font-medium text-zinc-100'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <List className="h-3.5 w-3.5" />
+              Lista
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('lanes')}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition ${
+                viewMode === 'lanes'
+                  ? 'bg-zinc-800 font-medium text-zinc-100'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <Columns3 className="h-3.5 w-3.5" />
+              Raias
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Main Chronological Timeline */}
-      <section className="rounded-2xl border border-zinc-800/80 bg-[#111114] p-5">
+      {/* Main Chronological Timeline / Raias */}
+      <section className="overflow-hidden rounded-2xl border border-zinc-800/80 bg-[#111114]">
+        <div className="p-5">
         {groupedSchedules.length === 0 ? (
           <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-zinc-800 bg-zinc-950/60 px-6 py-14 text-center">
             <Calendar className="h-8 w-8 text-zinc-600" />
@@ -685,6 +1001,172 @@ export function CampaignSchedulerTab({
               </button>
             </div>
           </div>
+        ) : viewMode === 'lanes' ? (
+          <div className="space-y-5">
+            {groupedSchedules.map(([dayLabel, items], dayIdx) => (
+              <div key={dayLabel} className="space-y-2.5">
+                <div className="flex items-center gap-2">
+                  <span className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-emerald-400">
+                    DIA {dayIdx + 1}
+                  </span>
+                  <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+                    {dayLabel}
+                  </span>
+                  <span className="text-[10px] text-zinc-600">
+                    · {items.length} {items.length === 1 ? 'ação' : 'ações'}
+                  </span>
+                </div>
+
+                <div className="flex items-stretch gap-2 overflow-x-auto pb-2">
+                  {items.map((item, idx) => {
+                    const report = item.payload?.executionReport;
+                    const traffic = getTrafficCounts(item, campaign.groups.length);
+                    const isOrphan = traffic.targetCount === 0;
+                    const blockCount = item.payload?.blocks?.length || 0;
+                    const limitClock = formatClockLimit(item.payload?.expiresAt);
+                    const previewText = getCardPreviewText(item);
+                    const timeStr = new Date(item.scheduledFor).toLocaleTimeString('pt-BR', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    });
+
+                    return (
+                      <div key={item.id} className="flex shrink-0 items-center gap-2">
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => loadScheduleForEdit(item)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              loadScheduleForEdit(item);
+                            }
+                          }}
+                          className={`flex h-full w-[272px] cursor-pointer flex-col justify-between gap-2.5 rounded-xl border bg-zinc-950 p-3.5 text-left transition hover:border-emerald-500/40 hover:bg-zinc-900/70 ${
+                            isOrphan
+                              ? 'border-dashed border-zinc-700 opacity-60'
+                              : 'border-zinc-800/90'
+                          }`}
+                        >
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex min-w-0 items-center gap-1.5">
+                                {item.actionType === 'open_group' ? (
+                                  <Unlock className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                                ) : item.actionType === 'close_group' ? (
+                                  <Lock className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                                ) : item.actionType === 'update_meta' ? (
+                                  <Layers className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                                ) : (
+                                  <Send className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                                )}
+                                <span className="font-mono text-xs font-semibold tabular-nums text-zinc-100">
+                                  {timeStr}
+                                </span>
+                                <span
+                                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                    item.status === 'done'
+                                      ? 'bg-emerald-400'
+                                      : item.status === 'failed'
+                                        ? 'bg-rose-400'
+                                        : item.status === 'processing'
+                                          ? 'bg-sky-400'
+                                          : 'bg-amber-400'
+                                  }`}
+                                  title={
+                                    item.status === 'done'
+                                      ? 'Concluído'
+                                      : item.status === 'failed'
+                                        ? 'Falhou'
+                                        : item.status === 'processing'
+                                          ? 'Executando'
+                                          : 'Agendado'
+                                  }
+                                />
+                              </div>
+
+                              <span
+                                title="Na fila / Entregues / Falhas"
+                                className="inline-flex shrink-0 items-center gap-0.5 font-mono text-[10px] tabular-nums"
+                              >
+                                <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-300">
+                                  {traffic.pending}
+                                </span>
+                                <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-300">
+                                  {traffic.delivered}
+                                </span>
+                                <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-rose-300">
+                                  {traffic.failed}
+                                </span>
+                              </span>
+                            </div>
+
+                            <h3 className="line-clamp-1 text-xs font-semibold text-zinc-100">
+                              {getActionLabel(item)}
+                            </h3>
+
+                            {previewText ? (
+                              <p className="line-clamp-2 text-[11px] leading-relaxed text-zinc-400">
+                                {previewText}
+                              </p>
+                            ) : (
+                              <p className="text-[11px] italic text-zinc-600">
+                                {item.actionType === 'update_meta'
+                                  ? 'Atualização de identidade do grupo'
+                                  : item.actionType === 'open_group'
+                                    ? 'Abrir envio de mensagens'
+                                    : item.actionType === 'close_group'
+                                      ? 'Fechar envio (apenas admins)'
+                                      : 'Mídia / ação sem legenda'}
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5 border-t border-zinc-800/70 pt-2 text-[10px]">
+                            {isOrphan ? (
+                              <span className="rounded-full border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 text-zinc-400">
+                                0 grupos
+                              </span>
+                            ) : (
+                              <span className="text-zinc-500">
+                                {traffic.targetCount} {traffic.targetCount === 1 ? 'grupo' : 'grupos'}
+                              </span>
+                            )}
+                            {report?.expired && (
+                              <span className="rounded-full bg-rose-500/15 px-1.5 py-0.5 font-medium text-rose-300">
+                                Expirado
+                              </span>
+                            )}
+                            {blockCount > 1 && (
+                              <span className="rounded-full bg-sky-500/15 px-1.5 py-0.5 font-medium text-sky-300">
+                                {blockCount} blocos
+                              </span>
+                            )}
+                            {limitClock && (
+                              <span
+                                title={`Limite de envio: ${limitClock.full}`}
+                                className="inline-flex items-center gap-1 rounded-full bg-zinc-900 px-1.5 py-0.5 text-amber-300/90"
+                              >
+                                <Clock className="h-2.5 w-2.5" />
+                                Limite {limitClock.short}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {idx < items.length - 1 && (
+                          <div className="flex shrink-0 items-center text-zinc-600" aria-hidden="true">
+                            <span className="h-px w-3 bg-zinc-700" />
+                            <ArrowRight className="h-3.5 w-3.5 -ml-1" />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
         ) : (
           <div className="space-y-6">
             {groupedSchedules.map(([dayLabel, items]) => (
@@ -696,6 +1178,11 @@ export function CampaignSchedulerTab({
                 <div className="space-y-2.5 border-l border-zinc-800 pl-4">
                   {items.map((item) => {
                     const report = item.payload?.executionReport;
+                    const traffic = getTrafficCounts(item, campaign.groups.length);
+                    const isOrphan = traffic.targetCount === 0;
+                    const blockCount = item.payload?.blocks?.length || 0;
+                    const limitClock = formatClockLimit(item.payload?.expiresAt);
+                    const previewText = getCardPreviewText(item);
                     const isBundle = item.actionType === 'update_meta' && item.payload?.metaKind === 'bundle';
                     const timeStr = new Date(item.scheduledFor).toLocaleTimeString('pt-BR', {
                       hour: '2-digit',
@@ -705,7 +1192,12 @@ export function CampaignSchedulerTab({
                     return (
                       <div
                         key={item.id}
-                        className="rounded-xl border border-zinc-800/90 bg-zinc-950 p-4 transition hover:border-zinc-700"
+                        onClick={() => loadScheduleForEdit(item)}
+                        className={`cursor-pointer rounded-xl border bg-zinc-950 p-4 transition hover:border-zinc-700 ${
+                          isOrphan
+                            ? 'border-dashed border-zinc-700 opacity-60'
+                            : 'border-zinc-800/90'
+                        }`}
                       >
                         <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
                           <div className="flex min-w-0 flex-1 items-start gap-3">
@@ -762,6 +1254,47 @@ export function CampaignSchedulerTab({
                                         ? 'Executando'
                                         : 'Agendado'}
                                 </span>
+
+                                {/* Semáforo compacto [fila | ok | erro] */}
+                                <span
+                                  title="Na fila / Entregues / Falhas"
+                                  className="inline-flex shrink-0 items-center gap-0.5 font-mono text-[10px] tabular-nums"
+                                >
+                                  <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-300">
+                                    {traffic.pending}
+                                  </span>
+                                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-300">
+                                    {traffic.delivered}
+                                  </span>
+                                  <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-rose-300">
+                                    {traffic.failed}
+                                  </span>
+                                </span>
+
+                                {isOrphan && (
+                                  <span className="rounded-full border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[10px] text-zinc-400">
+                                    0 grupos
+                                  </span>
+                                )}
+                                {report?.expired && (
+                                  <span className="rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-medium text-rose-300">
+                                    Expirado
+                                  </span>
+                                )}
+                                {blockCount > 1 && (
+                                  <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-300">
+                                    {blockCount} blocos
+                                  </span>
+                                )}
+                                {limitClock && (
+                                  <span
+                                    title={`Limite de envio: ${limitClock.full}`}
+                                    className="inline-flex items-center gap-1 rounded-full border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[10px] text-amber-300/90"
+                                  >
+                                    <Clock className="h-2.5 w-2.5" />
+                                    Limite {limitClock.short}
+                                  </span>
+                                )}
                                 {item.recurrenceRule && item.recurrenceRule !== 'none' && (
                                   <span className="inline-flex items-center gap-1 rounded-full bg-zinc-900 px-2 py-0.5 text-[10px] text-zinc-400">
                                     <Repeat className="h-2.5 w-2.5" />
@@ -816,9 +1349,9 @@ export function CampaignSchedulerTab({
                                 </div>
                               )}
 
-                              {item.payload?.text && (
+                              {previewText && (
                                 <p className="line-clamp-2 text-[11px] leading-relaxed text-zinc-400">
-                                  {item.payload.text}
+                                  {previewText}
                                 </p>
                               )}
 
@@ -831,9 +1364,10 @@ export function CampaignSchedulerTab({
                                 {report && (
                                   <button
                                     type="button"
-                                    onClick={() =>
-                                      setExpandedReportId(expandedReportId === item.id ? null : item.id)
-                                    }
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setExpandedReportId(expandedReportId === item.id ? null : item.id);
+                                    }}
                                     className="inline-flex flex-wrap items-center gap-1.5 font-medium text-sky-400 hover:underline"
                                   >
                                     {report.partial && (
@@ -857,7 +1391,10 @@ export function CampaignSchedulerTab({
                           </div>
 
                           {/* Row Actions */}
-                          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                          <div
+                            className="flex shrink-0 flex-wrap items-center gap-1.5"
+                            onClick={(e) => e.stopPropagation()}
+                          >
                             {item.status !== 'processing' && (
                               <button
                                 type="button"
@@ -923,7 +1460,10 @@ export function CampaignSchedulerTab({
                         )}
 
                         {expandedReportId === item.id && report && (
-                          <div className="mt-3 grid grid-cols-1 gap-1.5 border-t border-zinc-800/80 pt-3 sm:grid-cols-2 lg:grid-cols-3">
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="mt-3 grid grid-cols-1 gap-1.5 border-t border-zinc-800/80 pt-3 sm:grid-cols-2 lg:grid-cols-3"
+                          >
                             {report.results.map((r) => (
                               <div
                                 key={r.groupId}
@@ -945,28 +1485,97 @@ export function CampaignSchedulerTab({
             ))}
           </div>
         )}
+        </div>
+
+        {/* Barra compacta de saúde operacional (projeto ativo) */}
+        <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-800/80 bg-[#0c0c0e] px-5 py-2.5 text-[11px]">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-1.5 font-mono tabular-nums text-zinc-300">
+              <Activity className="h-3.5 w-3.5 text-zinc-500" />
+              {health.sendsLastMinute} envios/min
+            </span>
+            <span className="text-zinc-700" aria-hidden="true">•</span>
+            <span
+              className={`inline-flex items-center gap-1.5 font-mono tabular-nums ${
+                health.connectedChips === 0
+                  ? 'font-semibold text-rose-400'
+                  : health.connectedChips < health.totalChips
+                    ? 'text-amber-400'
+                    : 'text-emerald-400'
+              }`}
+            >
+              {health.connectedChips === 0 ? (
+                <WifiOff className="h-3.5 w-3.5" />
+              ) : (
+                <Wifi className="h-3.5 w-3.5" />
+              )}
+              {health.connectedChips}/{health.totalChips} chips online
+            </span>
+          </div>
+          <span className="text-[10.5px] text-zinc-500">
+            Saúde operacional · chips do projeto ativo
+          </span>
+        </footer>
       </section>
 
       {/* Message Composer Slide-Over Drawer */}
       {composerOpen && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-black/75 backdrop-blur-sm">
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-black/75 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setComposerOpen(false);
+          }}
+        >
           <div className="flex h-full w-full max-w-5xl flex-col overflow-hidden border-l border-zinc-800 bg-[#0d0d10] shadow-2xl">
-            <div className="flex shrink-0 items-center justify-between border-b border-zinc-800/80 bg-[#111114] px-5 py-4">
-              <div>
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-zinc-800/80 bg-[#111114] px-5 py-4">
+              <div className="min-w-0">
                 <h2 className="text-sm font-semibold text-zinc-100">
                   {editingId ? 'Editar Ação na Linha do Tempo' : 'Nova Mensagem / Controle de Grupos'}
                 </h2>
-                <p className="text-[11px] text-zinc-400">
+                <p className="truncate text-[11px] text-zinc-400">
                   Veja a prévia real no WhatsApp antes de enviar ou agendar.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setComposerOpen(false)}
-                className="rounded-lg border border-zinc-800 p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {editingId && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={headerBusy !== null}
+                      onClick={() => void handleComposerQuickAction('duplicate')}
+                      title="Duplicar para +1 dia (sem disparar agora)"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-50"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">
+                        {headerBusy === 'duplicate' ? 'Duplicando...' : 'Duplicar'}
+                      </span>
+                    </button>
+                    {canRetryEditing && (
+                      <button
+                        type="button"
+                        disabled={headerBusy !== null}
+                        onClick={() => void handleComposerQuickAction('retry')}
+                        title="Reexecutar apenas os grupos que falharam"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-300 transition hover:bg-amber-500/20 disabled:opacity-50"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">
+                          {headerBusy === 'retry' ? 'Reexecutando...' : 'Reexecutar falhos'}
+                        </span>
+                      </button>
+                    )}
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setComposerOpen(false)}
+                  aria-label="Fechar"
+                  className="rounded-lg border border-zinc-800 p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
 
             <form
@@ -1025,7 +1634,7 @@ export function CampaignSchedulerTab({
                   </div>
                 </div>
 
-                {(actionType === 'open_group' || actionType === 'close_group') && (
+                {(actionType === 'open_group' || actionType === 'close_group') && blocks[0] && (
                   <div className="space-y-1.5 rounded-xl border border-zinc-800/80 bg-[#111114] p-3.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <label className="text-[11px] text-zinc-300">
@@ -1034,16 +1643,19 @@ export function CampaignSchedulerTab({
                           : 'Mensagem enviada logo após FECHAR os grupos (opcional)'}
                       </label>
                       <div className="flex flex-wrap gap-1">
-                        <button type="button" onClick={() => insertTextToken('{{grupo}}')} className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-sky-400">+ Grupo</button>
-                        <button type="button" onClick={() => insertTextToken('{{link_pesquisa}}')} className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-emerald-400">+ Pesquisa</button>
-                        <button type="button" onClick={() => insertTextToken('{Oi|Olá|Fala}')} className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-emerald-400">+ Variação</button>
+                        <button type="button" onClick={() => insertTextToken('{{grupo}}', 0)} className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-sky-400">+ Grupo</button>
+                        <button type="button" onClick={() => insertTextToken('{{link_pesquisa}}', 0)} className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-emerald-400">+ Pesquisa</button>
+                        <button type="button" onClick={() => insertTextToken('{Oi|Olá|Fala}', 0)} className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-emerald-400">+ Variação</button>
                       </div>
                     </div>
                     <textarea
-                      ref={textAreaRef}
+                      ref={(el) => {
+                        textAreaRefs.current[blocks[0].id] = el;
+                      }}
                       rows={3}
-                      value={text}
-                      onChange={(e) => setText(e.target.value)}
+                      value={blocks[0].text}
+                      onFocus={() => setFocusedBlockIdx(0)}
+                      onChange={(e) => updateBlock(0, { text: e.target.value })}
                       placeholder={
                         actionType === 'open_group'
                           ? 'Grupo aberto! Mandem suas dúvidas aqui até às 20h 👇'
@@ -1055,125 +1667,259 @@ export function CampaignSchedulerTab({
                 )}
 
                 {actionType === 'send_message' && (
-                  <>
-                    <div className="flex flex-wrap gap-1.5">
-                      {MEDIA_TYPES.map((mt) => {
-                        const Icon = mt.icon;
-                        return (
-                          <button
-                            key={mt.id}
-                            type="button"
-                            onClick={() => {
-                              setMessageType(mt.id);
-                              setFileUrl('');
-                              setFileName('');
-                            }}
-                            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
-                              messageType === mt.id
-                                ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
-                                : 'border-zinc-800 bg-[#111114] text-zinc-400 hover:text-zinc-200'
-                            }`}
-                          >
-                            <Icon className="h-3.5 w-3.5" />
-                            {mt.label}
-                          </button>
-                        );
-                      })}
-                    </div>
+                  <div className="space-y-3">
+                    {blocks.map((blk, bIdx) => {
+                      const isFocused = focusedBlockIdx === bIdx;
+                      const showFrame = blocks.length > 1;
+                      return (
+                        <div
+                          key={blk.id}
+                          onClick={() => setFocusedBlockIdx(bIdx)}
+                          className={`space-y-3 transition ${
+                            showFrame
+                              ? `rounded-xl border p-3.5 ${
+                                  isFocused
+                                    ? 'border-emerald-500/50 bg-[#111114]'
+                                    : 'border-zinc-800/80 bg-[#0f0f12]'
+                                }`
+                              : ''
+                          }`}
+                        >
+                          {showFrame && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/70 pb-2">
+                              <div className="flex items-center gap-2">
+                                <span className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-400">
+                                  Bloco {bIdx + 1}
+                                </span>
+                                {bIdx > 0 && (
+                                  <label
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="inline-flex items-center gap-1.5 text-[10.5px] text-zinc-400"
+                                  >
+                                    <span>Aguardar</span>
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      max={15}
+                                      value={blk.delaySec}
+                                      onChange={(e) => {
+                                        const val = Number(e.target.value);
+                                        updateBlock(bIdx, {
+                                          delaySec: Number.isFinite(val)
+                                            ? Math.min(15, Math.max(1, Math.round(val)))
+                                            : 2,
+                                        });
+                                      }}
+                                      className="w-12 rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-center font-mono text-[10.5px] text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+                                    />
+                                    <span>s antes</span>
+                                  </label>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={bIdx === 0}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    moveBlock(bIdx, -1);
+                                  }}
+                                  title="Mover para cima"
+                                  className="rounded border border-zinc-800 p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
+                                >
+                                  <ArrowUp className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={bIdx === blocks.length - 1}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    moveBlock(bIdx, 1);
+                                  }}
+                                  title="Mover para baixo"
+                                  className="rounded border border-zinc-800 p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
+                                >
+                                  <ArrowDown className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    removeBlock(bIdx);
+                                  }}
+                                  title="Remover bloco"
+                                  className="rounded border border-zinc-800 p-1 text-zinc-500 hover:border-rose-500/30 hover:bg-rose-500/10 hover:text-rose-400"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              </div>
+                            </div>
+                          )}
 
-                    {messageType !== 'text' && messageType !== 'poll' && (
-                      <MediaUploadField
-                        kind={messageType}
-                        value={fileUrl}
-                        fileName={fileName}
-                        onChange={(url, name) => {
-                          setFileUrl(url);
-                          if (name !== undefined) setFileName(name);
-                        }}
-                      />
-                    )}
-
-                    <div className="space-y-1.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <label className="text-[11px] text-zinc-400">
-                          {messageType === 'poll' ? 'Pergunta da enquete' : messageType === 'text' ? 'Mensagem' : 'Legenda (opcional)'}
-                        </label>
-                        <div className="flex flex-wrap gap-1">
-                          <button type="button" onClick={() => wrapSelection('*')} className="rounded border border-zinc-800 bg-[#111114] px-1.5 py-0.5 text-[10px] font-bold text-zinc-300">B</button>
-                          <button type="button" onClick={() => wrapSelection('_')} className="rounded border border-zinc-800 bg-[#111114] px-1.5 py-0.5 text-[10px] italic text-zinc-300">I</button>
-                          <button type="button" onClick={() => insertTextToken('{{grupo}}')} className="rounded border border-zinc-800 bg-[#111114] px-1.5 py-0.5 text-[10px] text-sky-400">+ Grupo</button>
-                          <button type="button" onClick={() => insertTextToken('{{campanha}}')} className="rounded border border-zinc-800 bg-[#111114] px-1.5 py-0.5 text-[10px] text-sky-400">+ Campanha</button>
-                          <button type="button" onClick={() => insertTextToken('{{numero}}')} className="rounded border border-zinc-800 bg-[#111114] px-1.5 py-0.5 text-[10px] text-zinc-300">+ Nº</button>
-                          <button type="button" onClick={() => insertTextToken('{{link_pesquisa}}')} className="rounded border border-zinc-800 bg-[#111114] px-1.5 py-0.5 text-[10px] text-emerald-400">+ Pesquisa</button>
-                          <button type="button" onClick={() => insertTextToken('{{data}}')} className="rounded border border-zinc-800 bg-[#111114] px-1.5 py-0.5 text-[10px] text-zinc-300">+ Data</button>
-                          <button type="button" onClick={() => insertTextToken('{Oi|Olá|Fala}')} className="rounded border border-zinc-800 bg-[#111114] px-1.5 py-0.5 text-[10px] text-emerald-400">+ Variação</button>
-                        </div>
-                      </div>
-                      <textarea
-                        ref={textAreaRef}
-                        rows={messageType === 'text' ? 5 : 3}
-                        value={text}
-                        onChange={(e) => setText(e.target.value)}
-                        placeholder="{Oi|Olá}, pessoal! Hoje às 20h liberamos o link..."
-                        className="w-full rounded-xl border border-zinc-800 bg-[#111114] px-3 py-2.5 text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
-                      />
-                    </div>
-
-                    {messageType !== 'poll' && (
-                      <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-[#111114] px-3 py-2.5 text-xs text-zinc-200 transition hover:border-emerald-500/30">
-                        <div>
-                          <p className="font-medium text-zinc-100">
-                            Marcar todos do grupo (<span className="text-emerald-400">@todos</span>)
-                          </p>
-                          <p className="text-[10.5px] text-zinc-500">
-                            Usa notificação nativa de grupo compatível com celular e WhatsApp Web.
-                          </p>
-                        </div>
-                        <input
-                          type="checkbox"
-                          checked={mentionAll}
-                          onChange={(e) => setMentionAll(e.target.checked)}
-                          className="h-4 w-4 accent-emerald-500"
-                        />
-                      </label>
-                    )}
-
-                    {messageType === 'poll' && (
-                      <div className="space-y-2">
-                        {choices.map((opt, idx) => (
-                          <div key={idx} className="flex items-center gap-2">
-                            <input
-                              type="text"
-                              maxLength={100}
-                              value={opt}
-                              onChange={(e) =>
-                                setChoices((prev) => prev.map((item, i) => (i === idx ? e.target.value : item)))
-                              }
-                              className="flex-1 rounded-lg border border-zinc-800 bg-[#111114] px-3 py-1.5 text-xs text-zinc-100"
-                            />
-                            {choices.length > 2 && (
-                              <button
-                                type="button"
-                                onClick={() => setChoices((prev) => prev.filter((_, i) => i !== idx))}
-                                className="rounded-lg border border-zinc-800 p-1.5 text-zinc-500 hover:text-red-400"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            )}
+                          <div className="flex flex-wrap gap-1.5">
+                            {MEDIA_TYPES.map((mt) => {
+                              const Icon = mt.icon;
+                              return (
+                                <button
+                                  key={mt.id}
+                                  type="button"
+                                  onClick={() =>
+                                    updateBlock(bIdx, {
+                                      type: mt.id,
+                                      fileUrl: mt.id === blk.type ? blk.fileUrl : '',
+                                      fileName: mt.id === blk.type ? blk.fileName : '',
+                                    })
+                                  }
+                                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                                    blk.type === mt.id
+                                      ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                                      : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
+                                  }`}
+                                >
+                                  <Icon className="h-3.5 w-3.5" />
+                                  {mt.label}
+                                </button>
+                              );
+                            })}
                           </div>
-                        ))}
-                        {choices.length < 12 && (
-                          <button
-                            type="button"
-                            onClick={() => setChoices((prev) => [...prev, ''])}
-                            className="text-xs font-medium text-emerald-400 hover:underline"
-                          >
-                            + Adicionar opção
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </>
+
+                          {blk.type !== 'text' && blk.type !== 'poll' && (
+                            <MediaUploadField
+                              kind={blk.type}
+                              value={blk.fileUrl}
+                              fileName={blk.fileName}
+                              onChange={(url, name) => {
+                                updateBlock(bIdx, {
+                                  fileUrl: url,
+                                  ...(name !== undefined ? { fileName: name } : {}),
+                                });
+                              }}
+                            />
+                          )}
+
+                          <div className="space-y-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <label className="text-[11px] text-zinc-400">
+                                {blk.type === 'poll'
+                                  ? 'Pergunta da enquete'
+                                  : blk.type === 'text'
+                                    ? 'Mensagem'
+                                    : 'Legenda (opcional)'}
+                              </label>
+                              <div className="flex flex-wrap gap-1">
+                                <button type="button" onClick={() => wrapSelection('*', bIdx)} className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] font-bold text-zinc-300">B</button>
+                                <button type="button" onClick={() => wrapSelection('_', bIdx)} className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] italic text-zinc-300">I</button>
+                                <button type="button" onClick={() => insertTextToken('{{grupo}}', bIdx)} className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-sky-400">+ Grupo</button>
+                                <button type="button" onClick={() => insertTextToken('{{campanha}}', bIdx)} className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-sky-400">+ Campanha</button>
+                                <button type="button" onClick={() => insertTextToken('{{numero}}', bIdx)} className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-zinc-300">+ Nº</button>
+                                <button type="button" onClick={() => insertTextToken('{{link_pesquisa}}', bIdx)} className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-emerald-400">+ Pesquisa</button>
+                                <button type="button" onClick={() => insertTextToken('{{data}}', bIdx)} className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-zinc-300">+ Data</button>
+                                <button type="button" onClick={() => insertTextToken('{Oi|Olá|Fala}', bIdx)} className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-emerald-400">+ Variação</button>
+                              </div>
+                            </div>
+                            <textarea
+                              ref={(el) => {
+                                textAreaRefs.current[blk.id] = el;
+                              }}
+                              rows={blk.type === 'text' ? (showFrame ? 3 : 5) : 3}
+                              value={blk.text}
+                              onFocus={() => setFocusedBlockIdx(bIdx)}
+                              onChange={(e) => updateBlock(bIdx, { text: e.target.value })}
+                              placeholder="{Oi|Olá}, pessoal! Hoje às 20h liberamos o link..."
+                              className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+                            />
+                          </div>
+
+                          {blk.type !== 'poll' && (
+                            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-200 transition hover:border-emerald-500/30">
+                              <div>
+                                <p className="font-medium text-zinc-100">
+                                  Marcar todos do grupo (<span className="text-emerald-400">@todos</span>)
+                                </p>
+                                <p className="text-[10.5px] text-zinc-500">
+                                  Usa notificação nativa de grupo compatível com celular e WhatsApp Web.
+                                </p>
+                              </div>
+                              <input
+                                type="checkbox"
+                                checked={blk.mentionAll}
+                                onChange={(e) => updateBlock(bIdx, { mentionAll: e.target.checked })}
+                                className="h-4 w-4 accent-emerald-500"
+                              />
+                            </label>
+                          )}
+
+                          {blk.type === 'poll' && (
+                            <div className="space-y-2">
+                              {blk.choices.map((opt, optIdx) => (
+                                <div key={optIdx} className="flex items-center gap-2">
+                                  <input
+                                    type="text"
+                                    maxLength={100}
+                                    value={opt}
+                                    onChange={(e) =>
+                                      updateBlock(bIdx, {
+                                        choices: blk.choices.map((item, i) =>
+                                          i === optIdx ? e.target.value : item,
+                                        ),
+                                      })
+                                    }
+                                    className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100"
+                                  />
+                                  {blk.choices.length > 2 && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        updateBlock(bIdx, {
+                                          choices: blk.choices.filter((_, i) => i !== optIdx),
+                                        })
+                                      }
+                                      className="rounded-lg border border-zinc-800 p-1.5 text-zinc-500 hover:text-rose-400"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              ))}
+                              {blk.choices.length < 12 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateBlock(bIdx, { choices: [...blk.choices, ''] })
+                                  }
+                                  className="text-xs font-medium text-emerald-400 hover:underline"
+                                >
+                                  + Adicionar opção
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      {blocks.length < MAX_SCHEDULE_BLOCKS ? (
+                        <button
+                          type="button"
+                          onClick={addBlock}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-zinc-700 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-200 transition hover:border-emerald-500/50 hover:text-emerald-300"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          Adicionar bloco
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-amber-400">
+                          Limite máximo de {MAX_SCHEDULE_BLOCKS} blocos atingido.
+                        </span>
+                      )}
+                      {blocks.length > 1 && (
+                        <span className="text-[10.5px] text-zinc-500">
+                          {blocks.length}/{MAX_SCHEDULE_BLOCKS} blocos em sequência no mesmo envio
+                        </span>
+                      )}
+                    </div>
+                  </div>
                 )}
 
                 {/* Target groups */}
@@ -1259,51 +2005,99 @@ export function CampaignSchedulerTab({
                   {sendMode === 'schedule' && (
                     <div>
                       <label className="mb-1 block text-[11px] text-zinc-400">Repetir</label>
-                        <select
-                          value={recurrenceRule}
-                          onChange={(e) =>
-                            setRecurrenceRule(e.target.value as 'none' | 'daily' | 'weekdays' | 'weekly')
-                          }
-                          className="w-full rounded-lg border border-zinc-800 bg-[#111114] px-2.5 py-2 text-xs text-zinc-100"
-                        >
-                          <option value="none">Uma vez</option>
-                          <option value="daily">Todo dia</option>
-                          <option value="weekdays">Seg–Sex</option>
-                          <option value="weekly">Semanal</option>
-                        </select>
+                      <select
+                        value={recurrenceRule}
+                        onChange={(e) =>
+                          setRecurrenceRule(e.target.value as 'none' | 'daily' | 'weekdays' | 'weekly')
+                        }
+                        className="w-full rounded-lg border border-zinc-800 bg-[#111114] px-2.5 py-2 text-xs text-zinc-100"
+                      >
+                        <option value="none">Uma vez</option>
+                        <option value="daily">Todo dia</option>
+                        <option value="weekdays">Seg–Sex</option>
+                        <option value="weekly">Semanal</option>
+                      </select>
                     </div>
                   )}
                 </div>
 
-                {sendMode === 'schedule' && (
-                  <div>
-                    <label className="mb-1 block text-[11px] text-zinc-400">Data e hora</label>
-                    <input
-                      type="datetime-local"
-                      required
-                      value={scheduledFor}
-                      onChange={(e) => setScheduledFor(e.target.value)}
-                      className="w-full rounded-lg border border-zinc-800 bg-[#111114] px-3 py-2 text-xs text-zinc-100"
-                    />
+                {(sendMode === 'schedule' || editingId) && (
+                  <div className="space-y-3">
+                    <div>
+                      <label className="mb-1 block text-[11px] text-zinc-400">Data e hora</label>
+                      <input
+                        type="datetime-local"
+                        required
+                        value={scheduledFor}
+                        onChange={(e) => setScheduledFor(e.target.value)}
+                        className="w-full rounded-lg border border-zinc-800 bg-[#111114] px-3 py-2 text-xs text-zinc-100"
+                      />
+                    </div>
+
+                    <div className="rounded-xl border border-zinc-800/80 bg-[#111114] p-3">
+                      <label className="flex cursor-pointer items-center justify-between gap-2 text-xs text-zinc-200">
+                        <span className="inline-flex items-center gap-1.5 font-medium">
+                          <Clock className="h-3.5 w-3.5 text-amber-400" />
+                          Data e hora limite (não enviar se atrasar)
+                        </span>
+                        <input
+                          type="checkbox"
+                          checked={hasExpiresAt}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setHasExpiresAt(checked);
+                            if (checked && !expiresAt) {
+                              const base = new Date(scheduledFor);
+                              const fallback = Number.isNaN(base.getTime())
+                                ? new Date(Date.now() + 90 * 60 * 1000)
+                                : new Date(base.getTime() + 30 * 60 * 1000);
+                              setExpiresAt(toLocalDatetimeInput(fallback));
+                            }
+                          }}
+                          className="h-4 w-4 accent-amber-500"
+                        />
+                      </label>
+                      {hasExpiresAt && (
+                        <div className="mt-2.5 space-y-1.5">
+                          <input
+                            type="datetime-local"
+                            required
+                            value={expiresAt}
+                            onChange={(e) => setExpiresAt(e.target.value)}
+                            className="w-full rounded-lg border border-amber-500/30 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-amber-500/60 focus:outline-none"
+                          />
+                          <p className="text-[10px] text-zinc-500">
+                            Se o envio atrasar além deste horário, marca como expirado em vez de disparar fora da hora.
+                          </p>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
 
               <div className="min-w-0 border-t border-zinc-800/80 bg-[#09090b] p-5 lg:col-span-5 lg:border-l lg:border-t-0">
                 <div className="sticky top-5 space-y-3">
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
-                    Prévia no WhatsApp
-                  </p>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                      Prévia no WhatsApp
+                    </p>
+                    {actionType === 'send_message' && blocks.length > 1 && (
+                      <span className="rounded bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-300">
+                        Bloco {Math.min(focusedBlockIdx + 1, blocks.length)} de {blocks.length}
+                      </span>
+                    )}
+                  </div>
                   <WhatsAppPreview
                     actionType={actionType}
-                    messageType={messageType}
+                    messageType={focusedBlock?.type || 'text'}
                     groupName={previewGroup.name}
                     groupSortOrder={previewGroup.sortOrder}
                     campaignName={campaign.name}
-                    text={text}
-                    fileUrl={fileUrl}
-                    fileName={fileName}
-                    choices={choices}
+                    text={focusedBlock?.text || ''}
+                    fileUrl={focusedBlock?.fileUrl || ''}
+                    fileName={focusedBlock?.fileName || ''}
+                    choices={focusedBlock?.choices || []}
                   />
                 </div>
               </div>
@@ -1324,7 +2118,13 @@ export function CampaignSchedulerTab({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
               >
                 <Send className="h-3.5 w-3.5" />
-                {submitting ? 'Enviando...' : sendMode === 'now' ? 'Disparar Agora' : 'Agendar na Linha do Tempo'}
+                {submitting
+                  ? 'Enviando...'
+                  : editingId
+                    ? 'Salvar Alterações'
+                    : sendMode === 'now'
+                      ? 'Disparar Agora'
+                      : 'Agendar na Linha do Tempo'}
               </button>
             </div>
           </div>
@@ -1333,7 +2133,12 @@ export function CampaignSchedulerTab({
 
       {/* Bulk JSON Sequence Import Modal */}
       {bulkOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setBulkOpen(false);
+          }}
+        >
           <form
             onSubmit={handleBulkImport}
             className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#111114] shadow-2xl"

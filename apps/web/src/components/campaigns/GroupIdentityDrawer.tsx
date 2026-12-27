@@ -2,14 +2,18 @@
 
 import { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   BookmarkPlus,
   CalendarClock,
   Check,
+  Clock,
+  Copy,
   Image as ImageIcon,
   Layers,
   Lock,
   MessageSquare,
   Play,
+  RotateCcw,
   Trash2,
   Unlock,
   X,
@@ -135,16 +139,28 @@ export function GroupIdentityDrawer({
     toLocalDatetimeInput(new Date(Date.now() + 60 * 60 * 1000)),
   );
   const [recurrenceRule, setRecurrenceRule] = useState<'none' | 'daily' | 'weekdays'>('none');
+  const [hasExpiresAt, setHasExpiresAt] = useState(false);
+  const [expiresAt, setExpiresAt] = useState('');
 
   // Presets CRUD
   const [presetLabel, setPresetLabel] = useState('');
   const [savingPreset, setSavingPreset] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [quickActionBusy, setQuickActionBusy] = useState<'duplicate' | 'retry' | null>(null);
 
   const savedPresets: IdentityPreset[] = Array.isArray(campaign.identityPresets)
     ? campaign.identityPresets
     : [];
   const quickPhases = buildQuickPhases(campaign.name);
+
+  useEffect(() => {
+    if (!open) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') onClose();
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   useEffect(() => {
     if (!open) return;
@@ -177,6 +193,13 @@ export function GroupIdentityDrawer({
           ? editingSchedule.recurrenceRule
           : 'none',
       );
+      if (p.expiresAt && !Number.isNaN(new Date(p.expiresAt).getTime())) {
+        setHasExpiresAt(true);
+        setExpiresAt(toLocalDatetimeInput(p.expiresAt));
+      } else {
+        setHasExpiresAt(false);
+        setExpiresAt('');
+      }
       return;
     }
 
@@ -187,6 +210,8 @@ export function GroupIdentityDrawer({
     setSpeed('normal');
     setScheduledFor(toLocalDatetimeInput(new Date(Date.now() + 60 * 60 * 1000)));
     setRecurrenceRule('none');
+    setHasExpiresAt(false);
+    setExpiresAt('');
 
     if (initialPhaseTag) {
       const tpl = quickPhases.find((t) => t.phaseTag === initialPhaseTag);
@@ -323,6 +348,17 @@ export function GroupIdentityDrawer({
         onFeedback({ type: 'err', text: 'Informe uma data e hora válidas para agendar.' });
         return;
       }
+      if (hasExpiresAt) {
+        const parsedExp = new Date(expiresAt);
+        if (!expiresAt || Number.isNaN(parsedExp.getTime())) {
+          onFeedback({ type: 'err', text: 'Informe uma data e hora limite válidas.' });
+          return;
+        }
+        if (parsedExp.getTime() <= parsedDate.getTime()) {
+          onFeedback({ type: 'err', text: 'A data limite deve ser posterior ao horário agendado.' });
+          return;
+        }
+      }
     }
 
     const payload = {
@@ -336,6 +372,10 @@ export function GroupIdentityDrawer({
       followUpText: sendFollowUp && followUpText.trim() ? followUpText.trim() : undefined,
       targetGroupIds: targetAll ? undefined : selectedGroupIds,
       speed,
+      expiresAt:
+        (sendMode === 'schedule' || editingSchedule) && hasExpiresAt && expiresAt
+          ? new Date(expiresAt).toISOString()
+          : null,
     };
 
     setSubmitting(true);
@@ -383,6 +423,43 @@ export function GroupIdentityDrawer({
     }
   }
 
+  async function handleQuickAction(op: 'duplicate' | 'retry') {
+    if (!editingSchedule) return;
+    setQuickActionBusy(op);
+    try {
+      if (op === 'duplicate') {
+        await apiFetch(`/api/schedules/${editingSchedule.id}/duplicate`, {
+          method: 'POST',
+          body: JSON.stringify({ offsetDays: 1 }),
+        });
+        onFeedback({
+          type: 'ok',
+          text: 'Cópia da virada criada para +1 dia (sem disparar agora).',
+        });
+      } else {
+        await apiFetch(`/api/schedules/${editingSchedule.id}/retry`, {
+          method: 'POST',
+          body: JSON.stringify({}),
+        });
+        onFeedback({ type: 'ok', text: 'Reexecução dos grupos que falharam iniciada!' });
+      }
+      await onSaved();
+      onClose();
+    } catch (err) {
+      onFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao executar ação rápida.',
+      });
+    } finally {
+      setQuickActionBusy(null);
+    }
+  }
+
+  const canRetryFailed = Boolean(
+    editingSchedule &&
+      (editingSchedule.status === 'failed' || editingSchedule.payload?.executionReport?.partial),
+  );
+
   const sampleGroup =
     (!targetAll && campaign.groups.find((g) => selectedGroupIds.includes(g.id))) ||
     campaign.groups[0] || {
@@ -391,7 +468,12 @@ export function GroupIdentityDrawer({
     };
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/75 backdrop-blur-sm">
+    <div
+      className="fixed inset-0 z-50 flex justify-end bg-black/75 backdrop-blur-xs"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="flex h-full w-full max-w-5xl flex-col overflow-hidden border-l border-zinc-800 bg-[#0d0d10] shadow-2xl">
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-zinc-800/80 bg-[#111114] px-5 py-4">
@@ -404,13 +486,46 @@ export function GroupIdentityDrawer({
               Troque capa, título, descrição, permissão e envie aviso opcional tudo de uma vez nos grupos selecionados.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="shrink-0 rounded-lg border border-zinc-800 p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {editingSchedule && (
+              <>
+                <button
+                  type="button"
+                  disabled={quickActionBusy !== null}
+                  onClick={() => void handleQuickAction('duplicate')}
+                  title="Duplicar para +1 dia (sem disparar agora)"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-50"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">
+                    {quickActionBusy === 'duplicate' ? 'Duplicando...' : 'Duplicar'}
+                  </span>
+                </button>
+                {canRetryFailed && (
+                  <button
+                    type="button"
+                    disabled={quickActionBusy !== null}
+                    onClick={() => void handleQuickAction('retry')}
+                    title="Reexecutar apenas os grupos que falharam"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-300 transition hover:bg-amber-500/20 disabled:opacity-50"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">
+                      {quickActionBusy === 'retry' ? 'Reexecutando...' : 'Reexecutar falhos'}
+                    </span>
+                  </button>
+                )}
+              </>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Fechar"
+              className="shrink-0 rounded-lg border border-zinc-800 p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* Body */}
@@ -502,12 +617,33 @@ export function GroupIdentityDrawer({
                 </label>
                 {changeName && (
                   <div className="mt-2.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                      <span className="text-zinc-500">Modelo do título</span>
+                      <span
+                        className={`font-mono tabular-nums ${
+                          nameTemplate.length >= 100
+                            ? 'font-semibold text-rose-400'
+                            : nameTemplate.length >= 85
+                              ? 'font-medium text-amber-400'
+                              : 'text-zinc-500'
+                        }`}
+                      >
+                        {nameTemplate.length}/100
+                      </span>
+                    </div>
                     <input
                       type="text"
+                      maxLength={100}
                       value={nameTemplate}
                       onChange={(e) => setNameTemplate(e.target.value)}
                       placeholder="Ex: 🔴 AO VIVO | {{campanha}} #{{numero}}"
-                      className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+                      className={`w-full rounded-lg border bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:outline-none ${
+                        nameTemplate.length >= 100
+                          ? 'border-rose-500/60 focus:border-rose-500'
+                          : nameTemplate.length >= 85
+                            ? 'border-amber-500/50 focus:border-amber-500'
+                            : 'border-zinc-800 focus:border-emerald-500/60'
+                      }`}
                     />
                     <div className="flex flex-wrap gap-1.5">
                       {[
@@ -518,16 +654,28 @@ export function GroupIdentityDrawer({
                         <button
                           key={v.token}
                           type="button"
-                          onClick={() => setNameTemplate((prev) => `${prev}${prev.endsWith(' ') || !prev ? '' : ' '}${v.token}`)}
+                          onClick={() =>
+                            setNameTemplate((prev) =>
+                              `${prev}${prev.endsWith(' ') || !prev ? '' : ' '}${v.token}`.slice(0, 100),
+                            )
+                          }
                           className="rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[10px] text-sky-400 hover:bg-zinc-900"
                         >
                           + {v.token} <span className="font-sans text-zinc-500">({v.label})</span>
                         </button>
                       ))}
                     </div>
-                    <p className="text-[10px] text-zinc-500">
-                      Preserva a numeração real de cada grupo mesmo quando você aplica em apenas alguns grupos.
-                    </p>
+                    <div className="flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-2 text-[10.5px] leading-relaxed text-amber-200/90">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+                      <span>
+                        O sufixo <strong className="font-semibold text-amber-100">#01, #02...</strong> é preservado automaticamente ao renomear grupos (use <code className="rounded bg-zinc-950/60 px-1 font-mono text-amber-300">{'{{numero}}'}</code> se quiser posicionar em outro lugar).
+                      </span>
+                    </div>
+                    {nameTemplate.length >= 90 && (
+                      <p className="text-[10px] text-amber-400">
+                        Atenção: o WhatsApp limita o nome do grupo a 100 caracteres (incluindo o sufixo #01/#02).
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
@@ -768,16 +916,57 @@ export function GroupIdentityDrawer({
                 )}
               </div>
 
-              {sendMode === 'schedule' && (
-                <div>
-                  <label className="mb-1 block text-[11px] text-zinc-400">Data e hora da virada</label>
-                  <input
-                    type="datetime-local"
-                    required
-                    value={scheduledFor}
-                    onChange={(e) => setScheduledFor(e.target.value)}
-                    className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
-                  />
+              {(sendMode === 'schedule' || editingSchedule) && (
+                <div className="space-y-3">
+                  <div>
+                    <label className="mb-1 block text-[11px] text-zinc-400">Data e hora da virada</label>
+                    <input
+                      type="datetime-local"
+                      required
+                      value={scheduledFor}
+                      onChange={(e) => setScheduledFor(e.target.value)}
+                      className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="rounded-xl border border-zinc-800/80 bg-[#111114] p-3">
+                    <label className="flex cursor-pointer items-center justify-between gap-2 text-xs text-zinc-200">
+                      <span className="inline-flex items-center gap-1.5 font-medium">
+                        <Clock className="h-3.5 w-3.5 text-amber-400" />
+                        Data e hora limite (expiração)
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={hasExpiresAt}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setHasExpiresAt(checked);
+                          if (checked && !expiresAt) {
+                            const base = new Date(scheduledFor);
+                            const fallback = Number.isNaN(base.getTime())
+                              ? new Date(Date.now() + 90 * 60 * 1000)
+                              : new Date(base.getTime() + 30 * 60 * 1000);
+                            setExpiresAt(toLocalDatetimeInput(fallback));
+                          }
+                        }}
+                        className="h-4 w-4 accent-amber-500"
+                      />
+                    </label>
+                    {hasExpiresAt && (
+                      <div className="mt-2.5 space-y-1.5">
+                        <input
+                          type="datetime-local"
+                          required
+                          value={expiresAt}
+                          onChange={(e) => setExpiresAt(e.target.value)}
+                          className="w-full rounded-lg border border-amber-500/30 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-amber-500/60 focus:outline-none"
+                        />
+                        <p className="text-[10px] text-zinc-500">
+                          Se atrasar além deste horário, a virada é marcada como expirada em vez de rodar fora de hora.
+                        </p>
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
             </div>

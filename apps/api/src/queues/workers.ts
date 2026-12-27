@@ -21,6 +21,10 @@ import {
   resolveExecutionInstance,
 } from '../modules/campaigns/auto-provision.service.js';
 import { getTemperatureLabelPt } from '../modules/leads/lead-scoring.service.js';
+import {
+  isScheduleExpired,
+  normalizeScheduleBlocks,
+} from '../modules/campaigns/scheduler-enhancements.js';
 
 const workerConnections = [
   createBullMqConnection(),
@@ -184,17 +188,6 @@ export const schedulerWorker = new Worker(
       ? action.payload
       : {}) as Record<string, unknown>;
 
-    // Failover strictly to explicitly selected backup admin chip if primary is down
-    const { instance: execInstance, isFailover } = await resolveExecutionInstance({
-      instance: action.campaign.instance,
-      autoProvisionConfig: action.campaign.autoProvisionConfig,
-    });
-    if (isFailover) {
-      console.log(`[Scheduler] Failover active for "${action.campaign.name}" -> using backup chip "${execInstance.name}"`);
-    }
-    const provider = getProvider(execInstance.provider);
-    const token = execInstance.apiToken;
-
     // Prefer retryGroupIds (one-time retry) without mutating recurring targetGroupIds
     const retryGroupIds = Array.isArray(payload.retryGroupIds)
       ? new Set(payload.retryGroupIds.map(String).filter(Boolean))
@@ -208,26 +201,134 @@ export const schedulerWorker = new Worker(
         ? action.campaign.groups.filter((g) => activeIds.has(g.id))
         : action.campaign.groups;
 
-    const results: Array<{ groupId: string; groupName: string; ok: boolean; error?: string }> = [];
-    const [delayMin, delayMax] = getSchedulerDelayRange(
-      typeof payload.speed === 'string' ? payload.speed : undefined,
-    );
+    const scheduleNextRecurrence = async () => {
+      if (
+        action.recurrenceRule !== 'daily' &&
+        action.recurrenceRule !== 'weekdays' &&
+        action.recurrenceRule !== 'weekly'
+      ) {
+        return;
+      }
+      const nextDate = new Date(action.scheduledFor);
+      nextDate.setUTCDate(nextDate.getUTCDate() + (action.recurrenceRule === 'weekly' ? 7 : 1));
+      if (action.recurrenceRule === 'weekdays') {
+        // Evaluate day-of-week in BRT (America/Sao_Paulo, UTC-3) so Fri 22:00 BRT isn't treated as Sat
+        const getBrtDay = (d: Date) => new Date(d.getTime() - 3 * 60 * 60 * 1000).getUTCDay();
+        while (getBrtDay(nextDate) === 0 || getBrtDay(nextDate) === 6) {
+          nextDate.setUTCDate(nextDate.getUTCDate() + 1);
+        }
+      }
+      const { executionReport: _prevReport, retryGroupIds: _prevRetry, ...cleanPayload } = payload;
+      const nextAction = await prisma.scheduledAction.create({
+        data: {
+          campaignId: action.campaignId,
+          actionType: action.actionType,
+          payload: cleanPayload as object,
+          scheduledFor: nextDate,
+          recurrenceRule: action.recurrenceRule,
+          status: 'pending',
+        },
+      });
+      const { schedulerQueue } = await import('./queues.js');
+      const delay = Math.max(1000, nextDate.getTime() - Date.now());
+      await schedulerQueue.add(
+        'execute-scheduled-action',
+        { scheduledActionId: nextAction.id },
+        { delay, jobId: `sched_${nextAction.id}` },
+      );
+    };
 
     try {
+      if (isScheduleExpired(payload.expiresAt)) {
+        const { retryGroupIds: _discardRetry, ...payloadWithoutRetry } = payload;
+        const expiredResults = targetGroups.map((g) => ({
+          groupId: g.id,
+          groupName: g.name,
+          ok: false,
+          error: 'Expirado antes do envio',
+        }));
+        await prisma.scheduledAction.update({
+          where: { id: action.id },
+          data: {
+            status: 'failed',
+            executedAt: new Date(),
+            errorMessage: 'Expirado antes do envio (passou da data/hora limite).',
+            payload: {
+              ...payloadWithoutRetry,
+              executionReport: {
+                total: targetGroups.length,
+                delivered: 0,
+                failed: targetGroups.length,
+                partial: false,
+                expired: true,
+                finishedAt: new Date().toISOString(),
+                results: expiredResults,
+              },
+            } as object,
+          },
+        });
+        await scheduleNextRecurrence();
+        return;
+      }
+
+      // Failover strictly to explicitly selected backup admin chip if primary is down
+      const { instance: execInstance, isFailover } = await resolveExecutionInstance({
+        instance: action.campaign.instance,
+        autoProvisionConfig: action.campaign.autoProvisionConfig,
+      });
+      if (isFailover) {
+        console.log(`[Scheduler] Failover active for "${action.campaign.name}" -> using backup chip "${execInstance.name}"`);
+      }
+      const provider = getProvider(execInstance.provider);
+      const token = execInstance.apiToken;
+
+      const results: Array<{ groupId: string; groupName: string; ok: boolean; error?: string }> = [];
+      const [delayMin, delayMax] = getSchedulerDelayRange(
+        typeof payload.speed === 'string' ? payload.speed : undefined,
+      );
+
       if (targetGroups.length === 0) {
         throw new Error('Nenhum grupo encontrado nesta campanha para executar a ação.');
       }
 
-      const msgType = String(payload.messageType || 'text');
+      const sendBlocks =
+        action.actionType === 'send_message' ? normalizeScheduleBlocks(payload) : [];
+      const mediaCache = new Map<string, Awaited<ReturnType<typeof resolveMediaForProvider>>>();
+
+      if (action.actionType === 'send_message') {
+        for (let bIdx = 0; bIdx < sendBlocks.length; bIdx++) {
+          const block = sendBlocks[bIdx];
+          if (block.type === 'text' || block.type === 'poll') continue;
+          if (!block.fileUrl) {
+            throw new Error(
+              sendBlocks.length > 1
+                ? `Bloco ${bIdx + 1}: Mídia obrigatória não encontrada para este envio.`
+                : 'Mídia obrigatória não encontrada para este envio.',
+            );
+          }
+          if (!mediaCache.has(block.fileUrl)) {
+            try {
+              const resolved = await resolveMediaForProvider(block.fileUrl);
+              mediaCache.set(block.fileUrl, resolved);
+            } catch (mediaErr) {
+              const detail =
+                mediaErr instanceof Error ? mediaErr.message : 'Falha ao carregar mídia.';
+              throw new Error(
+                sendBlocks.length > 1 ? `Bloco ${bIdx + 1}: ${detail}` : detail,
+              );
+            }
+          }
+        }
+      }
+
       const mediaFileUrl = String(payload.fileUrl || payload.photoUrl || '');
-      const needsMedia =
-        (action.actionType === 'send_message' && msgType !== 'text' && msgType !== 'poll' && msgType !== 'menu') ||
-        (action.actionType === 'update_meta' &&
-          (payload.metaKind === 'photo' || payload.metaKind === 'bundle' || Boolean(payload.photoUrl)) &&
-          Boolean(payload.photoUrl || payload.fileUrl));
+      const needsMetaMedia =
+        action.actionType === 'update_meta' &&
+        (payload.metaKind === 'photo' || payload.metaKind === 'bundle' || Boolean(payload.photoUrl)) &&
+        Boolean(payload.photoUrl || payload.fileUrl);
 
       const resolvedMedia =
-        needsMedia && mediaFileUrl ? await resolveMediaForProvider(mediaFileUrl) : null;
+        needsMetaMedia && mediaFileUrl ? await resolveMediaForProvider(mediaFileUrl) : null;
 
       const webOrigin = (process.env.WEB_URL || 'https://zap.fluxohub.tech').replace(/\/+$/, '');
       const surveyLink = action.campaign.surveySlug ? `${webOrigin}/p/${action.campaign.surveySlug}` : '';
@@ -287,33 +388,46 @@ export const schedulerWorker = new Worker(
               },
             });
           } else if (action.actionType === 'send_message') {
-            const rawText = String(payload.text || '');
-            const renderedText = renderMessageTemplate(rawText, groupVars);
-            const mentions = payload.mentionAll ? 'all' : undefined;
+            for (let bIdx = 0; bIdx < sendBlocks.length; bIdx++) {
+              const block = sendBlocks[bIdx];
+              const renderedText = renderMessageTemplate(block.text || '', groupVars);
+              const mentions = block.mentionAll ? 'all' : undefined;
 
-            // Uses official Evolution API v2 mentionsEveryOne: true via provider (never sends raw mentions: 'all')
-            if (msgType === 'text') {
-              await provider.sendText(token, { to: group.groupJid, text: renderedText, mentions });
-            } else if (msgType === 'poll' || msgType === 'menu') {
-              await provider.sendMenu(token, {
-                to: group.groupJid,
-                type: msgType === 'poll' ? 'poll' : 'button',
-                text: renderedText,
-                choices: Array.isArray(payload.choices) ? payload.choices.map(String).filter(Boolean) : [],
-              });
-            } else {
-              if (!resolvedMedia?.source) {
-                throw new Error('Mídia obrigatória não encontrada para este envio.');
+              try {
+                // Uses official Evolution API v2 mentionsEveryOne: true via provider (never sends raw mentions: 'all')
+                if (block.type === 'text') {
+                  await provider.sendText(token, { to: group.groupJid, text: renderedText, mentions });
+                } else if (block.type === 'poll') {
+                  await provider.sendMenu(token, {
+                    to: group.groupJid,
+                    type: 'poll',
+                    text: renderedText,
+                    choices: block.choices,
+                  });
+                } else {
+                  const blockResolved = block.fileUrl ? mediaCache.get(block.fileUrl) : undefined;
+                  if (!blockResolved?.source) {
+                    throw new Error('Mídia obrigatória não encontrada para este envio.');
+                  }
+                  await provider.sendMedia(token, {
+                    to: group.groupJid,
+                    type: block.type,
+                    fileUrl: blockResolved.source,
+                    mimeType: blockResolved.mimeType,
+                    docName: block.fileName || blockResolved.fileName,
+                    caption: renderedText || undefined,
+                    mentions,
+                  });
+                }
+              } catch (blockErr) {
+                const detail =
+                  blockErr instanceof Error ? blockErr.message : 'Falha ao enviar para o grupo';
+                throw new Error(sendBlocks.length > 1 ? `Bloco ${bIdx + 1}: ${detail}` : detail);
               }
-              await provider.sendMedia(token, {
-                to: group.groupJid,
-                type: msgType as 'image' | 'video' | 'audio' | 'ptt' | 'document',
-                fileUrl: resolvedMedia.source,
-                mimeType: resolvedMedia.mimeType,
-                docName: (typeof payload.fileName === 'string' && payload.fileName) || resolvedMedia.fileName,
-                caption: renderedText || undefined,
-                mentions,
-              });
+
+              if (bIdx < sendBlocks.length - 1) {
+                await sleep(block.delaySec * 1000);
+              }
             }
           }
 
@@ -357,39 +471,7 @@ export const schedulerWorker = new Worker(
         },
       });
 
-      if (
-        action.recurrenceRule === 'daily' ||
-        action.recurrenceRule === 'weekdays' ||
-        action.recurrenceRule === 'weekly'
-      ) {
-        const nextDate = new Date(action.scheduledFor);
-        nextDate.setUTCDate(nextDate.getUTCDate() + (action.recurrenceRule === 'weekly' ? 7 : 1));
-        if (action.recurrenceRule === 'weekdays') {
-          // Evaluate day-of-week in BRT (America/Sao_Paulo, UTC-3) so Fri 22:00 BRT isn't treated as Sat
-          const getBrtDay = (d: Date) => new Date(d.getTime() - 3 * 60 * 60 * 1000).getUTCDay();
-          while (getBrtDay(nextDate) === 0 || getBrtDay(nextDate) === 6) {
-            nextDate.setUTCDate(nextDate.getUTCDate() + 1);
-          }
-        }
-        const { executionReport: _prevReport, retryGroupIds: _prevRetry, ...cleanPayload } = payload;
-        const nextAction = await prisma.scheduledAction.create({
-          data: {
-            campaignId: action.campaignId,
-            actionType: action.actionType,
-            payload: cleanPayload as object,
-            scheduledFor: nextDate,
-            recurrenceRule: action.recurrenceRule,
-            status: 'pending',
-          },
-        });
-        const { schedulerQueue } = await import('./queues.js');
-        const delay = Math.max(1000, nextDate.getTime() - Date.now());
-        await schedulerQueue.add(
-          'execute-scheduled-action',
-          { scheduledActionId: nextAction.id },
-          { delay, jobId: `sched_${nextAction.id}` },
-        );
-      }
+      await scheduleNextRecurrence();
     } catch (err) {
       await prisma.scheduledAction.update({
         where: { id: action.id },

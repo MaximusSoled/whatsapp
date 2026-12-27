@@ -45,6 +45,31 @@ export interface AutoProvisionConfig {
   adminPhones: string[];
 }
 
+export type ScheduleBlockMessageType =
+  | 'text'
+  | 'image'
+  | 'video'
+  | 'audio'
+  | 'ptt'
+  | 'document'
+  | 'poll';
+
+export interface ScheduleBlock {
+  type: ScheduleBlockMessageType;
+  text?: string;
+  fileUrl?: string;
+  fileName?: string;
+  choices?: string[];
+  mentionAll?: boolean;
+  delaySec?: number;
+}
+
+export interface CampaignHealth {
+  connectedChips: number;
+  totalChips: number;
+  sendsLastMinute: number;
+}
+
 export interface ExecutionReport {
   total: number;
   delivered: number;
@@ -52,6 +77,7 @@ export interface ExecutionReport {
   finishedAt: string;
   usedInstanceName?: string;
   partial?: boolean;
+  expired?: boolean;
   results: ExecutionResultRow[];
 }
 
@@ -72,7 +98,7 @@ export interface IdentityPreset extends GroupIdentityPatch {
 export interface SchedulePayload {
   title?: string;
   phaseTag?: string;
-  messageType?: 'text' | 'image' | 'video' | 'audio' | 'ptt' | 'document' | 'poll';
+  messageType?: ScheduleBlockMessageType;
   text?: string;
   fileUrl?: string;
   fileName?: string;
@@ -88,6 +114,8 @@ export interface SchedulePayload {
   retryGroupIds?: string[];
   mentionAll?: boolean;
   speed?: 'safe' | 'normal' | 'fast';
+  expiresAt?: string | null;
+  blocks?: ScheduleBlock[];
   executionReport?: ExecutionReport;
 }
 
@@ -217,6 +245,7 @@ export interface CampaignDetail {
   redirectLinks: RedirectLinkItem[];
   groups: GroupItem[];
   scheduledActions: ScheduleItem[];
+  health?: CampaignHealth;
 }
 
 export interface FunnelOption {

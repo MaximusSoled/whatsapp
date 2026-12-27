@@ -5,11 +5,42 @@ import { prisma } from '../../lib/prisma.js';
 import { authenticate } from '../auth/auth.guard.js';
 import { resolveRequestProject } from '../projects/project-context.js';
 import { schedulerQueue } from '../../queues/queues.js';
+import { isScheduleExpired } from '../campaigns/scheduler-enhancements.js';
 
 const mediaRefSchema = z
   .string()
   .min(1)
   .refine(isAllowedMediaRef, 'Envie um arquivo ou informe uma URL http(s) válida');
+
+const scheduleBlockSchema = z
+  .object({
+    type: z.enum(['text', 'image', 'video', 'audio', 'ptt', 'document', 'poll']),
+    text: z.string().max(4000).optional(),
+    fileUrl: mediaRefSchema.optional(),
+    fileName: z.string().max(180).optional(),
+    choices: z.array(z.string().min(1).max(100)).max(12).optional(),
+    mentionAll: z.boolean().optional(),
+    delaySec: z.number().int().min(1).max(15).optional(),
+  })
+  .superRefine((block, ctx) => {
+    if (block.type === 'poll') {
+      const validChoices = (block.choices || []).map((c) => c.trim()).filter(Boolean);
+      if (validChoices.length < 2) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['choices'],
+          message: 'Enquetes precisam de pelo menos 2 opções preenchidas.',
+        });
+      }
+    }
+    if (block.type !== 'text' && block.type !== 'poll' && !block.fileUrl?.trim()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['fileUrl'],
+        message: 'Informe uma mídia válida para este bloco.',
+      });
+    }
+  });
 
 const schedulePayloadSchema = z.object({
   title: z.string().max(120).optional(),
@@ -21,6 +52,8 @@ const schedulePayloadSchema = z.object({
   fileUrl: mediaRefSchema.optional(),
   fileName: z.string().max(180).optional(),
   choices: z.array(z.string().min(1).max(100)).max(12).optional(),
+  expiresAt: z.string().datetime().nullable().optional(),
+  blocks: z.array(scheduleBlockSchema).max(8).optional(),
   metaKind: z.enum(['rename', 'description', 'photo', 'bundle']).optional(),
   namePrefix: z.string().max(80).optional(),
   nameTemplate: z.string().max(120).optional(),
@@ -249,7 +282,14 @@ export async function schedulerRoutes(app: FastifyInstance) {
       existing.payload && typeof existing.payload === 'object'
         ? (existing.payload as Record<string, unknown>)
         : {};
-    const { executionReport: _oldReport, ...cleanPayload } = prevPayload;
+    const {
+      executionReport: _oldReport,
+      retryGroupIds: _oldRetry,
+      ...cleanPayload
+    } = prevPayload;
+    if (isScheduleExpired(cleanPayload.expiresAt)) {
+      delete cleanPayload.expiresAt;
+    }
     const baseTitle = typeof cleanPayload.title === 'string' && cleanPayload.title ? `${cleanPayload.title} (Cópia)` : undefined;
     const deltaHours =
       typeof body.offsetDays === 'number' && Number.isFinite(body.offsetDays)

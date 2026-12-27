@@ -152,7 +152,16 @@ export async function campaignsRoutes(app: FastifyInstance) {
     if (!project) return;
 
     const { id } = request.params as { id: string };
-    const [campaign, linkedFunnels, availableFunnels] = await Promise.all([
+    const oneMinAgo = new Date(Date.now() - 60_000);
+    const [
+      campaign,
+      linkedFunnels,
+      availableFunnels,
+      totalChips,
+      connectedChips,
+      recentScheduledActions,
+      recentBroadcastSends,
+    ] = await Promise.all([
       prisma.campaign.findFirst({
         where: { id, projectId: project.id },
         include: {
@@ -174,10 +183,50 @@ export async function campaignsRoutes(app: FastifyInstance) {
         select: { id: true, name: true, triggerType: true, campaignId: true, active: true },
         orderBy: { updatedAt: 'desc' },
       }),
+      prisma.instance.count({ where: { projectId: project.id } }),
+      prisma.instance.count({ where: { projectId: project.id, status: 'connected' } }),
+      prisma.scheduledAction.findMany({
+        where: {
+          status: 'done',
+          executedAt: { gte: oneMinAgo },
+          campaign: { projectId: project.id },
+        },
+        select: { payload: true },
+      }),
+      prisma.broadcastItem.count({
+        where: {
+          status: 'sent',
+          sentAt: { gte: oneMinAgo },
+          broadcast: { projectId: project.id },
+        },
+      }),
     ]);
 
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
-    return { campaign, linkedFunnels, availableFunnels };
+
+    const scheduledSendsLastMinute = recentScheduledActions.reduce((acc, row) => {
+      const p =
+        row.payload && typeof row.payload === 'object' && !Array.isArray(row.payload)
+          ? (row.payload as Record<string, unknown>)
+          : {};
+      const report =
+        p.executionReport && typeof p.executionReport === 'object' && !Array.isArray(p.executionReport)
+          ? (p.executionReport as Record<string, unknown>)
+          : null;
+      const delivered =
+        report && typeof report.delivered === 'number' && Number.isFinite(report.delivered)
+          ? Math.max(0, Math.floor(report.delivered))
+          : 1;
+      return acc + delivered;
+    }, 0);
+
+    const health = {
+      connectedChips,
+      totalChips,
+      sendsLastMinute: scheduledSendsLastMinute + recentBroadcastSends,
+    };
+
+    return { campaign, linkedFunnels, availableFunnels, health };
   });
 
   app.get('/api/campaigns/:id/analytics', async (request, reply) => {

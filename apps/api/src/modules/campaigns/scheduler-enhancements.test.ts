@@ -1,0 +1,219 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  clampBlockDelaySec,
+  getScheduleTrafficCounts,
+  isScheduleExpired,
+  normalizeScheduleBlocks,
+} from './scheduler-enhancements.js';
+
+describe('isScheduleExpired', () => {
+  const nowMs = Date.parse('2026-12-27T12:00:00.000Z');
+
+  it('returns true when expiresAt is in the past', () => {
+    assert.equal(isScheduleExpired('2026-12-27T11:59:59.999Z', nowMs), true);
+    assert.equal(isScheduleExpired('2026-01-01T00:00:00.000Z', nowMs), true);
+  });
+
+  it('returns false when expiresAt is in the future or equal to now', () => {
+    assert.equal(isScheduleExpired('2026-12-27T12:00:00.000Z', nowMs), false);
+    assert.equal(isScheduleExpired('2026-12-27T12:00:00.001Z', nowMs), false);
+    assert.equal(isScheduleExpired('2027-01-01T00:00:00.000Z', nowMs), false);
+  });
+
+  it('safely ignores null, undefined, empty, non-string, and malformed values', () => {
+    assert.equal(isScheduleExpired(null, nowMs), false);
+    assert.equal(isScheduleExpired(undefined, nowMs), false);
+    assert.equal(isScheduleExpired('', nowMs), false);
+    assert.equal(isScheduleExpired('   ', nowMs), false);
+    assert.equal(isScheduleExpired('not-a-date', nowMs), false);
+    assert.equal(isScheduleExpired(1234567890, nowMs), false);
+    assert.equal(isScheduleExpired({}, nowMs), false);
+  });
+});
+
+describe('clampBlockDelaySec', () => {
+  it('defaults to 2 for missing or non-finite values', () => {
+    assert.equal(clampBlockDelaySec(undefined), 2);
+    assert.equal(clampBlockDelaySec(null), 2);
+    assert.equal(clampBlockDelaySec('5'), 2);
+    assert.equal(clampBlockDelaySec(Number.NaN), 2);
+    assert.equal(clampBlockDelaySec(Number.POSITIVE_INFINITY), 2);
+  });
+
+  it('rounds finite numbers and clamps them to [1, 15]', () => {
+    assert.equal(clampBlockDelaySec(-10), 1);
+    assert.equal(clampBlockDelaySec(0), 1);
+    assert.equal(clampBlockDelaySec(1), 1);
+    assert.equal(clampBlockDelaySec(3.4), 3);
+    assert.equal(clampBlockDelaySec(3.6), 4);
+    assert.equal(clampBlockDelaySec(15), 15);
+    assert.equal(clampBlockDelaySec(99), 15);
+  });
+});
+
+describe('normalizeScheduleBlocks', () => {
+  it('falls back to legacy text payload when blocks is absent or empty', () => {
+    const blocks = normalizeScheduleBlocks({
+      messageType: 'text',
+      text: 'Olá {{grupo}}',
+      mentionAll: true,
+    });
+    assert.deepEqual(blocks, [
+      {
+        type: 'text',
+        text: 'Olá {{grupo}}',
+        fileUrl: '',
+        fileName: undefined,
+        choices: [],
+        mentionAll: true,
+        delaySec: 2,
+      },
+    ]);
+
+    const fromEmpty = normalizeScheduleBlocks({
+      blocks: [],
+      text: 'Fallback',
+    });
+    assert.equal(fromEmpty.length, 1);
+    assert.equal(fromEmpty[0].type, 'text');
+    assert.equal(fromEmpty[0].text, 'Fallback');
+  });
+
+  it('falls back to legacy media payload preserving fileUrl and trimmed fileName', () => {
+    const blocks = normalizeScheduleBlocks({
+      messageType: 'document',
+      text: 'Confira o PDF',
+      fileUrl: '  /api/uploads/12345678-1234-1234-1234-1234567890ab.pdf  ',
+      fileName: '  guia.pdf  ',
+    });
+    assert.deepEqual(blocks, [
+      {
+        type: 'document',
+        text: 'Confira o PDF',
+        fileUrl: '/api/uploads/12345678-1234-1234-1234-1234567890ab.pdf',
+        fileName: 'guia.pdf',
+        choices: [],
+        mentionAll: false,
+        delaySec: 2,
+      },
+    ]);
+  });
+
+  it('falls back to legacy poll and maps legacy menu to poll', () => {
+    const pollBlocks = normalizeScheduleBlocks({
+      messageType: 'poll',
+      text: 'Qual horário?',
+      choices: ['  Manhã ', '', 'Tarde', 'Noite'],
+    });
+    assert.equal(pollBlocks[0].type, 'poll');
+    assert.deepEqual(pollBlocks[0].choices, ['Manhã', 'Tarde', 'Noite']);
+
+    const menuBlocks = normalizeScheduleBlocks({
+      messageType: 'menu',
+      text: 'Escolha uma opção',
+      choices: Array.from({ length: 15 }, (_, i) => `Opção ${i + 1}`),
+    });
+    assert.equal(menuBlocks[0].type, 'poll');
+    assert.equal(menuBlocks[0].choices.length, 12);
+  });
+
+  it('normalizes multi-block arrays, clamps delays, inherits mentionAll when undefined, and caps at 8', () => {
+    const rawBlocks = [
+      { type: 'text', text: 'Bloco 1', delaySec: 0 },
+      { type: 'image', text: 'Legenda', fileUrl: 'https://example.com/a.jpg', mentionAll: false, delaySec: 25 },
+      { type: 'poll', text: 'Enquete', choices: [' Sim ', '', 'Não'], delaySec: 4.6 },
+      { type: 'invalid_type', text: 'Fallback para texto' },
+      null,
+      { type: 'audio', fileUrl: 'https://example.com/a.ogg' },
+      { type: 'ptt', fileUrl: 'https://example.com/v.ogg' },
+      { type: 'video', fileUrl: 'https://example.com/v.mp4' },
+      { type: 'text', text: 'Bloco 9 (ignorado)' },
+    ];
+
+    const blocks = normalizeScheduleBlocks({ mentionAll: true, blocks: rawBlocks });
+    assert.equal(blocks.length, 7); // 8 sliced, 1 null skipped
+    assert.equal(blocks[0].type, 'text');
+    assert.equal(blocks[0].mentionAll, true);
+    assert.equal(blocks[0].delaySec, 1);
+
+    assert.equal(blocks[1].type, 'image');
+    assert.equal(blocks[1].mentionAll, false);
+    assert.equal(blocks[1].delaySec, 15);
+
+    assert.equal(blocks[2].type, 'poll');
+    assert.deepEqual(blocks[2].choices, ['Sim', 'Não']);
+    assert.equal(blocks[2].delaySec, 5);
+
+    assert.equal(blocks[3].type, 'text');
+    assert.equal(blocks[3].text, 'Fallback para texto');
+
+    const cappedAtEight = normalizeScheduleBlocks({
+      blocks: Array.from({ length: 12 }, (_, i) => ({ type: 'text', text: `B${i + 1}` })),
+    });
+    assert.equal(cappedAtEight.length, 8);
+    assert.equal(cappedAtEight[7].text, 'B8');
+  });
+});
+
+describe('getScheduleTrafficCounts', () => {
+  it('returns pending count for pending and processing without executionReport', () => {
+    assert.deepEqual(
+      getScheduleTrafficCounts({ status: 'pending', targetGroupCount: 5 }),
+      { pending: 5, delivered: 0, failed: 0 },
+    );
+    assert.deepEqual(
+      getScheduleTrafficCounts({ status: 'processing', targetGroupCount: 3 }),
+      { pending: 3, delivered: 0, failed: 0 },
+    );
+  });
+
+  it('returns delivered for done and failed for failed without executionReport', () => {
+    assert.deepEqual(
+      getScheduleTrafficCounts({ status: 'done', targetGroupCount: 4 }),
+      { pending: 0, delivered: 4, failed: 0 },
+    );
+    assert.deepEqual(
+      getScheduleTrafficCounts({ status: 'failed', targetGroupCount: 4 }),
+      { pending: 0, delivered: 0, failed: 4 },
+    );
+  });
+
+  it('uses executionReport counts for partial and expired results', () => {
+    assert.deepEqual(
+      getScheduleTrafficCounts({
+        status: 'done',
+        targetGroupCount: 5,
+        executionReport: { delivered: 3, failed: 2 },
+      }),
+      { pending: 0, delivered: 3, failed: 2 },
+    );
+    assert.deepEqual(
+      getScheduleTrafficCounts({
+        status: 'failed',
+        targetGroupCount: 4,
+        executionReport: { delivered: 0, failed: 4 },
+      }),
+      { pending: 0, delivered: 0, failed: 4 },
+    );
+    assert.deepEqual(
+      getScheduleTrafficCounts({
+        status: 'processing',
+        targetGroupCount: 5,
+        executionReport: { delivered: 2, failed: 1 },
+      }),
+      { pending: 5, delivered: 2, failed: 1 },
+    );
+  });
+
+  it('guards against negative targets and unknown statuses', () => {
+    assert.deepEqual(
+      getScheduleTrafficCounts({ status: 'pending', targetGroupCount: -3 }),
+      { pending: 0, delivered: 0, failed: 0 },
+    );
+    assert.deepEqual(
+      getScheduleTrafficCounts({ status: 'unknown', targetGroupCount: 10 }),
+      { pending: 0, delivered: 0, failed: 0 },
+    );
+  });
+});
