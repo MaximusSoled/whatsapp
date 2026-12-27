@@ -13,7 +13,7 @@ import {
 } from '../campaigns/auto-provision.service.js';
 import { verifyWebhookSecret } from './webhook-auth.js';
 import {
-  decryptPollVoteOption,
+  decryptPollVoteWithDiagnostics,
   toByteBuffer,
   type StoredPollContext,
 } from './poll-crypto.js';
@@ -350,31 +350,6 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
         return { choice: '' };
       }
 
-      const plain =
-        pollUpdate.vote?.selectedOptions?.[0]?.name?.trim() ||
-        (typeof pollUpdate.name === 'string' ? pollUpdate.name.trim() : '');
-      if (plain) {
-        await recordSanitizedPollTrace({
-          event: sourceEvent,
-          dataIsArray: Array.isArray(body.data),
-          topKeys,
-          keyKeys,
-          fromMe: Boolean(item.key?.fromMe),
-          hasPollUpdate: true,
-          plainMatch: true,
-          foundExec: Boolean(waitingExecution),
-          matched: true,
-        });
-        return {
-          choice: plain,
-          executionId: waitingExecution?.id,
-          contactId: waitingExecution?.contactId,
-        };
-      }
-
-      const encPayload = toByteBuffer(pollUpdate.vote?.encPayload);
-      const encIv = toByteBuffer(pollUpdate.vote?.encIv);
-
       const execCtx =
         waitingExecution?.context &&
         typeof waitingExecution.context === 'object' &&
@@ -384,11 +359,65 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
       const lastPoll = (execCtx.lastPoll && typeof execCtx.lastPoll === 'object'
         ? execCtx.lastPoll
         : undefined) as StoredPollContext | undefined;
+      const choices = Array.isArray(lastPoll?.choices) ? lastPoll.choices : [];
 
+      const rawSelOpts = pollUpdate.vote?.selectedOptions as unknown;
+      const firstSel = Array.isArray(rawSelOpts) ? rawSelOpts[0] : undefined;
+      const selectedOptionsType = Array.isArray(rawSelOpts)
+        ? firstSel === undefined
+          ? 'empty'
+          : typeof firstSel
+        : 'none';
+      const selectedOptionsLen = Array.isArray(rawSelOpts) ? rawSelOpts.length : 0;
+
+      const candidatePlain =
+        (firstSel && typeof firstSel === 'object' && 'name' in firstSel
+          ? String((firstSel as { name?: unknown }).name || '').trim()
+          : typeof firstSel === 'string'
+            ? firstSel.trim()
+            : '') ||
+        (typeof pollUpdate.name === 'string' ? pollUpdate.name.trim() : '');
+
+      // Only accept plain text if it actually matches a valid poll choice (never a raw hash/base64 — NO-07)
+      const matchedPlain =
+        candidatePlain && choices.length > 0
+          ? choices.find((c) => c.trim().toLowerCase() === candidatePlain.toLowerCase()) || ''
+          : candidatePlain && !/^[A-Za-z0-9+/=]{32,}$/.test(candidatePlain) && !/^[0-9a-f]{40,}$/i.test(candidatePlain)
+            ? candidatePlain
+            : '';
+
+      if (matchedPlain) {
+        await recordSanitizedPollTrace({
+          event: sourceEvent,
+          dataIsArray: Array.isArray(body.data),
+          topKeys,
+          keyKeys,
+          fromMe: Boolean(item.key?.fromMe),
+          hasPollUpdate: true,
+          plainMatch: true,
+          selectedOptionsLen,
+          selectedOptionsType,
+          foundExec: Boolean(waitingExecution),
+          matched: true,
+        });
+        return {
+          choice: matchedPlain,
+          executionId: waitingExecution?.id,
+          contactId: waitingExecution?.contactId,
+        };
+      }
+
+      const encPayload = toByteBuffer(pollUpdate.vote?.encPayload);
+      const encIv = toByteBuffer(pollUpdate.vote?.encIv);
       const secretBuf = toByteBuffer(lastPoll?.messageSecret);
       const pollMsgId =
         pollUpdate.pollCreationMessageKey?.id || lastPoll?.messageId || item.keyId || item.key?.id || '';
-      const choices = Array.isArray(lastPoll?.choices) ? lastPoll.choices : [];
+
+      const itemPollUpdates = Array.isArray(item.pollUpdates) ? item.pollUpdates : [];
+      const pollUpdatesKeys =
+        itemPollUpdates[0] && typeof itemPollUpdates[0] === 'object'
+          ? Object.keys(itemPollUpdates[0]).slice(0, 12)
+          : [];
 
       if (!encPayload || !encIv || !secretBuf || !pollMsgId || choices.length === 0) {
         await recordSanitizedPollTrace({
@@ -398,6 +427,10 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
           keyKeys,
           pollUpdateKeys: Object.keys(pollUpdate).slice(0, 15),
           voteKeys: pollUpdate.vote ? Object.keys(pollUpdate.vote).slice(0, 10) : [],
+          selectedOptionsLen,
+          selectedOptionsType,
+          pollUpdatesLen: itemPollUpdates.length,
+          pollUpdatesKeys,
           fromMe: Boolean(item.key?.fromMe),
           remoteDomain: jidDomain(item.key?.remoteJid || item.remoteJid),
           altDomain: jidDomain(item.key?.remoteJidAlt || item.key?.participantAlt),
@@ -418,47 +451,57 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
       const instPnJid = registeredInstance.phoneNumber
         ? `${registeredInstance.phoneNumber.replace(/\D/g, '')}@s.whatsapp.net`
         : '';
-      const pollCreatorCandidates = [
-        lastPoll?.creatorJid || '',
-        pollUpdate.pollCreationMessageKey?.participant || '',
-        pollUpdate.pollCreationMessageKey?.remoteJid || '',
-        body.sender || '',
-        item.sender || '',
-        item.senderLid || '',
-        instPnJid,
-      ].filter(Boolean);
-      const voterCandidates = [
-        item.key?.remoteJid || '',
-        item.key?.remoteJidAlt || '',
-        item.key?.participant || '',
-        item.key?.participantAlt || '',
-        item.key?.senderPn || '',
-        item.key?.senderLid || '',
-        item.remoteJid || '',
-        voterPhone ? `${voterPhone}@s.whatsapp.net` : '',
-      ].filter(Boolean);
+      // Union all normalized PN/LID JIDs seen in this event so Baileys #2342
+      // (PNxPN, LIDxPN, PNxLID, LIDxLID) are all attempted; GCM-128 rejects wrong pairs.
+      const allCandidates = Array.from(
+        new Set(
+          [
+            lastPoll?.creatorJid || '',
+            pollUpdate.pollCreationMessageKey?.participant || '',
+            pollUpdate.pollCreationMessageKey?.remoteJid || '',
+            body.sender || '',
+            item.sender || '',
+            item.senderLid || '',
+            instPnJid,
+            item.key?.remoteJid || '',
+            item.key?.remoteJidAlt || '',
+            item.key?.participant || '',
+            item.key?.participantAlt || '',
+            item.key?.senderPn || '',
+            item.key?.senderLid || '',
+            item.remoteJid || '',
+            voterPhone ? `${voterPhone}@s.whatsapp.net` : '',
+          ].filter(Boolean),
+        ),
+      );
 
-      const decrypted = decryptPollVoteOption({
+      const diag = decryptPollVoteWithDiagnostics({
         encPayload,
         encIv,
         messageSecret: secretBuf,
         pollMsgId,
-        pollCreatorCandidates,
-        voterCandidates,
+        pollCreatorCandidates: allCandidates,
+        voterCandidates: allCandidates,
         choices,
       });
+      const decrypted = diag.result;
 
       await recordSanitizedPollTrace({
         event: sourceEvent,
         dataIsArray: Array.isArray(body.data),
         topKeys,
         keyKeys,
+        selectedOptionsLen,
+        selectedOptionsType,
+        pollUpdatesLen: itemPollUpdates.length,
+        pollUpdatesKeys,
         fromMe: Boolean(item.key?.fromMe),
         remoteDomain: jidDomain(item.key?.remoteJid || item.remoteJid),
         altDomain: jidDomain(item.key?.remoteJidAlt || item.key?.participantAlt),
         bodySenderDomain: jidDomain(body.sender),
-        creatorDomains: Array.from(new Set(pollCreatorCandidates.map(jidDomain).filter(Boolean))),
-        voterDomains: Array.from(new Set(voterCandidates.map(jidDomain).filter(Boolean))),
+        candidateDomains: Array.from(new Set(allCandidates.map(jidDomain).filter(Boolean))),
+        candidateCount: allCandidates.length,
+        pairsTried: diag.pairsTried,
         hasEncPayload: true,
         encPayloadLen: encPayload.length,
         hasEncIv: true,
@@ -466,9 +509,12 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
         hasSecret: true,
         foundExec: Boolean(waitingExecution),
         matched: Boolean(decrypted),
+        failureStage: diag.status,
+        plaintextLen: diag.plaintextLen,
+        hashesCount: diag.hashesCount,
         matchedCreatorDomain: jidDomain(decrypted?.pollCreatorJid),
         matchedVoterDomain: jidDomain(decrypted?.voterJid),
-        reason: decrypted ? 'ok' : 'decrypt_or_hash_mismatch',
+        reason: decrypted ? 'ok' : diag.status,
       });
 
       app.log.info(
@@ -476,6 +522,7 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
           event: sourceEvent,
           instanceName,
           matched: Boolean(decrypted),
+          stage: diag.status,
         },
         decrypted ? 'Decrypted WhatsApp poll vote' : 'Could not decrypt/match WhatsApp poll vote',
       );
@@ -530,7 +577,10 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
       const remoteJid = data.key.remoteJid || '';
       const isGroup = remoteJid.endsWith('@g.us');
       const msgAny = data.message as Record<string, unknown> | undefined;
-      const pollUpdate = (msgAny?.pollUpdateMessage || data.message?.pollUpdateMessage) as
+      const upsertPollUpdates = Array.isArray(data.pollUpdates) ? data.pollUpdates : [];
+      const pollUpdate = (msgAny?.pollUpdateMessage ||
+        data.message?.pollUpdateMessage ||
+        (upsertPollUpdates.length > 0 ? upsertPollUpdates[upsertPollUpdates.length - 1] : undefined)) as
         | RawPollUpdate
         | undefined;
       const pollResolved = pollUpdate

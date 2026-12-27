@@ -198,12 +198,22 @@ export function encryptPollVoteForTest(params: {
   return { encPayload: Buffer.concat([ct, tag]), encIv: iv };
 }
 
+export interface DecryptPollVoteDiagnostics {
+  status: 'ok' | 'gcm_auth_failed' | 'hash_mismatch' | 'invalid_input';
+  result: DecryptPollVoteResult | null;
+  plaintextLen?: number;
+  hashesCount?: number;
+  pairsTried?: number;
+}
+
 /**
  * Decrypts a WhatsApp Baileys/Evolution v2 encrypted poll vote across all normalized
  * PN/LID JID candidate pairs (mitigating Baileys #2342 LID/PN mismatch in 1x1 chats).
- * Returns null if authentication fails or no hash matches any known choice (NO-07).
+ * Distinguishes GCM auth failure vs unmatched option hash without leaking secrets (NO-07/NO-10).
  */
-export function decryptPollVoteOption(input: DecryptPollVoteInput): DecryptPollVoteResult | null {
+export function decryptPollVoteWithDiagnostics(
+  input: DecryptPollVoteInput,
+): DecryptPollVoteDiagnostics {
   if (
     input.encIv.length !== 12 ||
     input.encPayload.length <= 16 ||
@@ -211,7 +221,7 @@ export function decryptPollVoteOption(input: DecryptPollVoteInput): DecryptPollV
     !input.pollMsgId ||
     input.choices.length === 0
   ) {
-    return null;
+    return { status: 'invalid_input', result: null };
   }
 
   const creators = Array.from(
@@ -220,7 +230,9 @@ export function decryptPollVoteOption(input: DecryptPollVoteInput): DecryptPollV
   const voters = Array.from(
     new Set(input.voterCandidates.map(normalizeJidForCrypto).filter((j) => j.includes('@'))),
   );
-  if (creators.length === 0 || voters.length === 0) return null;
+  if (creators.length === 0 || voters.length === 0) {
+    return { status: 'invalid_input', result: null };
+  }
 
   const choiceByHash = new Map<string, string>();
   for (const choice of input.choices) {
@@ -233,8 +245,10 @@ export function decryptPollVoteOption(input: DecryptPollVoteInput): DecryptPollV
   const ciphertext = input.encPayload.subarray(0, input.encPayload.length - 16);
   const authTag = input.encPayload.subarray(input.encPayload.length - 16);
 
+  let pairsTried = 0;
   for (const pollCreatorJid of creators) {
     for (const voterJid of voters) {
+      pairsTried++;
       try {
         const { key, aad } = derivePollVoteKey(
           input.messageSecret,
@@ -250,15 +264,31 @@ export function decryptPollVoteOption(input: DecryptPollVoteInput): DecryptPollV
         for (const h of hashes) {
           const matched = choiceByHash.get(h.toString('hex'));
           if (matched) {
-            return { matchedChoice: matched, pollCreatorJid, voterJid };
+            return {
+              status: 'ok',
+              result: { matchedChoice: matched, pollCreatorJid, voterJid },
+              plaintextLen: plaintext.length,
+              hashesCount: hashes.length,
+              pairsTried,
+            };
           }
         }
-        return null;
+        return {
+          status: 'hash_mismatch',
+          result: null,
+          plaintextLen: plaintext.length,
+          hashesCount: hashes.length,
+          pairsTried,
+        };
       } catch {
         // Auth tag mismatch for this JID pair; try next PN/LID combination
       }
     }
   }
 
-  return null;
+  return { status: 'gcm_auth_failed', result: null, pairsTried };
+}
+
+export function decryptPollVoteOption(input: DecryptPollVoteInput): DecryptPollVoteResult | null {
+  return decryptPollVoteWithDiagnostics(input).result;
 }

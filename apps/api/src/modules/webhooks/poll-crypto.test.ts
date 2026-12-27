@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import { describe, it } from 'node:test';
 import {
   decryptPollVoteOption,
+  decryptPollVoteWithDiagnostics,
   encryptPollVoteForTest,
   extractPollSecretBase64,
   normalizeJidForCrypto,
@@ -98,20 +99,56 @@ describe('poll-crypto', () => {
       null,
     );
 
-    // Tampered ciphertext -> null
+    // Tampered ciphertext -> null + gcm_auth_failed
     const tampered = Buffer.from(enc.encPayload);
     tampered[0] ^= 0xff;
-    assert.equal(
-      decryptPollVoteOption({
-        encPayload: tampered,
-        encIv: enc.encIv,
-        messageSecret: secret,
-        pollMsgId,
-        pollCreatorCandidates: ['5511995140592@s.whatsapp.net'],
-        voterCandidates: ['556796307507@s.whatsapp.net'],
-        choices: ['Opção Inexistente'],
-      }),
-      null,
-    );
+    const tamperedDiag = decryptPollVoteWithDiagnostics({
+      encPayload: tampered,
+      encIv: enc.encIv,
+      messageSecret: secret,
+      pollMsgId,
+      pollCreatorCandidates: ['5511995140592@s.whatsapp.net'],
+      voterCandidates: ['556796307507@s.whatsapp.net'],
+      choices: ['Opção Inexistente'],
+    });
+    assert.equal(tamperedDiag.status, 'gcm_auth_failed');
+    assert.equal(tamperedDiag.result, null);
+  });
+
+  it('decrypts PNxLID and LIDxLID when all normalized event JIDs are supplied to both sides', () => {
+    const secret = crypto.randomBytes(32);
+    const pollMsgId = '3EB0LIDTEST999';
+    const choices = ['Quero fechar agora', 'Quero entender melhor', 'Só estou pesquisando'];
+    const allJids = ['5511995140592@s.whatsapp.net', '556796307507@s.whatsapp.net', '12345678901234@lid'];
+
+    const pnLid = encryptPollVoteForTest({
+      selectedOption: 'Quero fechar agora',
+      messageSecret: secret,
+      pollMsgId,
+      pollCreatorJid: '5511995140592@s.whatsapp.net',
+      voterJid: '12345678901234@lid',
+    });
+    const diag1 = decryptPollVoteWithDiagnostics({
+      ...pnLid,
+      messageSecret: secret,
+      pollMsgId,
+      pollCreatorCandidates: allJids,
+      voterCandidates: allJids,
+      choices,
+    });
+    assert.equal(diag1.status, 'ok');
+    assert.equal(diag1.result?.matchedChoice, 'Quero fechar agora');
+
+    const mismatch = decryptPollVoteWithDiagnostics({
+      ...pnLid,
+      messageSecret: secret,
+      pollMsgId,
+      pollCreatorCandidates: allJids,
+      voterCandidates: allJids,
+      choices: ['Outra opção'],
+    });
+    assert.equal(mismatch.status, 'hash_mismatch');
+    assert.equal(mismatch.result, null);
+    assert.equal(mismatch.hashesCount, 1);
   });
 });
