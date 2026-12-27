@@ -77,7 +77,7 @@
 | `922825c` | `timeout` cruzando para `replied` + limite de 100 passos | `resolveNextNodeId` retorna `null` se handle exato não existir; `stepCount` -> `250`; simulador -> `80`. |
 | `46e1340` | Disparos sem objetivo, origem ou rastreio de interação | Metadados em `messagePayload` + cruzamento `LeadEvent` (`message_received`) + modal de detalhes. |
 | `2026-12-27` | Fallback silencioso para `outgoing[0]` em `condition`/`randomizer` quando handle alvo não está conectado (`NO-07`) | `resolveNextNodeId` retorna `null` em vez de rotear pelo primeiro edge arbitrário. |
-| `poll-crypto` | Votos de enquete (`pollUpdateMessage` / `pollUpdates`) descartados na Evolution API v2.3.8 por falta de `MESSAGES_UPDATE` e criptografia HKDF/AES-GCM | Adicionado `MESSAGES_UPDATE` (`syncWebhook` preservando config existente), `poll-crypto.ts` (`node:crypto` com pares PN/LID) e `context.lastPoll` sem migration. |
+| `ad5ce0e` | Votos de enquete (`pollUpdateMessage` / `pollUpdates`) descartados na Evolution API v2.3.8 | Confirmado ao vivo: `vote.selectedOptions` chega como **`string[]`** (não `[{ name }]`). Corrigido em `evolution.webhook.ts` (aceita string ou `{ name }` validado contra `lastPoll.choices`), além de `MESSAGES_UPDATE` (`syncWebhook`), `fromMe` em `messages.update`, `data` em array, lookup por `pollMsgId` e fallback criptográfico `poll-crypto.ts` (união PN/LID). |
 | `link-bot` | Falso clique `userAgent: "node"` gerado pelo fetch de preview da Evolution API logo no envio do link (`MUST-15`) | Filtro `^node(\/|\s|$)|undici` em `PREVIEW_BOT_REGEX` de `link-tracker.ts`. |
 
 ---
