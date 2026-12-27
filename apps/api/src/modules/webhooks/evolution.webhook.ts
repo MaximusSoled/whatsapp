@@ -33,38 +33,70 @@ interface RawPollUpdate {
   };
 }
 
+interface EvolutionDataItem {
+  state?: string;
+  statusReason?: number;
+  id?: string;
+  keyId?: string;
+  action?: string;
+  participants?: string[];
+  remoteJid?: string;
+  sender?: string;
+  senderLid?: string;
+  addressingMode?: string;
+  key?: {
+    id?: string;
+    remoteJid?: string;
+    remoteJidAlt?: string;
+    fromMe?: boolean;
+    participant?: string;
+    participantAlt?: string;
+    senderPn?: string;
+    senderLid?: string;
+  };
+  pushName?: string;
+  pollUpdates?: RawPollUpdate[];
+  update?: {
+    pollUpdates?: RawPollUpdate[];
+  };
+  message?: {
+    conversation?: string;
+    extendedTextMessage?: { text?: string };
+    imageMessage?: { caption?: string };
+    videoMessage?: { caption?: string };
+    pollUpdateMessage?: RawPollUpdate;
+  };
+}
+
 interface EvolutionWebhookPayload {
   event?: string;
   instance?: string;
-  data?: {
-    state?: string;
-    statusReason?: number;
-    id?: string;
-    action?: string;
-    participants?: string[];
-    remoteJid?: string;
-    key?: {
-      id?: string;
-      remoteJid?: string;
-      remoteJidAlt?: string;
-      fromMe?: boolean;
-      participant?: string;
-      participantAlt?: string;
-      senderPn?: string;
-    };
-    pushName?: string;
-    pollUpdates?: RawPollUpdate[];
-    update?: {
-      pollUpdates?: RawPollUpdate[];
-    };
-    message?: {
-      conversation?: string;
-      extendedTextMessage?: { text?: string };
-      imageMessage?: { caption?: string };
-      videoMessage?: { caption?: string };
-      pollUpdateMessage?: RawPollUpdate;
-    };
-  };
+  sender?: string;
+  data?: EvolutionDataItem | EvolutionDataItem[];
+}
+
+function jidDomain(jid?: string | null): string | null {
+  const clean = String(jid || '').trim();
+  if (!clean) return null;
+  if (clean.endsWith('@lid')) return '@lid';
+  if (clean.endsWith('@s.whatsapp.net')) return '@s.whatsapp.net';
+  if (clean.endsWith('@g.us')) return '@g.us';
+  return 'other';
+}
+
+async function recordSanitizedPollTrace(entry: Record<string, unknown>): Promise<void> {
+  try {
+    const { redis } = await import('../../lib/redis.js');
+    const serialized = JSON.stringify({
+      at: new Date().toISOString(),
+      ...entry,
+    });
+    await redis.lpush('debug:evolution:poll_events', serialized);
+    await redis.ltrim('debug:evolution:poll_events', 0, 19);
+    await redis.expire('debug:evolution:poll_events', 24 * 3600);
+  } catch {
+    // Non-blocking diagnostic trace
+  }
 }
 
 const evolution = new EvolutionProvider();
@@ -79,7 +111,12 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
     const body = (request.body || {}) as EvolutionWebhookPayload;
     const event = (body.event || '').toLowerCase();
     const instanceName = (body.instance || '').trim();
-    const data = body.data || {};
+    const dataItems: EvolutionDataItem[] = Array.isArray(body.data)
+      ? body.data.filter((x): x is EvolutionDataItem => Boolean(x && typeof x === 'object'))
+      : body.data && typeof body.data === 'object'
+        ? [body.data]
+        : [];
+    const data: EvolutionDataItem = dataItems[0] || {};
 
     if (!instanceName) {
       return reply.code(200).send({ ignored: true, reason: 'missing_instance' });
@@ -236,34 +273,107 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
       }
     }
 
-    const resolvePollVoteChoice = async (
+    const findWaitingExecForPoll = async (
+      pollMsgId: string,
+      voterPhone: string,
+    ) => {
+      if (pollMsgId) {
+        const waitingForInstance = await prisma.funnelExecution.findMany({
+          where: { status: 'waiting_reply' },
+          orderBy: { updatedAt: 'desc' },
+          take: 50,
+          include: { funnel: { select: { instanceId: true } } },
+        });
+        const byPollId = waitingForInstance.find((ex) => {
+          const ctx =
+            ex.context && typeof ex.context === 'object' && !Array.isArray(ex.context)
+              ? (ex.context as Record<string, unknown>)
+              : {};
+          const instMatch =
+            ctx.instanceId === registeredInstance.id ||
+            ex.funnel.instanceId === registeredInstance.id;
+          const lp =
+            ctx.lastPoll && typeof ctx.lastPoll === 'object'
+              ? (ctx.lastPoll as StoredPollContext)
+              : undefined;
+          return instMatch && lp?.messageId === pollMsgId;
+        });
+        if (byPollId) return byPollId;
+      }
+
+      if (voterPhone) {
+        const contact = await findContactByBrPhone(voterPhone);
+        if (contact) {
+          return prisma.funnelExecution.findFirst({
+            where: { contactId: contact.id, status: 'waiting_reply' },
+            orderBy: { updatedAt: 'desc' },
+            include: { funnel: { select: { instanceId: true } } },
+          });
+        }
+      }
+      return null;
+    };
+
+    const resolvePollVoteFromItem = async (
+      item: EvolutionDataItem,
       pollUpdate: RawPollUpdate | undefined,
       sourceEvent: string,
-    ): Promise<string> => {
-      if (!pollUpdate) return '';
+    ): Promise<{ choice: string; executionId?: string; contactId?: string }> => {
+      const topKeys = Object.keys(item || {}).slice(0, 20);
+      const keyKeys = item.key && typeof item.key === 'object' ? Object.keys(item.key).slice(0, 15) : [];
+      const pollMsgIdHint =
+        pollUpdate?.pollCreationMessageKey?.id || item.keyId || item.key?.id || '';
+      const rawRemote =
+        item.key?.remoteJidAlt ||
+        item.key?.participantAlt ||
+        item.key?.senderPn ||
+        item.key?.remoteJid ||
+        item.remoteJid ||
+        pollUpdate?.pollCreationMessageKey?.remoteJid ||
+        '';
+      const voterPhone = normalizeBrPhone(rawRemote);
+
+      const waitingExecution = await findWaitingExecForPoll(pollMsgIdHint, voterPhone);
+      if (!pollUpdate) {
+        await recordSanitizedPollTrace({
+          event: sourceEvent,
+          dataIsArray: Array.isArray(body.data),
+          topKeys,
+          keyKeys,
+          fromMe: Boolean(item.key?.fromMe),
+          remoteDomain: jidDomain(item.key?.remoteJid || item.remoteJid),
+          altDomain: jidDomain(item.key?.remoteJidAlt || item.key?.participantAlt),
+          hasPollUpdate: false,
+          foundExec: Boolean(waitingExecution),
+          reason: 'no_poll_update_object',
+        });
+        return { choice: '' };
+      }
+
       const plain =
         pollUpdate.vote?.selectedOptions?.[0]?.name?.trim() ||
         (typeof pollUpdate.name === 'string' ? pollUpdate.name.trim() : '');
-      if (plain) return plain;
+      if (plain) {
+        await recordSanitizedPollTrace({
+          event: sourceEvent,
+          dataIsArray: Array.isArray(body.data),
+          topKeys,
+          keyKeys,
+          fromMe: Boolean(item.key?.fromMe),
+          hasPollUpdate: true,
+          plainMatch: true,
+          foundExec: Boolean(waitingExecution),
+          matched: true,
+        });
+        return {
+          choice: plain,
+          executionId: waitingExecution?.id,
+          contactId: waitingExecution?.contactId,
+        };
+      }
 
       const encPayload = toByteBuffer(pollUpdate.vote?.encPayload);
       const encIv = toByteBuffer(pollUpdate.vote?.encIv);
-      const rawRemote =
-        data.key?.remoteJidAlt ||
-        data.key?.participantAlt ||
-        data.key?.senderPn ||
-        data.key?.remoteJid ||
-        data.remoteJid ||
-        pollUpdate.pollCreationMessageKey?.remoteJid ||
-        '';
-      const voterPhone = normalizeBrPhone(rawRemote);
-      const contact = voterPhone ? await findContactByBrPhone(voterPhone) : null;
-      const waitingExecution = contact
-        ? await prisma.funnelExecution.findFirst({
-            where: { contactId: contact.id, status: 'waiting_reply' },
-            orderBy: { updatedAt: 'desc' },
-          })
-        : null;
 
       const execCtx =
         waitingExecution?.context &&
@@ -277,23 +387,32 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
 
       const secretBuf = toByteBuffer(lastPoll?.messageSecret);
       const pollMsgId =
-        pollUpdate.pollCreationMessageKey?.id || lastPoll?.messageId || '';
+        pollUpdate.pollCreationMessageKey?.id || lastPoll?.messageId || item.keyId || item.key?.id || '';
       const choices = Array.isArray(lastPoll?.choices) ? lastPoll.choices : [];
 
       if (!encPayload || !encIv || !secretBuf || !pollMsgId || choices.length === 0) {
-        app.log.info(
-          {
-            event: sourceEvent,
-            instanceName,
-            hasEncPayload: Boolean(encPayload),
-            hasEncIv: Boolean(encIv),
-            hasSecret: Boolean(secretBuf),
-            hasPollMsgId: Boolean(pollMsgId),
-            hasWaitingExecution: Boolean(waitingExecution),
-          },
-          'Poll vote received without sufficient context to decrypt',
-        );
-        return '';
+        await recordSanitizedPollTrace({
+          event: sourceEvent,
+          dataIsArray: Array.isArray(body.data),
+          topKeys,
+          keyKeys,
+          pollUpdateKeys: Object.keys(pollUpdate).slice(0, 15),
+          voteKeys: pollUpdate.vote ? Object.keys(pollUpdate.vote).slice(0, 10) : [],
+          fromMe: Boolean(item.key?.fromMe),
+          remoteDomain: jidDomain(item.key?.remoteJid || item.remoteJid),
+          altDomain: jidDomain(item.key?.remoteJidAlt || item.key?.participantAlt),
+          bodySenderDomain: jidDomain(body.sender),
+          hasEncPayload: Boolean(encPayload),
+          encPayloadLen: encPayload?.length || 0,
+          hasEncIv: Boolean(encIv),
+          encIvLen: encIv?.length || 0,
+          hasSecret: Boolean(secretBuf),
+          hasPollMsgId: Boolean(pollMsgId),
+          foundExec: Boolean(waitingExecution),
+          choicesCount: choices.length,
+          reason: 'missing_decrypt_context',
+        });
+        return { choice: '' };
       }
 
       const instPnJid = registeredInstance.phoneNumber
@@ -302,14 +421,20 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
       const pollCreatorCandidates = [
         lastPoll?.creatorJid || '',
         pollUpdate.pollCreationMessageKey?.participant || '',
+        pollUpdate.pollCreationMessageKey?.remoteJid || '',
+        body.sender || '',
+        item.sender || '',
+        item.senderLid || '',
         instPnJid,
       ].filter(Boolean);
       const voterCandidates = [
-        data.key?.remoteJid || '',
-        data.key?.remoteJidAlt || '',
-        data.key?.participant || '',
-        data.key?.participantAlt || '',
-        data.key?.senderPn || '',
+        item.key?.remoteJid || '',
+        item.key?.remoteJidAlt || '',
+        item.key?.participant || '',
+        item.key?.participantAlt || '',
+        item.key?.senderPn || '',
+        item.key?.senderLid || '',
+        item.remoteJid || '',
         voterPhone ? `${voterPhone}@s.whatsapp.net` : '',
       ].filter(Boolean);
 
@@ -323,6 +448,29 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
         choices,
       });
 
+      await recordSanitizedPollTrace({
+        event: sourceEvent,
+        dataIsArray: Array.isArray(body.data),
+        topKeys,
+        keyKeys,
+        fromMe: Boolean(item.key?.fromMe),
+        remoteDomain: jidDomain(item.key?.remoteJid || item.remoteJid),
+        altDomain: jidDomain(item.key?.remoteJidAlt || item.key?.participantAlt),
+        bodySenderDomain: jidDomain(body.sender),
+        creatorDomains: Array.from(new Set(pollCreatorCandidates.map(jidDomain).filter(Boolean))),
+        voterDomains: Array.from(new Set(voterCandidates.map(jidDomain).filter(Boolean))),
+        hasEncPayload: true,
+        encPayloadLen: encPayload.length,
+        hasEncIv: true,
+        encIvLen: encIv.length,
+        hasSecret: true,
+        foundExec: Boolean(waitingExecution),
+        matched: Boolean(decrypted),
+        matchedCreatorDomain: jidDomain(decrypted?.pollCreatorJid),
+        matchedVoterDomain: jidDomain(decrypted?.voterJid),
+        reason: decrypted ? 'ok' : 'decrypt_or_hash_mismatch',
+      });
+
       app.log.info(
         {
           event: sourceEvent,
@@ -331,47 +479,48 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
         },
         decrypted ? 'Decrypted WhatsApp poll vote' : 'Could not decrypt/match WhatsApp poll vote',
       );
-      return decrypted?.matchedChoice || '';
+
+      return {
+        choice: decrypted?.matchedChoice || '',
+        executionId: waitingExecution?.id,
+        contactId: waitingExecution?.contactId,
+      };
     };
 
-    // 2b. Messages Update (Evolution API v2 poll vote updates)
-    if (event.includes('messages.update')) {
-      const updates = [
-        ...(Array.isArray(data.pollUpdates) ? data.pollUpdates : []),
-        ...(Array.isArray(data.update?.pollUpdates) ? data.update.pollUpdates : []),
-      ];
-      if (updates.length > 0 && !data.key?.fromMe) {
-        const rawRemote =
-          data.key?.remoteJidAlt ||
-          data.key?.participantAlt ||
-          data.key?.senderPn ||
-          data.key?.remoteJid ||
-          data.remoteJid ||
-          '';
-        if (!rawRemote.endsWith('@g.us')) {
-          const phone = normalizeBrPhone(rawRemote);
-          if (phone) {
-            const matchedChoice = await resolvePollVoteChoice(updates[updates.length - 1], event);
-            if (matchedChoice) {
-              const contact = await findContactByBrPhone(phone);
-              if (contact) {
-                const waitingExecution = await prisma.funnelExecution.findFirst({
-                  where: { contactId: contact.id, status: 'waiting_reply' },
-                  orderBy: { updatedAt: 'desc' },
-                });
-                if (waitingExecution) {
-                  await trackLeadEvent({
-                    contactId: contact.id,
-                    eventType: 'message_received',
-                    title: `Votou na enquete: "${matchedChoice.slice(0, 80)}"`,
-                    origin: 'whatsapp_poll',
-                    metadata: { text: matchedChoice, sourceEvent: event },
-                  }).catch(() => {});
-                  await stepFunnelExecution(waitingExecution.id, matchedChoice);
-                }
-              }
-            }
+    // 2b. Messages Update (Evolution API v2 poll vote updates — supports array data & fromMe poll key)
+    if (event.includes('messages.update') || event.includes('poll')) {
+      for (const item of dataItems) {
+        const updates = [
+          ...(Array.isArray(item.pollUpdates) ? item.pollUpdates : []),
+          ...(Array.isArray(item.update?.pollUpdates) ? item.update.pollUpdates : []),
+          ...(item.message?.pollUpdateMessage ? [item.message.pollUpdateMessage] : []),
+        ];
+        if (updates.length === 0) {
+          if (event.includes('poll') || item.update) {
+            await recordSanitizedPollTrace({
+              event,
+              dataIsArray: Array.isArray(body.data),
+              topKeys: Object.keys(item).slice(0, 20),
+              updateKeys: item.update ? Object.keys(item.update).slice(0, 15) : [],
+              hasPollUpdate: false,
+              reason: 'messages_update_without_poll_updates',
+            });
           }
+          continue;
+        }
+        const rawRemote = item.key?.remoteJid || item.remoteJid || '';
+        if (rawRemote.endsWith('@g.us')) continue;
+
+        const resolved = await resolvePollVoteFromItem(item, updates[updates.length - 1], event);
+        if (resolved.choice && resolved.executionId && resolved.contactId) {
+          await trackLeadEvent({
+            contactId: resolved.contactId,
+            eventType: 'message_received',
+            title: `Votou na enquete: "${resolved.choice.slice(0, 80)}"`,
+            origin: 'whatsapp_poll',
+            metadata: { text: resolved.choice, sourceEvent: event },
+          }).catch(() => {});
+          await stepFunnelExecution(resolved.executionId, resolved.choice);
         }
       }
     }
@@ -384,9 +533,21 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
       const pollUpdate = (msgAny?.pollUpdateMessage || data.message?.pollUpdateMessage) as
         | RawPollUpdate
         | undefined;
-      const pollChoice = pollUpdate
-        ? await resolvePollVoteChoice(pollUpdate, event)
-        : '';
+      const pollResolved = pollUpdate
+        ? await resolvePollVoteFromItem(data, pollUpdate, event)
+        : { choice: '' };
+      const pollChoice = pollResolved.choice;
+      if (pollUpdate && !data.key.fromMe && !isGroup && pollChoice && pollResolved.executionId && pollResolved.contactId) {
+        await trackLeadEvent({
+          contactId: pollResolved.contactId,
+          eventType: 'message_received',
+          title: `Votou na enquete: "${pollChoice.slice(0, 80)}"`,
+          origin: 'whatsapp_poll',
+          metadata: { text: pollChoice, sourceEvent: event },
+        }).catch(() => {});
+        await stepFunnelExecution(pollResolved.executionId, pollChoice);
+        return reply.code(200).send({ received: true, pollHandled: true });
+      }
       const hasAudio = Boolean(msgAny?.audioMessage);
       const hasMedia = Boolean(
         msgAny?.imageMessage ||

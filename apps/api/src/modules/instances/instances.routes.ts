@@ -38,6 +38,21 @@ export async function instancesRoutes(app: FastifyInstance) {
     return { instances };
   });
 
+  app.get('/api/instances/debug/polls', async () => {
+    const { redis } = await import('../../lib/redis.js');
+    const raw = await redis.lrange('debug:evolution:poll_events', 0, 19).catch(() => [] as string[]);
+    const events = raw
+      .map((item) => {
+        try {
+          return JSON.parse(item) as Record<string, unknown>;
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+    return { count: events.length, events };
+  });
+
   app.post('/api/instances', async (request, reply) => {
     const parsed = createInstanceSchema.safeParse(request.body);
     if (!parsed.success) {
