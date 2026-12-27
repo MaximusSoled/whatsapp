@@ -12,6 +12,26 @@ import {
   requestAutoProvisionIfNeeded,
 } from '../campaigns/auto-provision.service.js';
 import { verifyWebhookSecret } from './webhook-auth.js';
+import {
+  decryptPollVoteOption,
+  toByteBuffer,
+  type StoredPollContext,
+} from './poll-crypto.js';
+
+interface RawPollUpdate {
+  name?: string;
+  pollCreationMessageKey?: {
+    id?: string;
+    remoteJid?: string;
+    participant?: string;
+    fromMe?: boolean;
+  };
+  vote?: {
+    encPayload?: unknown;
+    encIv?: unknown;
+    selectedOptions?: Array<{ name?: string }>;
+  };
+}
 
 interface EvolutionWebhookPayload {
   event?: string;
@@ -22,18 +42,27 @@ interface EvolutionWebhookPayload {
     id?: string;
     action?: string;
     participants?: string[];
+    remoteJid?: string;
     key?: {
       id?: string;
       remoteJid?: string;
+      remoteJidAlt?: string;
       fromMe?: boolean;
       participant?: string;
+      participantAlt?: string;
+      senderPn?: string;
     };
     pushName?: string;
+    pollUpdates?: RawPollUpdate[];
+    update?: {
+      pollUpdates?: RawPollUpdate[];
+    };
     message?: {
       conversation?: string;
       extendedTextMessage?: { text?: string };
       imageMessage?: { caption?: string };
       videoMessage?: { caption?: string };
+      pollUpdateMessage?: RawPollUpdate;
     };
   };
 }
@@ -58,7 +87,7 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
 
     const registeredInstance = await prisma.instance.findFirst({
       where: { apiToken: instanceName, provider: 'evolution' },
-      select: { id: true, apiToken: true },
+      select: { id: true, apiToken: true, phoneNumber: true },
     });
 
     if (!registeredInstance) {
@@ -207,15 +236,157 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
       }
     }
 
+    const resolvePollVoteChoice = async (
+      pollUpdate: RawPollUpdate | undefined,
+      sourceEvent: string,
+    ): Promise<string> => {
+      if (!pollUpdate) return '';
+      const plain =
+        pollUpdate.vote?.selectedOptions?.[0]?.name?.trim() ||
+        (typeof pollUpdate.name === 'string' ? pollUpdate.name.trim() : '');
+      if (plain) return plain;
+
+      const encPayload = toByteBuffer(pollUpdate.vote?.encPayload);
+      const encIv = toByteBuffer(pollUpdate.vote?.encIv);
+      const rawRemote =
+        data.key?.remoteJidAlt ||
+        data.key?.participantAlt ||
+        data.key?.senderPn ||
+        data.key?.remoteJid ||
+        data.remoteJid ||
+        pollUpdate.pollCreationMessageKey?.remoteJid ||
+        '';
+      const voterPhone = normalizeBrPhone(rawRemote);
+      const contact = voterPhone ? await findContactByBrPhone(voterPhone) : null;
+      const waitingExecution = contact
+        ? await prisma.funnelExecution.findFirst({
+            where: { contactId: contact.id, status: 'waiting_reply' },
+            orderBy: { updatedAt: 'desc' },
+          })
+        : null;
+
+      const execCtx =
+        waitingExecution?.context &&
+        typeof waitingExecution.context === 'object' &&
+        !Array.isArray(waitingExecution.context)
+          ? (waitingExecution.context as Record<string, unknown>)
+          : {};
+      const lastPoll = (execCtx.lastPoll && typeof execCtx.lastPoll === 'object'
+        ? execCtx.lastPoll
+        : undefined) as StoredPollContext | undefined;
+
+      const secretBuf = toByteBuffer(lastPoll?.messageSecret);
+      const pollMsgId =
+        pollUpdate.pollCreationMessageKey?.id || lastPoll?.messageId || '';
+      const choices = Array.isArray(lastPoll?.choices) ? lastPoll.choices : [];
+
+      if (!encPayload || !encIv || !secretBuf || !pollMsgId || choices.length === 0) {
+        app.log.info(
+          {
+            event: sourceEvent,
+            instanceName,
+            hasEncPayload: Boolean(encPayload),
+            hasEncIv: Boolean(encIv),
+            hasSecret: Boolean(secretBuf),
+            hasPollMsgId: Boolean(pollMsgId),
+            hasWaitingExecution: Boolean(waitingExecution),
+          },
+          'Poll vote received without sufficient context to decrypt',
+        );
+        return '';
+      }
+
+      const instPnJid = registeredInstance.phoneNumber
+        ? `${registeredInstance.phoneNumber.replace(/\D/g, '')}@s.whatsapp.net`
+        : '';
+      const pollCreatorCandidates = [
+        lastPoll?.creatorJid || '',
+        pollUpdate.pollCreationMessageKey?.participant || '',
+        instPnJid,
+      ].filter(Boolean);
+      const voterCandidates = [
+        data.key?.remoteJid || '',
+        data.key?.remoteJidAlt || '',
+        data.key?.participant || '',
+        data.key?.participantAlt || '',
+        data.key?.senderPn || '',
+        voterPhone ? `${voterPhone}@s.whatsapp.net` : '',
+      ].filter(Boolean);
+
+      const decrypted = decryptPollVoteOption({
+        encPayload,
+        encIv,
+        messageSecret: secretBuf,
+        pollMsgId,
+        pollCreatorCandidates,
+        voterCandidates,
+        choices,
+      });
+
+      app.log.info(
+        {
+          event: sourceEvent,
+          instanceName,
+          matched: Boolean(decrypted),
+        },
+        decrypted ? 'Decrypted WhatsApp poll vote' : 'Could not decrypt/match WhatsApp poll vote',
+      );
+      return decrypted?.matchedChoice || '';
+    };
+
+    // 2b. Messages Update (Evolution API v2 poll vote updates)
+    if (event.includes('messages.update')) {
+      const updates = [
+        ...(Array.isArray(data.pollUpdates) ? data.pollUpdates : []),
+        ...(Array.isArray(data.update?.pollUpdates) ? data.update.pollUpdates : []),
+      ];
+      if (updates.length > 0 && !data.key?.fromMe) {
+        const rawRemote =
+          data.key?.remoteJidAlt ||
+          data.key?.participantAlt ||
+          data.key?.senderPn ||
+          data.key?.remoteJid ||
+          data.remoteJid ||
+          '';
+        if (!rawRemote.endsWith('@g.us')) {
+          const phone = normalizeBrPhone(rawRemote);
+          if (phone) {
+            const matchedChoice = await resolvePollVoteChoice(updates[updates.length - 1], event);
+            if (matchedChoice) {
+              const contact = await findContactByBrPhone(phone);
+              if (contact) {
+                const waitingExecution = await prisma.funnelExecution.findFirst({
+                  where: { contactId: contact.id, status: 'waiting_reply' },
+                  orderBy: { updatedAt: 'desc' },
+                });
+                if (waitingExecution) {
+                  await trackLeadEvent({
+                    contactId: contact.id,
+                    eventType: 'message_received',
+                    title: `Votou na enquete: "${matchedChoice.slice(0, 80)}"`,
+                    origin: 'whatsapp_poll',
+                    metadata: { text: matchedChoice, sourceEvent: event },
+                  }).catch(() => {});
+                  await stepFunnelExecution(waitingExecution.id, matchedChoice);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
     // 3. Messages Upsert (Automation Group Commands + Group Anti-Spam + 1x1 Funnel Engine)
     if (event.includes('messages.upsert') && data.key) {
       const remoteJid = data.key.remoteJid || '';
       const isGroup = remoteJid.endsWith('@g.us');
       const msgAny = data.message as Record<string, unknown> | undefined;
-      const pollUpdate = msgAny?.pollUpdateMessage as
-        | { vote?: { selectedOptions?: Array<{ name?: string }> } }
+      const pollUpdate = (msgAny?.pollUpdateMessage || data.message?.pollUpdateMessage) as
+        | RawPollUpdate
         | undefined;
-      const pollChoice = pollUpdate?.vote?.selectedOptions?.[0]?.name || '';
+      const pollChoice = pollUpdate
+        ? await resolvePollVoteChoice(pollUpdate, event)
+        : '';
       const hasAudio = Boolean(msgAny?.audioMessage);
       const hasMedia = Boolean(
         msgAny?.imageMessage ||
@@ -281,7 +452,9 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
           }
         }
       } else if (!data.key.fromMe && !isGroup && (text || hasMedia)) {
-        const phone = normalizeBrPhone(remoteJid);
+        const phone = normalizeBrPhone(
+          data.key.remoteJidAlt || data.key.participantAlt || data.key.senderPn || remoteJid,
+        );
         if (phone) {
           const existingContact = await findContactByBrPhone(phone);
           const isNewContact = !existingContact;

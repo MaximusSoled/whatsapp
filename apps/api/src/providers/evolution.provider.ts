@@ -1,4 +1,5 @@
 import { fetchWithTimeout } from '../lib/http.js';
+import { extractPollSecretBase64 } from '../modules/webhooks/poll-crypto.js';
 import type {
   ConnectResult,
   CreateGroupInput,
@@ -10,6 +11,13 @@ import type {
   SendTextInput,
   WhatsAppProvider,
 } from './whatsapp-provider.interface.js';
+
+export const EVOLUTION_WEBHOOK_EVENTS = [
+  'CONNECTION_UPDATE',
+  'MESSAGES_UPSERT',
+  'MESSAGES_UPDATE',
+  'GROUP_PARTICIPANTS_UPDATE',
+] as const;
 
 export class EvolutionProvider implements WhatsAppProvider {
   private readonly baseUrl: string;
@@ -80,11 +88,7 @@ export class EvolutionProvider implements WhatsAppProvider {
                 byEvents: false,
                 base64: false,
                 ...(webhookSecret ? { headers: { 'x-webhook-secret': webhookSecret } } : {}),
-                events: [
-                  'CONNECTION_UPDATE',
-                  'MESSAGES_UPSERT',
-                  'GROUP_PARTICIPANTS_UPDATE',
-                ],
+                events: [...EVOLUTION_WEBHOOK_EVENTS],
               },
             }
           : {}),
@@ -130,11 +134,7 @@ export class EvolutionProvider implements WhatsAppProvider {
                   url: webhookUrl,
                   byEvents: false,
                   base64: false,
-                  events: [
-                    'CONNECTION_UPDATE',
-                    'MESSAGES_UPSERT',
-                    'GROUP_PARTICIPANTS_UPDATE',
-                  ],
+                  events: [...EVOLUTION_WEBHOOK_EVENTS],
                 },
               }
             : {}),
@@ -325,21 +325,28 @@ export class EvolutionProvider implements WhatsAppProvider {
     return { messageId: data.key?.id };
   }
 
-  async sendMenu(instanceToken: string, input: SendMenuInput): Promise<{ messageId?: string }> {
+  async sendMenu(
+    instanceToken: string,
+    input: SendMenuInput,
+  ): Promise<{ messageId?: string; messageSecret?: string; creatorJid?: string }> {
     if (input.type === 'poll') {
-      const data = await this.request<{ key?: { id?: string } }>(
-        `/message/sendPoll/${encodeURIComponent(instanceToken)}`,
-        {
-          method: 'POST',
-          body: {
-            number: this.normalizeRecipient(input.to),
-            name: input.text,
-            selectableCount: input.selectableCount ?? 1,
-            values: input.choices,
-          },
+      const data = await this.request<{
+        key?: { id?: string; participant?: string; remoteJid?: string };
+        message?: Record<string, unknown>;
+      }>(`/message/sendPoll/${encodeURIComponent(instanceToken)}`, {
+        method: 'POST',
+        body: {
+          number: this.normalizeRecipient(input.to),
+          name: input.text,
+          selectableCount: input.selectableCount ?? 1,
+          values: input.choices,
         },
-      );
-      return { messageId: data.key?.id };
+      });
+      return {
+        messageId: data.key?.id,
+        messageSecret: extractPollSecretBase64(data),
+        creatorJid: data.key?.participant || undefined,
+      };
     }
 
     const formatted = `${input.text}\n\n${input.choices
@@ -350,6 +357,73 @@ export class EvolutionProvider implements WhatsAppProvider {
       text: formatted,
       delayMs: input.delayMs,
     });
+  }
+
+  /**
+   * Safely merges EVOLUTION_WEBHOOK_EVENTS (including MESSAGES_UPDATE for poll votes)
+   * into an existing Evolution instance webhook without overwriting URL, headers, or flags.
+   */
+  async syncWebhook(instanceToken: string): Promise<{ events: string[] }> {
+    const existing = await this.request<{
+      url?: string;
+      enabled?: boolean;
+      webhookByEvents?: boolean;
+      webhookBase64?: boolean;
+      byEvents?: boolean;
+      base64?: boolean;
+      headers?: Record<string, string>;
+      events?: string[];
+    }>(`/webhook/find/${encodeURIComponent(instanceToken)}`).catch(() => ({} as Record<string, unknown>));
+
+    const rec = (existing && typeof existing === 'object' ? existing : {}) as {
+      url?: string;
+      enabled?: boolean;
+      webhookByEvents?: boolean;
+      webhookBase64?: boolean;
+      byEvents?: boolean;
+      base64?: boolean;
+      headers?: Record<string, string>;
+      events?: string[];
+    };
+
+    const fallbackUrl = process.env.APP_PUBLIC_URL
+      ? `${process.env.APP_PUBLIC_URL.replace(/\/$/, '')}/api/webhooks/evolution`
+      : '';
+    const url = (rec.url || fallbackUrl).trim();
+    if (!url) {
+      throw new Error('URL do webhook não configurada nesta instância');
+    }
+
+    const fallbackSecret = (process.env.EVOLUTION_WEBHOOK_SECRET || '').trim();
+    const headers =
+      rec.headers && typeof rec.headers === 'object'
+        ? rec.headers
+        : fallbackSecret
+          ? { 'x-webhook-secret': fallbackSecret }
+          : undefined;
+
+    const mergedEvents = Array.from(
+      new Set([
+        ...(Array.isArray(rec.events) ? rec.events.map((e) => String(e).toUpperCase()) : []),
+        ...EVOLUTION_WEBHOOK_EVENTS,
+      ]),
+    );
+
+    await this.request(`/webhook/set/${encodeURIComponent(instanceToken)}`, {
+      method: 'POST',
+      body: {
+        webhook: {
+          enabled: rec.enabled ?? true,
+          url,
+          byEvents: rec.webhookByEvents ?? rec.byEvents ?? false,
+          base64: rec.webhookBase64 ?? rec.base64 ?? false,
+          ...(headers ? { headers } : {}),
+          events: mergedEvents,
+        },
+      },
+    });
+
+    return { events: mergedEvents };
   }
 
   async createGroup(instanceToken: string, input: CreateGroupInput): Promise<CreateGroupResult> {

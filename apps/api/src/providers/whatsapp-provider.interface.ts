@@ -65,7 +65,10 @@ export interface WhatsAppProvider {
   disconnect(instanceToken: string): Promise<void>;
   sendText(instanceToken: string, input: SendTextInput): Promise<{ messageId?: string }>;
   sendMedia(instanceToken: string, input: SendMediaInput): Promise<{ messageId?: string }>;
-  sendMenu(instanceToken: string, input: SendMenuInput): Promise<{ messageId?: string }>;
+  sendMenu(
+    instanceToken: string,
+    input: SendMenuInput,
+  ): Promise<{ messageId?: string; messageSecret?: string; creatorJid?: string }>;
   createGroup(instanceToken: string, input: CreateGroupInput): Promise<CreateGroupResult>;
   getGroupInviteLink(instanceToken: string, groupJid: string): Promise<string>;
   getGroupInfo(instanceToken: string, groupJid: string): Promise<GroupInfoResult>;

@@ -151,12 +151,18 @@ describe('FunnelEngine', () => {
     assert.equal(isValidShortCode('bad code!'), false);
   });
 
-  it('filters WhatsApp/Meta preview crawlers without blocking real user browsers', () => {
+  it('filters WhatsApp/Meta and Evolution node preview crawlers without blocking real user browsers', () => {
     assert.equal(isLinkPreviewBot('WhatsApp/2.24.20 A'), true);
     assert.equal(isLinkPreviewBot('facebookexternalhit/1.1'), true);
     assert.equal(isLinkPreviewBot('TelegramBot (like TwitterBot)'), true);
+    assert.equal(isLinkPreviewBot('node'), true);
+    assert.equal(isLinkPreviewBot('undici'), true);
     assert.equal(
       isLinkPreviewBot('Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36'),
+      false,
+    );
+    assert.equal(
+      isLinkPreviewBot('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/159.0.0.0 Safari/537.36'),
       false,
     );
     assert.equal(isLinkPreviewBot(undefined), false);

@@ -876,6 +876,7 @@ export async function stepFunnelExecution(
           .map((c) => renderMessageTemplate(String(c), templateVars))
           .filter(Boolean)
       : [];
+    let lastPoll: Record<string, unknown> | undefined;
     if (choices.length > 0) {
       const mode = String(currentNode.data.buttonMode || 'poll');
       const promptText = renderMessageTemplate(
@@ -888,19 +889,33 @@ export async function stepFunnelExecution(
           text: formatMenuFallbackText(promptText, choices),
         });
       } else {
-        await provider.sendMenu(instance.apiToken, {
+        const sent = await provider.sendMenu(instance.apiToken, {
           to: execution.contact.phone,
           type: mode === 'native_buttons' ? 'button' : 'poll',
           text: promptText,
           choices,
         });
+        if (mode !== 'native_buttons') {
+          lastPoll = {
+            messageId: sent?.messageId,
+            messageSecret: sent?.messageSecret,
+            creatorJid:
+              sent?.creatorJid ||
+              (instance.phoneNumber ? `${instance.phoneNumber.replace(/\D/g, '')}@s.whatsapp.net` : undefined),
+            choices,
+          };
+        }
       }
     }
     if (currentNode.data.waitForReply || choices.length > 0) {
       const timeoutSeconds = Number(currentNode.data.timeoutSeconds || 7200);
       await prisma.funnelExecution.update({
         where: { id: execution.id },
-        data: { status: 'waiting_reply', currentNodeId: currentNode.id },
+        data: {
+          status: 'waiting_reply',
+          currentNodeId: currentNode.id,
+          ...(lastPoll ? { context: { ...ctx, lastPoll } as object } : {}),
+        },
       });
       await funnelQueue.add(
         'step-funnel',
@@ -946,6 +961,7 @@ export async function stepFunnelExecution(
       ? currentNode.data.choices.map((c) => renderMessageTemplate(String(c), templateVars))
       : [];
     const mode = String(currentNode.data.buttonMode || 'poll');
+    let lastPoll: Record<string, unknown> | undefined;
 
     if (mode === 'text_menu') {
       await provider.sendText(instance.apiToken, {
@@ -953,19 +969,33 @@ export async function stepFunnelExecution(
         text: formatMenuFallbackText(text, choices),
       });
     } else {
-      await provider.sendMenu(instance.apiToken, {
+      const sent = await provider.sendMenu(instance.apiToken, {
         to: execution.contact.phone,
         type: mode === 'native_buttons' ? 'button' : 'poll',
         text,
         choices,
       });
+      if (mode !== 'native_buttons') {
+        lastPoll = {
+          messageId: sent?.messageId,
+          messageSecret: sent?.messageSecret,
+          creatorJid:
+            sent?.creatorJid ||
+            (instance.phoneNumber ? `${instance.phoneNumber.replace(/\D/g, '')}@s.whatsapp.net` : undefined),
+          choices,
+        };
+      }
     }
 
     if (currentNode.data.waitForReply || choices.length > 0) {
       const timeoutSeconds = Number(currentNode.data.timeoutSeconds || 7200);
       await prisma.funnelExecution.update({
         where: { id: execution.id },
-        data: { status: 'waiting_reply', currentNodeId: currentNode.id },
+        data: {
+          status: 'waiting_reply',
+          currentNodeId: currentNode.id,
+          ...(lastPoll ? { context: { ...ctx, lastPoll } as object } : {}),
+        },
       });
       await funnelQueue.add(
         'step-funnel',

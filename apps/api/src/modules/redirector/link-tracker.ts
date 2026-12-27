@@ -116,7 +116,7 @@ export function verifyTrackedLinkToken(
 const BASE62_ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
 const SHORT_CODE_REGEX = /^[0-9A-Za-z_-]{4,24}$/;
 const PREVIEW_BOT_REGEX =
-  /whatsapp\/|facebookexternalhit|facebot|slackbot|telegrambot|twitterbot|discordbot|linkedinbot|meta-externalagent/i;
+  /whatsapp\/|facebookexternalhit|facebot|slackbot|telegrambot|twitterbot|discordbot|linkedinbot|meta-externalagent|^node(\/|\s|$)|undici/i;
 
 export function generateShortCode(length = 7): string {
   let out = '';

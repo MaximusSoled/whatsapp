@@ -125,6 +125,27 @@ export async function instancesRoutes(app: FastifyInstance) {
     }
   });
 
+  app.post('/api/instances/:id/sync-webhook', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const instance = await prisma.instance.findUnique({ where: { id } });
+    if (!instance) {
+      return reply.code(404).send({ error: 'Instância não encontrada' });
+    }
+    if (instance.provider !== 'evolution') {
+      return reply.code(400).send({ error: 'Sincronização de webhook disponível apenas para Evolution API' });
+    }
+    try {
+      const { EvolutionProvider } = await import('../../providers/evolution.provider.js');
+      const result = await new EvolutionProvider().syncWebhook(instance.apiToken);
+      return { ok: true, events: result.events };
+    } catch (err) {
+      request.log.error({ err, instanceId: id }, 'Failed to sync Evolution webhook');
+      return reply.code(502).send({
+        error: err instanceof Error ? err.message : 'Erro ao sincronizar webhook',
+      });
+    }
+  });
+
   app.get('/api/instances/:id/status', async (request, reply) => {
     const { id } = request.params as { id: string };
     const instance = await prisma.instance.findUnique({ where: { id } });
