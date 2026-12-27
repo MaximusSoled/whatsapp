@@ -14,6 +14,8 @@ import {
   Upload,
   Square,
   MessageSquare,
+  Link2,
+  QrCode,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import { MediaUploadField } from '@/components/campaigns/MediaUploadField';
@@ -284,7 +286,11 @@ export function FunnelBlockInspector({
                               ? 'Vídeo'
                               : item.kind === 'file'
                                 ? 'PDF / Documento'
-                                : 'Pausa (digitando)'}
+                                : item.kind === 'link'
+                                  ? 'Link rastreado'
+                                  : item.kind === 'pix'
+                                    ? 'Chave PIX (2 msgs)'
+                                    : 'Pausa (digitando)'}
                     </span>
                     <div className="flex items-center gap-0.5">
                       <button
@@ -353,6 +359,89 @@ export function FunnelBlockInspector({
                         className="w-16 rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1 text-center text-xs text-zinc-100"
                       />
                       <span className="text-zinc-400">segundos</span>
+                    </div>
+                  )}
+
+                  {item.kind === 'link' && (
+                    <div className="space-y-2 text-xs">
+                      <input
+                        type="text"
+                        value={item.label || ''}
+                        onChange={(e) => updateContentStep(item.id, { label: e.target.value })}
+                        placeholder="Rótulo (ex.: form-diagnostico, pagina-oferta)"
+                        className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
+                      />
+                      <input
+                        type="url"
+                        value={item.url || ''}
+                        onChange={(e) => updateContentStep(item.id, { url: e.target.value })}
+                        placeholder="https://destino.com/..."
+                        className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
+                      />
+                      <input
+                        type="text"
+                        value={item.text || ''}
+                        onChange={(e) => updateContentStep(item.id, { text: e.target.value })}
+                        placeholder="Texto antes do link (opcional)"
+                        className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
+                      />
+                      <p className="text-[10px] text-zinc-500">
+                        Cada lead recebe uma URL única que registra clique, data e aciona o gatilho &ldquo;Clicou no Link&rdquo;.
+                      </p>
+                    </div>
+                  )}
+
+                  {item.kind === 'pix' && (
+                    <div className="space-y-2 text-xs">
+                      <select
+                        value={item.pixKeyType || 'email'}
+                        onChange={(e) =>
+                          updateContentStep(item.id, {
+                            pixKeyType: e.target.value as ContentStepItem['pixKeyType'],
+                          })
+                        }
+                        className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
+                      >
+                        <option value="email">E-mail</option>
+                        <option value="cpf">CPF</option>
+                        <option value="cnpj">CNPJ</option>
+                        <option value="phone">Telefone / Celular</option>
+                        <option value="random">Chave Aleatória</option>
+                        <option value="copia_cola">PIX Copia e Cola (dinâmico)</option>
+                      </select>
+                      <input
+                        type="text"
+                        value={item.pixKey || ''}
+                        onChange={(e) => updateContentStep(item.id, { pixKey: e.target.value })}
+                        placeholder="Chave PIX ou {{pix_copia_cola}}"
+                        className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 font-mono text-[11px] text-zinc-100"
+                      />
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <input
+                          type="text"
+                          value={item.pixName || ''}
+                          onChange={(e) => updateContentStep(item.id, { pixName: e.target.value })}
+                          placeholder="Recebedor"
+                          className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
+                        />
+                        <input
+                          type="text"
+                          value={item.pixAmount || ''}
+                          onChange={(e) => updateContentStep(item.id, { pixAmount: e.target.value })}
+                          placeholder="Valor (ex.: R$ 297)"
+                          className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
+                        />
+                      </div>
+                      <input
+                        type="text"
+                        value={item.text || ''}
+                        onChange={(e) => updateContentStep(item.id, { text: e.target.value })}
+                        placeholder="Introdução (opcional)"
+                        className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
+                      />
+                      <p className="text-[10px] text-zinc-500">
+                        Envia 2 mensagens compatíveis com iOS/Android/Web: resumo + chave isolada para copiar em 1 toque.
+                      </p>
                     </div>
                   )}
 
@@ -438,7 +527,7 @@ export function FunnelBlockInspector({
             </div>
 
             {/* Add Step Buttons */}
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-4 gap-1.5">
               {(
                 [
                   { kind: 'text', label: 'Texto', icon: MessageSquare },
@@ -446,6 +535,8 @@ export function FunnelBlockInspector({
                   { kind: 'image', label: 'Imagem', icon: ImageIcon },
                   { kind: 'video', label: 'Vídeo', icon: Video },
                   { kind: 'file', label: 'PDF', icon: FileText },
+                  { kind: 'link', label: 'Link', icon: Link2 },
+                  { kind: 'pix', label: 'PIX', icon: QrCode },
                   { kind: 'delay', label: 'Pausa', icon: Clock },
                 ] as const
               ).map(({ kind, label, icon: Icon }) => (
@@ -781,6 +872,10 @@ export function FunnelBlockInspector({
                 { label: '7 dias', s: 7 * 86400, u: 'd' as const },
                 { label: '14 dias', s: 14 * 86400, u: 'd' as const },
                 { label: '30 dias', s: 30 * 86400, u: 'd' as const },
+                { label: '60 dias', s: 60 * 86400, u: 'd' as const },
+                { label: '90 dias', s: 90 * 86400, u: 'd' as const },
+                { label: '180 dias', s: 180 * 86400, u: 'd' as const },
+                { label: '365 dias', s: 365 * 86400, u: 'd' as const },
               ].map((preset) => (
                 <button
                   key={preset.label}
@@ -1556,6 +1651,18 @@ export function FunnelBlockInspector({
       {/* WEBHOOK */}
       {data.nodeType === 'webhook' && (
         <div className="space-y-3 rounded-xl border border-zinc-800 bg-[#09090b] p-3">
+          <div>
+            <label className="text-[11px] font-medium text-zinc-400">
+              Nome do evento (opcional)
+            </label>
+            <input
+              type="text"
+              value={String(data.webhookEvent || '')}
+              onChange={(e) => onUpdateData('webhookEvent', e.target.value)}
+              placeholder="Ex: pix_enviado, lead_qualificado, reativacao_180d"
+              className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
+            />
+          </div>
           <div>
             <label className="text-[11px] font-medium text-zinc-400">URL de destino (HTTPS)</label>
             <input

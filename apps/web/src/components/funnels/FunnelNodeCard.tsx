@@ -22,17 +22,24 @@ import {
   AlertCircle,
   Users,
   OctagonX,
+  QrCode,
 } from 'lucide-react';
 import { formatDurationPtBr, TRIGGER_MAP } from './funnel-catalog';
 
 export interface ContentStepItem {
   id: string;
-  kind: 'text' | 'ptt' | 'image' | 'video' | 'file' | 'delay' | 'menu';
+  kind: 'text' | 'ptt' | 'image' | 'video' | 'file' | 'delay' | 'menu' | 'link' | 'pix';
   text?: string;
   fileUrl?: string;
   fileName?: string;
   seconds?: number;
   choices?: string[];
+  label?: string;
+  url?: string;
+  pixKey?: string;
+  pixKeyType?: 'cpf' | 'cnpj' | 'email' | 'phone' | 'random' | 'copia_cola';
+  pixName?: string;
+  pixAmount?: string;
 }
 
 export interface CustomNodeData extends Record<string, unknown> {
@@ -370,6 +377,39 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
                   <div className="flex items-center gap-1.5 px-1 text-[10.5px] font-medium text-[#25d366]">
                     <span className="h-1.5 w-1.5 rounded-full bg-[#25d366]" />
                     digitando... ({item.seconds || 3}s)
+                  </div>
+                )}
+                {item.kind === 'link' && (
+                  <div className="ml-3 rounded-lg rounded-tr-none bg-[#005c4b] p-2 text-[#e9edef] shadow-sm">
+                    {item.text && (
+                      <p className="mb-1.5 line-clamp-2 text-[11px] leading-snug">{item.text}</p>
+                    )}
+                    <div className="flex items-center gap-2 rounded-md bg-[#025144] px-2.5 py-1.5 text-[10.5px] text-sky-300">
+                      <Link2 className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate font-medium">
+                        {item.label || item.url || 'Link rastreado'}
+                      </span>
+                    </div>
+                  </div>
+                )}
+                {item.kind === 'pix' && (
+                  <div className="ml-3 space-y-1">
+                    <div className="rounded-lg rounded-tr-none bg-[#005c4b] p-2 text-[#e9edef] shadow-sm">
+                      <div className="flex items-center gap-1.5 text-[10.5px] font-semibold text-emerald-300">
+                        <QrCode className="h-3.5 w-3.5 shrink-0" />
+                        <span>PIX{item.pixAmount ? ` • ${item.pixAmount}` : ''}</span>
+                      </div>
+                      {item.pixName && (
+                        <p className="mt-0.5 truncate text-[10.5px] text-zinc-200">
+                          {item.pixName}
+                        </p>
+                      )}
+                    </div>
+                    <div className="rounded-lg rounded-tr-none bg-[#005c4b]/90 px-2.5 py-1 font-mono text-[10px] text-emerald-200">
+                      <span className="block truncate">
+                        {item.pixKey || '{{pix_copia_cola}}'}
+                      </span>
+                    </div>
                   </div>
                 )}
               </div>

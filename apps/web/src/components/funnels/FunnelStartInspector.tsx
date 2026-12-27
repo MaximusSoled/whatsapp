@@ -294,6 +294,25 @@ export function FunnelStartInspector({
           </div>
         )}
 
+        {/* Link Clicked Config */}
+        {triggerType === 'link_clicked' && (
+          <div className="space-y-1">
+            <label className="text-[11px] font-medium text-zinc-400">
+              Rótulo do link (opcional)
+            </label>
+            <input
+              type="text"
+              value={triggerKey}
+              onChange={(e) => onChangeTriggerKey(e.target.value)}
+              placeholder="Ex: form-diagnostico, pagina-oferta"
+              className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-2 text-xs text-zinc-100 placeholder:text-zinc-600"
+            />
+            <p className="text-[10px] text-zinc-500">
+              Deixe vazio para disparar em qualquer link rastreado (separe múltiplos por vírgula).
+            </p>
+          </div>
+        )}
+
         {/* Lead Score Threshold Config */}
         {triggerType === 'lead_score_threshold' && (
           <div className="space-y-1">

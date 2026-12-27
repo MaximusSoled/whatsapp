@@ -7,6 +7,11 @@ import {
   pickRandomizerHandle,
   resolveNextNodeId,
 } from './funnel-engine.js';
+import {
+  formatPixMessages,
+  signTrackedLinkUrl,
+  verifyTrackedLinkToken,
+} from '../redirector/link-tracker.js';
 
 describe('FunnelEngine', () => {
   it('routes condition node to true or false handle based on replyText', () => {
@@ -37,6 +42,95 @@ describe('FunnelEngine', () => {
     assert.equal(resolveNextNodeId(waitNode, onlyTimeout, 'oi', 'replied'), null);
     assert.equal(resolveNextNodeId(waitNode, onlyReplied, 'oi', 'replied'), 'node_replied');
     assert.equal(resolveNextNodeId(waitNode, onlyTimeout, undefined, 'timeout'), 'node_timeout');
+  });
+
+  it('does not cross-route condition true/false branches when matching handle is missing (NO-07)', () => {
+    const condNode = { id: 'c1', type: 'condition', data: { expectedReply: 'sim' } };
+    const onlyTrue = [{ sourceNodeId: 'c1', targetNodeId: 'yes', sourceHandle: 'true' }];
+    assert.equal(resolveNextNodeId(condNode, onlyTrue, 'nao', undefined, false), null);
+    assert.equal(resolveNextNodeId(condNode, onlyTrue, 'sim', undefined, true), 'yes');
+  });
+
+  it('evaluates clicked_link and replied_ever behavioral rules without lead score', () => {
+    const contact = {
+      name: 'Carlos',
+      tags: [],
+      customFields: {
+        clickedLinks: [{ label: 'form-diagnostico', url: 'https://zap.fluxohub.tech/p/demo', at: '2026-12-27T00:00:00Z' }],
+        lastClickedLink: 'form-diagnostico',
+        lastReplyText: 'Quero saber o valor',
+        lastReplyAt: '2026-12-27T01:00:00Z',
+      },
+    };
+
+    assert.equal(
+      evaluateConditionNode(
+        { id: 'c1', type: 'condition', data: { rules: [{ field: 'clicked_link', operator: 'contains', value: 'form-diagnostico' }] } },
+        contact,
+        {},
+      ),
+      true,
+    );
+    assert.equal(
+      evaluateConditionNode(
+        { id: 'c2', type: 'condition', data: { rules: [{ field: 'clicked_link', operator: 'not_contains', value: 'checkout-anual' }] } },
+        contact,
+        {},
+      ),
+      true,
+    );
+    assert.equal(
+      evaluateConditionNode(
+        { id: 'c3', type: 'condition', data: { rules: [{ field: 'replied_ever', operator: 'is_true' }] } },
+        contact,
+        {},
+      ),
+      true,
+    );
+    assert.equal(
+      evaluateConditionNode(
+        { id: 'c4', type: 'condition', data: { rules: [{ field: 'replied_ever', operator: 'is_true' }] } },
+        { tags: [], customFields: {} },
+        {},
+      ),
+      false,
+    );
+  });
+
+  it('signs and verifies HMAC tracked links and rejects tampering or javascript URLs', () => {
+    const secret = 'test-secret-key-for-hmac-unit-tests';
+    const url = signTrackedLinkUrl(
+      { u: 'https://zap.fluxohub.tech/p/pesquisa-meteorico-maximus', c: 'c-123', l: 'form-diagnostico', f: 'f-1' },
+      { secret, baseUrl: 'https://zap.fluxohub.tech' },
+    );
+    const parsed = new URL(url);
+    const t = parsed.searchParams.get('t') || '';
+    const s = parsed.searchParams.get('s') || '';
+    const verified = verifyTrackedLinkToken(t, s, secret);
+    assert.ok(verified);
+    assert.equal(verified?.c, 'c-123');
+    assert.equal(verified?.l, 'form-diagnostico');
+    assert.equal(verifyTrackedLinkToken(t, 'tampered_sig', secret), null);
+    assert.equal(verifyTrackedLinkToken(t, s, 'other-secret'), null);
+
+    const jsUrl = signTrackedLinkUrl({ u: 'javascript:alert(1)' }, { secret, baseUrl: 'https://zap.fluxohub.tech' });
+    assert.equal(jsUrl.includes('/api/track-link'), false);
+  });
+
+  it('formats Evolution v2-safe 2-message PIX instructions with isolated copy key', () => {
+    const res = formatPixMessages(
+      {
+        pixKeyType: 'email',
+        pixKey: 'pagamentos@exemplo.com',
+        pixName: 'Maximus Ltda',
+        pixAmount: 'R$ 297,00',
+      },
+      (tpl) => tpl,
+    );
+    assert.match(res.header, /Maximus Ltda/);
+    assert.match(res.header, /R\$ 297,00/);
+    assert.match(res.header, /E-mail/);
+    assert.equal(res.copyKey, 'pagamentos@exemplo.com');
   });
 
   it('evaluates rich purchase, LTV, CRM stage, UTM, and AND/OR rules', () => {

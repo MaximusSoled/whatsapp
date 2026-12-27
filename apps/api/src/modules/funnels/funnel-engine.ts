@@ -160,6 +160,36 @@ export function evaluateConditionNode(
       return r.operator === 'is_false' ? !completed : completed;
     }
 
+    if (r.field === 'clicked_link') {
+      const clicks = Array.isArray(custom.clickedLinks)
+        ? (custom.clickedLinks as Array<{ label?: string; url?: string }>)
+        : [];
+      const lastLabel = String(custom.lastClickedLink || '').toLowerCase();
+      const lastUrl = String(custom.lastClickedUrl || '').toLowerCase();
+      const hasAny = clicks.length > 0 || Boolean(lastLabel || lastUrl);
+      if (r.operator === 'is_true') return hasAny;
+      if (r.operator === 'is_false') return !hasAny;
+      if (!val) return r.operator === 'not_contains' ? true : hasAny;
+      const matched =
+        lastLabel === val ||
+        lastLabel.includes(val) ||
+        lastUrl.includes(val) ||
+        clicks.some((c) => {
+          const lbl = String(c?.label || '').toLowerCase();
+          const u = String(c?.url || '').toLowerCase();
+          return r.operator === 'equals' ? lbl === val || u === val : lbl.includes(val) || u.includes(val);
+        });
+      return r.operator === 'not_contains' || r.operator === 'not_equals' ? !matched : matched;
+    }
+
+    if (r.field === 'replied_ever') {
+      const replied = Boolean(
+        String(replyText ?? ctx.lastReply ?? custom.lastReplyText ?? '').trim() ||
+          custom.lastReplyAt,
+      );
+      return r.operator === 'is_false' ? !replied : replied;
+    }
+
     if (r.field === 'lead_score') {
       const score = Number(contact.leadScore ?? custom.leadScore ?? 0);
       const target = Number(String(r.value || '').replace(',', '.'));
@@ -313,14 +343,14 @@ export function resolveNextNodeId(
           );
     const branchHandle = matched ? 'true' : 'false';
     const branchEdge = outgoing.find((e) => e.sourceHandle === branchHandle);
-    if (branchEdge) return branchEdge.targetNodeId;
+    return branchEdge ? branchEdge.targetNodeId : null;
   }
 
   if (currentNode.type === 'randomizer') {
     const split = Number(currentNode.data.splitPercent ?? 50);
     const handle = pickRandomizerHandle(split);
     const branchEdge = outgoing.find((e) => e.sourceHandle === handle);
-    if (branchEdge) return branchEdge.targetNodeId;
+    return branchEdge ? branchEdge.targetNodeId : null;
   }
 
   return outgoing[0].targetNodeId;
@@ -443,7 +473,12 @@ export async function triggerFunnelsByEvent(
   if (funnels.length === 0) return 0;
 
   const normalizedMatch = (matchKey || '').trim().toLowerCase();
-  const dedupeWindowMs = triggerType === 'lead_score_threshold' ? 7 * 24 * 3600_000 : 30_000;
+  const dedupeWindowMs =
+    triggerType === 'lead_score_threshold'
+      ? 7 * 24 * 3600_000
+      : triggerType === 'link_clicked'
+        ? 60_000
+        : 30_000;
   const dedupeSince = new Date(Date.now() - dedupeWindowMs);
   let triggered = 0;
 
@@ -604,28 +639,30 @@ export async function stepFunnelExecution(
       return;
     }
 
+    const cleanReplyVal = incomingReply.trim();
     const saveToField = String(currentNode.data.saveToField || '').trim();
-    if (saveToField) {
-      const cleanVal = incomingReply.trim();
-      if (saveToField === 'name') {
-        await prisma.contact.update({
-          where: { id: execution.contact.id },
-          data: { name: cleanVal },
-        });
-      } else if (saveToField === 'email') {
-        await prisma.contact.update({
-          where: { id: execution.contact.id },
-          data: { email: cleanVal },
-        });
-      } else {
-        const key = saveToField.replace(/^customFields\./, '');
-        const curCustom = asRecord(execution.contact.customFields);
-        await prisma.contact.update({
-          where: { id: execution.contact.id },
-          data: { customFields: { ...curCustom, [key]: cleanVal } as object },
-        });
-      }
+    const curCustom = asRecord(execution.contact.customFields);
+    const nextCustom: Record<string, unknown> = {
+      ...curCustom,
+      lastReplyText: cleanReplyVal.slice(0, 500),
+      lastReplyAt: new Date().toISOString(),
+    };
+    const contactUpdate: Record<string, unknown> = {
+      customFields: nextCustom as object,
+      lastEventAt: new Date(),
+    };
+    if (saveToField === 'name') {
+      contactUpdate.name = cleanReplyVal;
+    } else if (saveToField === 'email') {
+      contactUpdate.email = cleanReplyVal;
+    } else if (saveToField) {
+      const key = saveToField.replace(/^customFields\./, '');
+      nextCustom[key] = cleanReplyVal;
     }
+    await prisma.contact.update({
+      where: { id: execution.contact.id },
+      data: contactUpdate,
+    });
 
     const hasChoices =
       Array.isArray(currentNode.data.choices) && currentNode.data.choices.length > 0;
@@ -771,6 +808,41 @@ export async function stepFunnelExecution(
       if (kind === 'text') {
         const text = renderMessageTemplate(String(item.text || ''), templateVars);
         await provider.sendText(instance.apiToken, { to: execution.contact.phone, text });
+      } else if (kind === 'link') {
+        const { signTrackedLinkUrl } = await import('../redirector/link-tracker.js');
+        const rawDest = renderMessageTemplate(String(item.url || '').trim(), templateVars);
+        if (rawDest) {
+          const label = renderMessageTemplate(String(item.label || rawDest), templateVars).trim();
+          const trackedUrl = signTrackedLinkUrl({
+            u: rawDest,
+            c: execution.contact.id,
+            l: label,
+            f: execution.funnelId,
+            e: execution.id,
+          });
+          const intro = item.text
+            ? renderMessageTemplate(String(item.text), templateVars).trim()
+            : '';
+          const msg = intro ? `${intro}\n\n${trackedUrl}` : trackedUrl;
+          await provider.sendText(instance.apiToken, { to: execution.contact.phone, text: msg });
+        }
+      } else if (kind === 'pix') {
+        const { formatPixMessages } = await import('../redirector/link-tracker.js');
+        const { header, copyKey } = formatPixMessages(
+          {
+            pixKey: item.pixKey ? String(item.pixKey) : undefined,
+            pixKeyType: item.pixKeyType ? String(item.pixKeyType) : undefined,
+            pixName: item.pixName ? String(item.pixName) : undefined,
+            pixAmount: item.pixAmount ? String(item.pixAmount) : undefined,
+            text: item.text ? String(item.text) : undefined,
+          },
+          (tpl) => renderMessageTemplate(tpl, templateVars),
+        );
+        if (copyKey) {
+          await provider.sendText(instance.apiToken, { to: execution.contact.phone, text: header });
+          await new Promise((r) => setTimeout(r, 900));
+          await provider.sendText(instance.apiToken, { to: execution.contact.phone, text: copyKey });
+        }
       } else if (
         kind === 'audio' ||
         kind === 'ptt' ||
@@ -1111,9 +1183,17 @@ export async function stepFunnelExecution(
           method: 'POST',
           headers,
           body: JSON.stringify({
+            eventName: String(currentNode.data.webhookEvent || currentNode.data.label || 'funnel_webhook'),
             funnelId: execution.funnelId,
             funnelName: execution.funnel.name,
             executionId: execution.id,
+            nodeId: currentNode.id,
+            nodeLabel: currentNode.data.label || undefined,
+            lastReply: ctx.lastReply ?? custom.lastReplyText ?? undefined,
+            lastClickedLink: custom.lastClickedLink ?? undefined,
+            lastClickedAt: custom.lastClickedAt ?? undefined,
+            clickedLinks: Array.isArray(custom.clickedLinks) ? custom.clickedLinks.slice(0, 15) : [],
+            surveyCompleted: Boolean(custom.surveyResponses || custom.lastSurveyAt),
             contact: {
               id: execution.contact.id,
               phone: execution.contact.phone,

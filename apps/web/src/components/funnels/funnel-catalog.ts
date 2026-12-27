@@ -125,6 +125,13 @@ export const TRIGGER_CATALOG: readonly TriggerCatalogItem[] = [
     unlockedVariables: ['{{lead_score}}', '{{temperatura}}', '{{resumo_pesquisa}}'],
   },
   {
+    id: 'link_clicked',
+    label: 'Clicou no Link',
+    shortDesc: 'Dispara quando o lead clica em um link rastreado enviado no fluxo.',
+    category: 'crm',
+    badgeClass: 'border-sky-500/30 bg-sky-500/15 text-sky-300',
+  },
+  {
     id: 'lead_score_threshold',
     label: 'Lead Score atingido',
     shortDesc: 'Dispara quando o lead atinge ou ultrapassa uma pontuação mínima.',
@@ -312,6 +319,10 @@ export function formatDurationPtBr(seconds?: number): string {
     return `${hrs}h`;
   }
   const days = Number((s / 86400).toFixed(1));
+  if (days >= 365 && days % 365 === 0) {
+    const years = days / 365;
+    return `${days} dias (${years} ano${years === 1 ? '' : 's'})`;
+  }
   return `${days} dia${days === 1 ? '' : 's'}`;
 }
 

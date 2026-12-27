@@ -587,6 +587,16 @@ export default function FunnelEditorPage() {
             newMsgs.push({ from: 'bot', text: `[Áudio PTT: ${item.fileName || 'gravado'}]` });
           } else if (item.kind === 'image') {
             newMsgs.push({ from: 'bot', text: `[Imagem: ${item.text || item.fileName || 'anexo'}]` });
+          } else if (item.kind === 'link') {
+            newMsgs.push({
+              from: 'bot',
+              text: `${item.text ? `${resolveSimTemplate(item.text, simContext)}\n` : ''}[Link rastreado: ${item.label || item.url || 'link'}]`,
+            });
+          } else if (item.kind === 'pix') {
+            newMsgs.push({
+              from: 'bot',
+              text: `[PIX ${item.pixAmount || ''}${item.pixName ? ` — ${item.pixName}` : ''}]\nChave isolada: ${resolveSimTemplate(item.pixKey || '{{pix_copia_cola}}', simContext)}`,
+            });
           }
         }
         if (Array.isArray(d.choices) && d.choices.length > 0) {

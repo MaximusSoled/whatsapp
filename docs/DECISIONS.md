@@ -3,7 +3,7 @@
 > Documento vivo de decisões de produto, UX/UI, arquitetura e restrições definidas pelo dono do projeto.
 > **Todo agente ou desenvolvedor DEVE ler este arquivo antes de sugerir ou executar qualquer alteração.**
 >
-> **Última atualização:** 2026-12-25
+> **Última atualização:** 2026-12-27
 
 ---
 
@@ -19,7 +19,7 @@
 | **NO-06** | **NÃO abrir o menu lateral direito automaticamente ao carregar o editor de fluxos** | Ele só deve abrir quando o usuário clicar em um card (ou no botão *Testar* / ícone de toggle). |
 | **NO-07** | **NÃO fazer fallback silencioso entre `replied` e `timeout` em `resolveNextNodeId`** | Se um handle específico não estiver conectado, retornar `null` — nunca rotear lead silencioso pelo caminho oposto. |
 | **NO-08** | **NÃO fazer alterações destrutivas no Prisma** | Migrations sempre aditivas; preferir reaproveitar campos JSON quando fizer sentido sem migration. |
-| **NO-09** | **NÃO alterar, pausar ou apagar campanhas/funis reais do usuário sem pedido explícito** | Preservar `Meteórico Maximus 21D`, `Jornada X1 90 Dias — Interativa & Score`, `tete`, etc. |
+| **NO-09** | **NÃO alterar, pausar ou apagar campanhas/funis reais do usuário sem pedido explícito** | Preservar `Meteórico Maximus 21D`, `Jornada X1 90 Dias — Interativa & Score`, `Jornada Anual X1 (365D) — Interativa, Links & PIX`, `tete`, etc. |
 | **NO-10** | **NÃO imprimir ou expor credenciais, tokens ou senhas** | Variáveis como `ZAP_ADMIN_EMAIL` / `ZAP_ADMIN_PASSWORD` e tokens em `/opt/antigravity/tokens` nunca devem aparecer em logs ou chat. |
 | **NO-11** | **NÃO remover ou quebrar endpoints `/api/external/*`** | Usados por integrações externas. |
 | **NO-12** | **NÃO encher a UI de abas/formulários manuais burocráticos** | Simplificar a experiência mantendo o motor de automação poderoso para casos complexos. |
@@ -38,7 +38,7 @@
 - **MUST-05:** Bolinha verde padrão de saída (`source`) fica posicionada no **topo** do card (`!top-6`), para nunca sobrepor `Respondeu` e `Sem resposta` quando **"Aguardar resposta"** estiver marcado.
 - **MUST-06:** Clicar com o **botão direito** em qualquer linha de conexão abre menu de contexto com opção **"Desconectar"** (além de `interactionWidth={24}`).
 - **MUST-07:** Paleta de blocos deve manter a opção **"Fim do Fluxo"** (`end`), sem handle de saída, com encerramento imediato no backend (`completeFunnelExecution`) e no simulador.
-- **MUST-08:** Suportar jornadas longas (até 90 dias+): `stepCount` de segurança `>= 250`, atalhos de espera (`3d`, `7d`, `14d`, `30d`), preview de `add_lead_score` / `set_temperature` nos cards CRM e simulador com `guard >= 80`.
+- **MUST-08:** Suportar jornadas longas (até 365 dias / 1 ano): `stepCount` de segurança `>= 250`, atalhos de espera (`3d`, `7d`, `14d`, `30d`, `60d`, `90d`, `180d`, `365d`), preview de `add_lead_score` / `set_temperature` nos cards CRM e simulador com `guard >= 80`.
 
 ### Lead Score, Pesquisas & Disparos 1x1
 - **MUST-09:** Pesquisas públicas (`/p/[slug]`) vinculadas ao WhatsApp do lead com **Lead Score 360°** e temperatura (`hot`/`warm`/`cold`) integrados ao CRM, filtros do disparador 1x1 e gatilhos/condições/ações dos funis.
@@ -49,6 +49,7 @@
 - **MUST-12:** Toda mudança enviada para `main` deve passar por `typecheck`, testes da API, `next build`, GitHub Actions (`CI Quality & Security Gate` + `Deploy ZapLaunch to Hostinger VPS`) e smoke checks em `https://api.fluxohub.tech/health` e `https://zap.fluxohub.tech/login`.
 - **MUST-13:** Usar o agente **`decisions-guardian`** (`.agents/decisions-guardian.md`) como padrão para auditar o pedido do usuário + a proposta da IA contra este documento antes de executar ou sugerir alterações, corrigindo qualquer violação (`NO-XX`/`MUST-XX`) e atualizando este arquivo quando o usuário definir ou alterar regras.
 - **MUST-14:** Suportar menção de todos (**`@todos` / `mentionAll`**) nas automações de grupo de lançamento (agendamentos de campanha e `group_action` no funil), usando **exclusivamente** o campo oficial `mentionsEveryOne: true` na Evolution API v2 (somente em grupos `@g.us`), nunca enviando `mentions: 'all'` (`NO-03`).
+- **MUST-15:** Links rastreados por lead via `GET /api/track-link` (assinatura HMAC com subchave derivada de `jwtSecret`, validação estrita de destino `http`/`https`, registro em `LeadEvent` `link_click` e `customFields.clickedLinks`, gatilho `link_clicked` com dedupe de 60s, condições `clicked_link` e `replied_ever`) + bloco `pix` no padrão seguro de 2 mensagens para Evolution API v2 (contexto + chave isolada para cópia em 1 toque). Formulários internos (`/p/[slug]`) são confirmados via `survey_completed`; formulários externos exigem webhook/callback para confirmar envio (link rastreado confirma clique + horário + histórico).
 
 ---
 
@@ -75,6 +76,7 @@
 | `c9c4cf4` | Drawer sempre aberto, bolinhas sobrepostas, sem desconectar linha, sem bloco fim | `inspectorOpen: false`, `onPaneClick`, botão `X`, handle verde em `!top-6`, menu direito `Desconectar` e bloco `end`. |
 | `922825c` | `timeout` cruzando para `replied` + limite de 100 passos | `resolveNextNodeId` retorna `null` se handle exato não existir; `stepCount` -> `250`; simulador -> `80`. |
 | `46e1340` | Disparos sem objetivo, origem ou rastreio de interação | Metadados em `messagePayload` + cruzamento `LeadEvent` (`message_received`) + modal de detalhes. |
+| `2026-12-27` | Fallback silencioso para `outgoing[0]` em `condition`/`randomizer` quando handle alvo não está conectado (`NO-07`) | `resolveNextNodeId` retorna `null` em vez de rotear pelo primeiro edge arbitrário. |
 
 ---
 
