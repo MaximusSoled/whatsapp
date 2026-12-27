@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { isAllowedMediaRef } from '../../lib/media-resolver.js';
 import { prisma } from '../../lib/prisma.js';
 import { authenticate } from '../auth/auth.guard.js';
+import { resolveRequestProject } from '../projects/project-context.js';
 import { schedulerQueue } from '../../queues/queues.js';
 
 const mediaRefSchema = z
@@ -95,8 +96,15 @@ async function replaceScheduleJob(scheduleId: string, delayMs: number) {
 export async function schedulerRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate);
 
-  app.get('/api/campaigns/:campaignId/schedules', async (request) => {
+  app.get('/api/campaigns/:campaignId/schedules', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
     const { campaignId } = request.params as { campaignId: string };
+    const campaign = await prisma.campaign.findFirst({
+      where: { id: campaignId, projectId: project.id },
+      select: { id: true },
+    });
+    if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
     const schedules = await prisma.scheduledAction.findMany({
       where: { campaignId },
       orderBy: { scheduledFor: 'asc' },
@@ -105,11 +113,13 @@ export async function schedulerRoutes(app: FastifyInstance) {
   });
 
   app.post('/api/schedules', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
     const parsed = createScheduleSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
 
-    const campaign = await prisma.campaign.findUnique({
-      where: { id: parsed.data.campaignId },
+    const campaign = await prisma.campaign.findFirst({
+      where: { id: parsed.data.campaignId, projectId: project.id },
       select: { id: true },
     });
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
@@ -142,11 +152,15 @@ export async function schedulerRoutes(app: FastifyInstance) {
   });
 
   app.patch('/api/schedules/:id', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
     const { id } = request.params as { id: string };
     const parsed = updateScheduleSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
 
-    const existing = await prisma.scheduledAction.findUnique({ where: { id } });
+    const existing = await prisma.scheduledAction.findFirst({
+      where: { id, campaign: { projectId: project.id } },
+    });
     if (!existing) return reply.code(404).send({ error: 'Agendamento não encontrado' });
     if (existing.status !== 'pending' && existing.status !== 'failed') {
       return reply.code(409).send({ error: 'Apenas agendamentos pendentes ou com falha podem ser editados.' });
@@ -187,8 +201,12 @@ export async function schedulerRoutes(app: FastifyInstance) {
   });
 
   app.post('/api/schedules/:id/run-now', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
     const { id } = request.params as { id: string };
-    const existing = await prisma.scheduledAction.findUnique({ where: { id } });
+    const existing = await prisma.scheduledAction.findFirst({
+      where: { id, campaign: { projectId: project.id } },
+    });
     if (!existing) return reply.code(404).send({ error: 'Agendamento não encontrado' });
     if (existing.status === 'processing') {
       return reply.code(409).send({ error: 'Esta ação já está em execução.' });
@@ -215,12 +233,16 @@ export async function schedulerRoutes(app: FastifyInstance) {
   });
 
   app.post('/api/schedules/:id/duplicate', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
     const { id } = request.params as { id: string };
     const body = (request.body && typeof request.body === 'object' ? request.body : {}) as {
       offsetHours?: number;
       offsetDays?: number;
     };
-    const existing = await prisma.scheduledAction.findUnique({ where: { id } });
+    const existing = await prisma.scheduledAction.findFirst({
+      where: { id, campaign: { projectId: project.id } },
+    });
     if (!existing) return reply.code(404).send({ error: 'Agendamento não encontrado' });
 
     const prevPayload =
@@ -258,6 +280,8 @@ export async function schedulerRoutes(app: FastifyInstance) {
   });
 
   app.post('/api/campaigns/:campaignId/schedules/bulk', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
     const { campaignId } = request.params as { campaignId: string };
     const bulkSchema = z.object({
       items: z
@@ -275,8 +299,8 @@ export async function schedulerRoutes(app: FastifyInstance) {
     const parsed = bulkSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
 
-    const campaign = await prisma.campaign.findUnique({
-      where: { id: campaignId },
+    const campaign = await prisma.campaign.findFirst({
+      where: { id: campaignId, projectId: project.id },
       select: { id: true },
     });
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
@@ -305,12 +329,20 @@ export async function schedulerRoutes(app: FastifyInstance) {
   });
 
   app.post('/api/campaigns/:campaignId/schedules/shift', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
     const { campaignId } = request.params as { campaignId: string };
     const shiftSchema = z.object({
       offsetMinutes: z.number().int().min(-60 * 24 * 90).max(60 * 24 * 90),
     });
     const parsed = shiftSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+
+    const campaign = await prisma.campaign.findFirst({
+      where: { id: campaignId, projectId: project.id },
+      select: { id: true },
+    });
+    if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
 
     const pending = await prisma.scheduledAction.findMany({
       where: { campaignId, status: 'pending' },
@@ -333,8 +365,12 @@ export async function schedulerRoutes(app: FastifyInstance) {
   });
 
   app.post('/api/schedules/:id/retry', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
     const { id } = request.params as { id: string };
-    const existing = await prisma.scheduledAction.findUnique({ where: { id } });
+    const existing = await prisma.scheduledAction.findFirst({
+      where: { id, campaign: { projectId: project.id } },
+    });
     if (!existing) return reply.code(404).send({ error: 'Agendamento não encontrado' });
 
     const prevPayload =
@@ -368,12 +404,14 @@ export async function schedulerRoutes(app: FastifyInstance) {
   });
 
   app.post('/api/campaigns/:campaignId/playbook', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
     const { campaignId } = request.params as { campaignId: string };
     const parsed = playbookSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
 
-    const campaign = await prisma.campaign.findUnique({
-      where: { id: campaignId },
+    const campaign = await prisma.campaign.findFirst({
+      where: { id: campaignId, projectId: project.id },
       select: { id: true, name: true },
     });
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
@@ -849,8 +887,12 @@ export async function schedulerRoutes(app: FastifyInstance) {
   });
 
   app.delete('/api/schedules/:id', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
     const { id } = request.params as { id: string };
-    const existing = await prisma.scheduledAction.findUnique({ where: { id } });
+    const existing = await prisma.scheduledAction.findFirst({
+      where: { id, campaign: { projectId: project.id } },
+    });
     if (!existing) return reply.code(404).send({ error: 'Agendamento não encontrado' });
 
     const job = await schedulerQueue.getJob(`sched_${id}`).catch(() => null);

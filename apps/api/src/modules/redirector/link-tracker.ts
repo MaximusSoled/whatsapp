@@ -148,7 +148,7 @@ export function isLinkPreviewBot(userAgent?: string): boolean {
  */
 export async function createShortTrackedLinkUrl(
   payload: TrackedLinkPayload,
-  opts?: { baseUrl?: string; secret?: string },
+  opts?: { baseUrl?: string; secret?: string; projectId?: string | null },
 ): Promise<string> {
   const cleanUrl = payload.u.trim();
   if (!isSafeRedirectDestination(cleanUrl)) {
@@ -163,6 +163,7 @@ export async function createShortTrackedLinkUrl(
       await prisma.shortLink.create({
         data: {
           code,
+          projectId: opts?.projectId || null,
           url: cleanUrl,
           contactId: payload.c || null,
           label,

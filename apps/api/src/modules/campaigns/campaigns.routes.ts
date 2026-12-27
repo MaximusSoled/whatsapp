@@ -15,6 +15,7 @@ import {
   collectAllCampaignAdminPhones,
   requestAutoProvisionIfNeeded,
 } from './auto-provision.service.js';
+import { filterInstanceIdsForProject, resolveRequestProject } from '../projects/project-context.js';
 
 const httpUrlSchema = z.string().url().refine(isValidHttpUrl, 'Apenas URLs http:// ou https:// são permitidas');
 const mediaRefSchema = z
@@ -112,8 +113,12 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 export async function campaignsRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate);
 
-  app.get('/api/campaigns', async () => {
+  app.get('/api/campaigns', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const campaigns = await prisma.campaign.findMany({
+      where: { projectId: project.id },
       orderBy: { createdAt: 'desc' },
       include: {
         instance: { select: { id: true, name: true, status: true, phoneNumber: true } },
@@ -143,10 +148,13 @@ export async function campaignsRoutes(app: FastifyInstance) {
   });
 
   app.get('/api/campaigns/:id', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
     const [campaign, linkedFunnels, availableFunnels] = await Promise.all([
-      prisma.campaign.findUnique({
-        where: { id },
+      prisma.campaign.findFirst({
+        where: { id, projectId: project.id },
         include: {
           instance: { select: { id: true, name: true, status: true, phoneNumber: true } },
           groups: { orderBy: { sortOrder: 'asc' } },
@@ -155,11 +163,14 @@ export async function campaignsRoutes(app: FastifyInstance) {
         },
       }),
       prisma.funnel.findMany({
-        where: { campaignId: id },
+        where: { campaignId: id, projectId: project.id },
         select: { id: true, name: true, triggerType: true, active: true },
       }),
       prisma.funnel.findMany({
-        where: { triggerType: { in: ['group_join', 'group_leave', 'manual', 'welcome'] } },
+        where: {
+          projectId: project.id,
+          triggerType: { in: ['group_join', 'group_leave', 'manual', 'welcome'] },
+        },
         select: { id: true, name: true, triggerType: true, campaignId: true, active: true },
         orderBy: { updatedAt: 'desc' },
       }),
@@ -170,9 +181,12 @@ export async function campaignsRoutes(app: FastifyInstance) {
   });
 
   app.get('/api/campaigns/:id/analytics', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
-    const campaign = await prisma.campaign.findUnique({
-      where: { id },
+    const campaign = await prisma.campaign.findFirst({
+      where: { id, projectId: project.id },
       include: { groups: true, redirectLinks: true },
     });
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
@@ -298,6 +312,9 @@ export async function campaignsRoutes(app: FastifyInstance) {
   });
 
   app.post('/api/campaigns', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const parsed = createCampaignSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
 
@@ -326,21 +343,35 @@ export async function campaignsRoutes(app: FastifyInstance) {
       return reply.code(409).send({ error: `O endereço "${generatedSlug}" já está em uso por outro lançamento.` });
     }
 
-    const primaryInst = await prisma.instance.findUnique({
-      where: { id: instanceId },
+    const primaryInst = await prisma.instance.findFirst({
+      where: { id: instanceId, projectId: project.id },
       select: { id: true, phoneNumber: true },
     });
     if (!primaryInst) {
-      return reply.code(404).send({ error: 'Instância principal não encontrada.' });
+      return reply.code(404).send({ error: 'Instância principal não encontrada neste cliente/projeto.' });
+    }
+
+    if (autoProvisionConfig?.backupInstanceIds?.length) {
+      const { foreign } = await filterInstanceIdsForProject(
+        autoProvisionConfig.backupInstanceIds,
+        project.id,
+      );
+      if (foreign.length > 0) {
+        return reply.code(400).send({
+          error: 'Um ou mais chips reservas selecionados não pertencem a este cliente/projeto.',
+        });
+      }
     }
 
     const adminPhonesForWhitelist = await collectAllCampaignAdminPhones({
+      projectId: project.id,
       instance: primaryInst,
       autoProvisionConfig,
     });
 
     const campaign = await prisma.campaign.create({
       data: {
+        projectId: project.id,
         name,
         instanceId,
         maxMembersPerGroup,
@@ -371,12 +402,15 @@ export async function campaignsRoutes(app: FastifyInstance) {
   });
 
   app.patch('/api/campaigns/:id', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
     const parsed = updateCampaignSettingsSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
 
-    const existing = await prisma.campaign.findUnique({
-      where: { id },
+    const existing = await prisma.campaign.findFirst({
+      where: { id, projectId: project.id },
       include: {
         redirectLinks: true,
         instance: { select: { id: true, phoneNumber: true } },
@@ -397,17 +431,35 @@ export async function campaignsRoutes(app: FastifyInstance) {
       }
     }
 
+    let nextPrimaryInstance = existing.instance;
+    if (campaignFields.instanceId !== undefined && campaignFields.instanceId !== existing.instanceId) {
+      const candidate = await prisma.instance.findFirst({
+        where: { id: campaignFields.instanceId, projectId: project.id },
+        select: { id: true, phoneNumber: true },
+      });
+      if (!candidate) {
+        return reply.code(400).send({ error: 'Instância principal não encontrada neste cliente/projeto.' });
+      }
+      nextPrimaryInstance = candidate;
+    }
+
+    if (campaignFields.autoProvisionConfig?.backupInstanceIds?.length) {
+      const { foreign } = await filterInstanceIdsForProject(
+        campaignFields.autoProvisionConfig.backupInstanceIds,
+        project.id,
+      );
+      if (foreign.length > 0) {
+        return reply.code(400).send({
+          error: 'Um ou mais chips reservas selecionados não pertencem a este cliente/projeto.',
+        });
+      }
+    }
+
     // Automatically whitelist explicit admin/backup phones so Guardian never kicks them
     if (campaignFields.autoProvisionConfig !== undefined) {
-      const targetInstance =
-        campaignFields.instanceId && campaignFields.instanceId !== existing.instanceId
-          ? (await prisma.instance.findUnique({
-              where: { id: campaignFields.instanceId },
-              select: { id: true, phoneNumber: true },
-            })) || existing.instance
-          : existing.instance;
       const adminPhones = await collectAllCampaignAdminPhones({
-        instance: targetInstance,
+        projectId: project.id,
+        instance: nextPrimaryInstance,
         autoProvisionConfig: campaignFields.autoProvisionConfig,
       });
       const baseWhitelist = campaignFields.whitelistPhones ?? existing.whitelistPhones ?? [];
@@ -466,23 +518,33 @@ export async function campaignsRoutes(app: FastifyInstance) {
   });
 
   app.put('/api/campaigns/:id/funnel-links', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
     const parsed = funnelLinksSchema.safeParse(request.body || {});
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
 
-    const campaign = await prisma.campaign.findUnique({ where: { id }, select: { id: true } });
+    const campaign = await prisma.campaign.findFirst({
+      where: { id, projectId: project.id },
+      select: { id: true },
+    });
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
 
     const { joinFunnelId, leaveFunnelId } = parsed.data;
 
     if (joinFunnelId !== undefined) {
+      if (joinFunnelId) {
+        const target = await prisma.funnel.findFirst({
+          where: { id: joinFunnelId, projectId: project.id },
+        });
+        if (!target) return reply.code(404).send({ error: 'Funil de entrada não encontrado' });
+      }
       await prisma.funnel.updateMany({
-        where: { campaignId: id, triggerType: 'group_join' },
+        where: { campaignId: id, projectId: project.id, triggerType: 'group_join' },
         data: { campaignId: null },
       });
       if (joinFunnelId) {
-        const target = await prisma.funnel.findUnique({ where: { id: joinFunnelId } });
-        if (!target) return reply.code(404).send({ error: 'Funil de entrada não encontrado' });
         await prisma.funnel.update({
           where: { id: joinFunnelId },
           data: { campaignId: id, triggerType: 'group_join' },
@@ -491,13 +553,17 @@ export async function campaignsRoutes(app: FastifyInstance) {
     }
 
     if (leaveFunnelId !== undefined) {
+      if (leaveFunnelId) {
+        const target = await prisma.funnel.findFirst({
+          where: { id: leaveFunnelId, projectId: project.id },
+        });
+        if (!target) return reply.code(404).send({ error: 'Funil de saída não encontrado' });
+      }
       await prisma.funnel.updateMany({
-        where: { campaignId: id, triggerType: 'group_leave' },
+        where: { campaignId: id, projectId: project.id, triggerType: 'group_leave' },
         data: { campaignId: null },
       });
       if (leaveFunnelId) {
-        const target = await prisma.funnel.findUnique({ where: { id: leaveFunnelId } });
-        if (!target) return reply.code(404).send({ error: 'Funil de saída não encontrado' });
         await prisma.funnel.update({
           where: { id: leaveFunnelId },
           data: { campaignId: id, triggerType: 'group_leave' },
@@ -506,19 +572,22 @@ export async function campaignsRoutes(app: FastifyInstance) {
     }
 
     const linkedFunnels = await prisma.funnel.findMany({
-      where: { campaignId: id },
+      where: { campaignId: id, projectId: project.id },
       select: { id: true, name: true, triggerType: true, active: true },
     });
     return { linkedFunnels };
   });
 
   app.post('/api/campaigns/:id/groups/batch', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
     const parsed = batchCreateGroupsSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
 
-    const campaign = await prisma.campaign.findUnique({
-      where: { id },
+    const campaign = await prisma.campaign.findFirst({
+      where: { id, projectId: project.id },
       include: { instance: true, groups: { select: { sortOrder: true } } },
     });
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
@@ -557,6 +626,9 @@ export async function campaignsRoutes(app: FastifyInstance) {
   });
 
   app.post('/api/campaigns/:id/groups/batch-action', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
     const parsed = batchActionSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
@@ -565,7 +637,7 @@ export async function campaignsRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'Envie uma imagem válida ou informe uma URL http(s) de foto.' });
     }
 
-    const campaign = await prisma.campaign.findUnique({ where: { id } });
+    const campaign = await prisma.campaign.findFirst({ where: { id, projectId: project.id } });
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
 
     await groupOpsQueue.add('batch-update-groups', {
@@ -578,12 +650,15 @@ export async function campaignsRoutes(app: FastifyInstance) {
   });
 
   app.post('/api/campaigns/:id/groups/reorder', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
     const parsed = reorderGroupsSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
 
-    const campaign = await prisma.campaign.findUnique({
-      where: { id },
+    const campaign = await prisma.campaign.findFirst({
+      where: { id, projectId: project.id },
       include: { groups: { select: { id: true } }, redirectLinks: { select: { slug: true } } },
     });
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
@@ -611,12 +686,15 @@ export async function campaignsRoutes(app: FastifyInstance) {
   });
 
   app.patch('/api/campaigns/:id/groups/:groupId', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id, groupId } = request.params as { id: string; groupId: string };
     const parsed = updateSingleGroupSchema.safeParse(request.body || {});
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
 
     const group = await prisma.whatsappGroup.findFirst({
-      where: { id: groupId, campaignId: id },
+      where: { id: groupId, campaignId: id, campaign: { projectId: project.id } },
       include: { campaign: { include: { instance: true, redirectLinks: true } } },
     });
     if (!group) return reply.code(404).send({ error: 'Grupo não encontrado nesta campanha.' });
@@ -663,9 +741,12 @@ export async function campaignsRoutes(app: FastifyInstance) {
   });
 
   app.delete('/api/campaigns/:id/groups/:groupId', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id, groupId } = request.params as { id: string; groupId: string };
     const group = await prisma.whatsappGroup.findFirst({
-      where: { id: groupId, campaignId: id },
+      where: { id: groupId, campaignId: id, campaign: { projectId: project.id } },
       include: { campaign: { include: { redirectLinks: { select: { slug: true } } } } },
     });
     if (!group) return reply.code(404).send({ error: 'Grupo não encontrado nesta campanha.' });
@@ -679,10 +760,13 @@ export async function campaignsRoutes(app: FastifyInstance) {
   });
 
   app.post('/api/campaigns/:id/groups/import', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
     const body = (request.body ?? {}) as { groupJids?: string[] };
-    const campaign = await prisma.campaign.findUnique({
-      where: { id },
+    const campaign = await prisma.campaign.findFirst({
+      where: { id, projectId: project.id },
       include: { instance: true, groups: true, redirectLinks: true },
     });
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
@@ -738,9 +822,12 @@ export async function campaignsRoutes(app: FastifyInstance) {
   });
 
   app.post('/api/campaigns/:id/groups/sync', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
-    const campaign = await prisma.campaign.findUnique({
-      where: { id },
+    const campaign = await prisma.campaign.findFirst({
+      where: { id, projectId: project.id },
       include: { instance: true, groups: true, redirectLinks: true },
     });
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
@@ -774,9 +861,12 @@ export async function campaignsRoutes(app: FastifyInstance) {
   });
 
   app.get('/api/campaigns/:id/export-contacts', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
-    const campaign = await prisma.campaign.findUnique({
-      where: { id },
+    const campaign = await prisma.campaign.findFirst({
+      where: { id, projectId: project.id },
       include: { instance: true, groups: { orderBy: { sortOrder: 'asc' } } },
     });
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
@@ -804,9 +894,12 @@ export async function campaignsRoutes(app: FastifyInstance) {
   });
 
   app.get('/api/campaigns/:id/duplicates', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
-    const campaign = await prisma.campaign.findUnique({
-      where: { id },
+    const campaign = await prisma.campaign.findFirst({
+      where: { id, projectId: project.id },
       include: { instance: true, groups: { orderBy: { sortOrder: 'asc' } } },
     });
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
@@ -833,6 +926,9 @@ export async function campaignsRoutes(app: FastifyInstance) {
   });
 
   app.post('/api/campaigns/:id/duplicates/remove', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
     const parsed = removeDuplicateSchema.safeParse(request.body || {});
     if (!parsed.success) {
@@ -840,8 +936,8 @@ export async function campaignsRoutes(app: FastifyInstance) {
     }
     const { phone, groupJid } = parsed.data;
 
-    const campaign = await prisma.campaign.findUnique({
-      where: { id },
+    const campaign = await prisma.campaign.findFirst({
+      where: { id, projectId: project.id },
       include: { instance: true, groups: { select: { groupJid: true } } },
     });
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
@@ -863,9 +959,12 @@ export async function campaignsRoutes(app: FastifyInstance) {
   });
 
   app.post('/api/campaigns/:id/duplicates/remove-all', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
-    const campaign = await prisma.campaign.findUnique({
-      where: { id },
+    const campaign = await prisma.campaign.findFirst({
+      where: { id, projectId: project.id },
       include: { instance: true, groups: { orderBy: { sortOrder: 'asc' } } },
     });
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
@@ -898,11 +997,20 @@ export async function campaignsRoutes(app: FastifyInstance) {
   });
 
   app.patch('/api/campaigns/:id/lists', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
     const parsed = updateListsSchema.safeParse(request.body || {});
     if (!parsed.success) {
       return reply.code(400).send({ error: parsed.error.flatten() });
     }
+    const existing = await prisma.campaign.findFirst({
+      where: { id, projectId: project.id },
+      select: { id: true },
+    });
+    if (!existing) return reply.code(404).send({ error: 'Campanha não encontrada' });
+
     const { whitelistPhones, blacklistPhones, antiSpamEnabled } = parsed.data;
     const normList = (list: string[]) =>
       Array.from(new Set(list.map((p) => p.replace(/\D/g, '')).filter((p) => p.length >= 10)));
@@ -918,9 +1026,12 @@ export async function campaignsRoutes(app: FastifyInstance) {
   });
 
   app.delete('/api/campaigns/:id', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
-    const existing = await prisma.campaign.findUnique({
-      where: { id },
+    const existing = await prisma.campaign.findFirst({
+      where: { id, projectId: project.id },
       include: { redirectLinks: true },
     });
     if (!existing) return reply.code(404).send({ error: 'Campanha não encontrada' });

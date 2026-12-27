@@ -5,6 +5,7 @@ import { getProvider } from '../../providers/provider.factory.js';
 import { EvolutionProvider } from '../../providers/evolution.provider.js';
 import { authenticate } from '../auth/auth.guard.js';
 import { refreshRedirectCache } from '../redirector/redirector.service.js';
+import { resolveRequestProject } from '../projects/project-context.js';
 
 const createInstanceSchema = z.object({
   name: z.string().min(2).max(80),
@@ -20,8 +21,12 @@ const connectSchema = z.object({
 export async function instancesRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate);
 
-  app.get('/api/instances', async () => {
+  app.get('/api/instances', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const instances = await prisma.instance.findMany({
+      where: { projectId: project.id },
       orderBy: { createdAt: 'desc' },
       select: {
         id: true,
@@ -38,7 +43,10 @@ export async function instancesRoutes(app: FastifyInstance) {
     return { instances };
   });
 
-  app.get('/api/instances/debug/polls', async () => {
+  app.get('/api/instances/debug/polls', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { redis } = await import('../../lib/redis.js');
     const raw = await redis.lrange('debug:evolution:poll_events', 0, 19).catch(() => [] as string[]);
     const events = raw
@@ -54,6 +62,9 @@ export async function instancesRoutes(app: FastifyInstance) {
   });
 
   app.post('/api/instances', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const parsed = createInstanceSchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.code(400).send({ error: parsed.error.flatten() });
@@ -86,6 +97,7 @@ export async function instancesRoutes(app: FastifyInstance) {
 
     const instance = await prisma.instance.create({
       data: {
+        projectId: project.id,
         name,
         provider,
         externalId,
@@ -109,11 +121,14 @@ export async function instancesRoutes(app: FastifyInstance) {
   });
 
   app.post('/api/instances/:id/connect', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
     const parsed = connectSchema.safeParse(request.body ?? {});
     const phone = parsed.success ? parsed.data.phone : undefined;
 
-    const instance = await prisma.instance.findUnique({ where: { id } });
+    const instance = await prisma.instance.findFirst({ where: { id, projectId: project.id } });
     if (!instance) {
       return reply.code(404).send({ error: 'Instância não encontrada' });
     }
@@ -141,8 +156,11 @@ export async function instancesRoutes(app: FastifyInstance) {
   });
 
   app.post('/api/instances/:id/sync-webhook', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
-    const instance = await prisma.instance.findUnique({ where: { id } });
+    const instance = await prisma.instance.findFirst({ where: { id, projectId: project.id } });
     if (!instance) {
       return reply.code(404).send({ error: 'Instância não encontrada' });
     }
@@ -162,8 +180,11 @@ export async function instancesRoutes(app: FastifyInstance) {
   });
 
   app.get('/api/instances/:id/status', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
-    const instance = await prisma.instance.findUnique({ where: { id } });
+    const instance = await prisma.instance.findFirst({ where: { id, projectId: project.id } });
     if (!instance) {
       return reply.code(404).send({ error: 'Instância não encontrada' });
     }
@@ -191,9 +212,12 @@ export async function instancesRoutes(app: FastifyInstance) {
   });
 
   app.delete('/api/instances/:id', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
-    const instance = await prisma.instance.findUnique({
-      where: { id },
+    const instance = await prisma.instance.findFirst({
+      where: { id, projectId: project.id },
       include: { campaigns: { select: { redirectLinks: { select: { slug: true } } } } },
     });
     if (!instance) {
@@ -207,8 +231,11 @@ export async function instancesRoutes(app: FastifyInstance) {
   });
 
   app.get('/api/instances/:id/groups', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
-    const instance = await prisma.instance.findUnique({ where: { id } });
+    const instance = await prisma.instance.findFirst({ where: { id, projectId: project.id } });
     if (!instance) {
       return reply.code(404).send({ error: 'Instância não encontrada' });
     }
@@ -229,8 +256,11 @@ export async function instancesRoutes(app: FastifyInstance) {
   });
 
   app.get('/api/instances/:id/contacts', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
-    const instance = await prisma.instance.findUnique({ where: { id } });
+    const instance = await prisma.instance.findFirst({ where: { id, projectId: project.id } });
     if (!instance) {
       return reply.code(404).send({ error: 'Instância não encontrada' });
     }
@@ -251,8 +281,11 @@ export async function instancesRoutes(app: FastifyInstance) {
   });
 
   app.get('/api/instances/:id/groups/:groupJid/participants', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id, groupJid } = request.params as { id: string; groupJid: string };
-    const instance = await prisma.instance.findUnique({ where: { id } });
+    const instance = await prisma.instance.findFirst({ where: { id, projectId: project.id } });
     if (!instance) {
       return reply.code(404).send({ error: 'Instância não encontrada' });
     }

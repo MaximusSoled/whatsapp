@@ -62,7 +62,7 @@ export async function uazapiWebhookRoutes(app: FastifyInstance) {
 
     const registeredInstance = await prisma.instance.findFirst({
       where: { apiToken: token, provider: 'uazapi' },
-      select: { id: true, phoneNumber: true },
+      select: { id: true, phoneNumber: true, projectId: true },
     });
 
     if (!registeredInstance) {
@@ -183,7 +183,13 @@ export async function uazapiWebhookRoutes(app: FastifyInstance) {
             const existing = await findContactByBrPhone(phone);
             const contact =
               existing ||
-              (await prisma.contact.create({ data: { phone, origin: 'whatsapp_group' } }));
+              (await prisma.contact.create({
+                data: {
+                  phone,
+                  origin: 'whatsapp_group',
+                  projectId: dbGroup?.campaign.projectId ?? registeredInstance.projectId ?? undefined,
+                },
+              }));
             for (const f of matchingFunnels) {
               await startFunnelExecution(f.id, contact.id, registeredInstance.id).catch(() => {});
             }
@@ -289,6 +295,7 @@ export async function uazapiWebhookRoutes(app: FastifyInstance) {
             })
           : await prisma.contact.create({
               data: {
+                projectId: registeredInstance.projectId ?? undefined,
                 phone,
                 name: body.message.senderName,
                 origin: msgTracking.utmSource ? 'whatsapp_utm_msg' : 'whatsapp_direct',

@@ -27,6 +27,8 @@ import { leadsRoutes } from './modules/leads/leads.routes.js';
 import { uploadsRoutes } from './modules/uploads/uploads.routes.js';
 import { externalRoutes } from './modules/external/external.routes.js';
 import { followupsRoutes } from './modules/external/followups.routes.js';
+import { projectsRoutes } from './modules/projects/projects.routes.js';
+import { ensureDefaultProjectAndBackfill } from './modules/projects/project-context.js';
 
 const env = validateRuntimeEnv();
 
@@ -163,6 +165,7 @@ await app.register(leadsRoutes);
 await app.register(uploadsRoutes);
 await app.register(externalRoutes);
 await app.register(followupsRoutes);
+await app.register(projectsRoutes);
 
 let shuttingDown = false;
 async function gracefulShutdown(signal: string) {
@@ -182,6 +185,9 @@ process.on('SIGTERM', () => void gracefulShutdown('SIGTERM'));
 process.on('SIGINT', () => void gracefulShutdown('SIGINT'));
 
 try {
+  await ensureDefaultProjectAndBackfill().catch((err) => {
+    app.log.warn({ err }, 'Project bootstrap deferred (table may still be migrating)');
+  });
   await app.listen({ port: env.port, host: '0.0.0.0' });
 } catch (err) {
   app.log.error(err);

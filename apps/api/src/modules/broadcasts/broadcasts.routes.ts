@@ -4,6 +4,10 @@ import { prisma } from '../../lib/prisma.js';
 import { findContactByBrPhone, normalizeBrPhone } from '../../lib/phone-utils.js';
 import { authenticate } from '../auth/auth.guard.js';
 import { blastQueue } from '../../queues/queues.js';
+import { filterInstanceIdsForProject, resolveRequestProject } from '../projects/project-context.js';
+
+const FOREIGN_PHONE_CONFLICT_MSG =
+  'Este telefone já está cadastrado em outro cliente/projeto. Na Fase 1, o número de WhatsApp é único globalmente.';
 
 const createBroadcastSchema = z.object({
   name: z.string().min(2).max(100),
@@ -35,16 +39,26 @@ const createBroadcastSchema = z.object({
 export async function broadcastsRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate);
 
-  app.get('/api/broadcasts', async () => {
+  app.get('/api/broadcasts', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const broadcasts = await prisma.broadcast.findMany({
+      where: { projectId: project.id },
       orderBy: { createdAt: 'desc' },
       include: {
         _count: { select: { items: true } },
       },
     });
 
+    const broadcastIds = broadcasts.map((b) => b.id);
+    if (broadcastIds.length === 0) {
+      return { broadcasts: [] };
+    }
+
     const stats = await prisma.broadcastItem.groupBy({
       by: ['broadcastId', 'status'],
+      where: { broadcastId: { in: broadcastIds } },
       _count: { _all: true },
     });
 
@@ -66,7 +80,7 @@ export async function broadcastsRoutes(app: FastifyInstance) {
     }
 
     const sentItems = await prisma.broadcastItem.findMany({
-      where: { status: 'sent', sentAt: { not: null } },
+      where: { broadcastId: { in: broadcastIds }, status: 'sent', sentAt: { not: null } },
       select: { broadcastId: true, contactId: true, sentAt: true },
     });
 
@@ -121,9 +135,12 @@ export async function broadcastsRoutes(app: FastifyInstance) {
   });
 
   app.get('/api/broadcasts/:id', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
-    const broadcast = await prisma.broadcast.findUnique({
-      where: { id },
+    const broadcast = await prisma.broadcast.findFirst({
+      where: { id, projectId: project.id },
       include: {
         items: {
           take: 300,
@@ -179,7 +196,7 @@ export async function broadcastsRoutes(app: FastifyInstance) {
     const funnelStatusByContact = new Map<string, string>();
     if (funnelId && contactIds.length > 0) {
       const execs = await prisma.funnelExecution.findMany({
-        where: { funnelId, contactId: { in: contactIds } },
+        where: { funnelId, funnel: { projectId: project.id }, contactId: { in: contactIds } },
         orderBy: { updatedAt: 'desc' },
         select: { contactId: true, status: true },
       });
@@ -232,11 +249,32 @@ export async function broadcastsRoutes(app: FastifyInstance) {
   });
 
   app.post('/api/broadcasts', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const parsed = createBroadcastSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
 
     const { name, minDelaySec, maxDelaySec, scheduledFor, instanceIds, contacts, messagePayload } =
       parsed.data;
+
+    const uniqueInstanceIds = Array.from(new Set(instanceIds));
+    const { foreign: foreignInstances } = await filterInstanceIdsForProject(uniqueInstanceIds, project.id);
+    if (foreignInstances.length > 0) {
+      return reply.code(400).send({
+        error: 'Uma ou mais instâncias/chips selecionadas não pertencem a este cliente/projeto.',
+      });
+    }
+
+    if (messagePayload.funnelId) {
+      const funnel = await prisma.funnel.findFirst({
+        where: { id: messagePayload.funnelId, projectId: project.id },
+        select: { id: true },
+      });
+      if (!funnel) {
+        return reply.code(404).send({ error: 'Funil selecionado não encontrado neste cliente/projeto.' });
+      }
+    }
 
     const seenPhones = new Set<string>();
     const validContacts: Array<{ cleanPhone: string; name?: string }> = [];
@@ -251,8 +289,41 @@ export async function broadcastsRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'Nenhum contato com telefone válido (mínimo 10 dígitos).' });
     }
 
+    const resolvedContacts: Array<{ id: string }> = [];
+    for (const { cleanPhone, name: contactName } of validContacts) {
+      const existing = await findContactByBrPhone(cleanPhone);
+      if (existing) {
+        if (existing.projectId && existing.projectId !== project.id) {
+          return reply.code(409).send({ error: FOREIGN_PHONE_CONFLICT_MSG });
+        }
+        const updated = await prisma.contact.update({
+          where: { id: existing.id },
+          data: {
+            ...(!existing.projectId ? { projectId: project.id } : {}),
+            ...(contactName && !existing.name ? { name: contactName } : {}),
+          },
+          select: { id: true },
+        });
+        resolvedContacts.push(updated);
+      } else {
+        try {
+          const created = await prisma.contact.create({
+            data: { projectId: project.id, phone: cleanPhone, name: contactName },
+            select: { id: true },
+          });
+          resolvedContacts.push(created);
+        } catch (err) {
+          if ((err as { code?: string })?.code === 'P2002') {
+            return reply.code(409).send({ error: FOREIGN_PHONE_CONFLICT_MSG });
+          }
+          throw err;
+        }
+      }
+    }
+
     const broadcast = await prisma.broadcast.create({
       data: {
+        projectId: project.id,
         name,
         status: 'draft',
         minDelaySec,
@@ -262,25 +333,13 @@ export async function broadcastsRoutes(app: FastifyInstance) {
       },
     });
 
-    for (let i = 0; i < validContacts.length; i++) {
-      const { cleanPhone, name: contactName } = validContacts[i];
-
-      const existing = await findContactByBrPhone(cleanPhone);
-      const contact = existing
-        ? await prisma.contact.update({
-            where: { id: existing.id },
-            data: { ...(contactName && !existing.name ? { name: contactName } : {}) },
-          })
-        : await prisma.contact.create({
-            data: { phone: cleanPhone, name: contactName },
-          });
-
-      const assignedInstanceId = instanceIds[i % instanceIds.length];
+    for (let i = 0; i < resolvedContacts.length; i++) {
+      const assignedInstanceId = uniqueInstanceIds[i % uniqueInstanceIds.length];
 
       await prisma.broadcastItem.create({
         data: {
           broadcastId: broadcast.id,
-          contactId: contact.id,
+          contactId: resolvedContacts[i].id,
           instanceId: assignedInstanceId,
           status: 'queued',
         },
@@ -291,8 +350,11 @@ export async function broadcastsRoutes(app: FastifyInstance) {
   });
 
   app.post('/api/broadcasts/:id/start', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
-    const broadcast = await prisma.broadcast.findUnique({ where: { id } });
+    const broadcast = await prisma.broadcast.findFirst({ where: { id, projectId: project.id } });
     if (!broadcast) return reply.code(404).send({ error: 'Disparo não encontrado' });
 
     if (broadcast.status === 'running' || broadcast.status === 'scheduled') {
@@ -319,8 +381,11 @@ export async function broadcastsRoutes(app: FastifyInstance) {
   });
 
   app.post('/api/broadcasts/:id/pause', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
-    const broadcast = await prisma.broadcast.findUnique({ where: { id } });
+    const broadcast = await prisma.broadcast.findFirst({ where: { id, projectId: project.id } });
     if (!broadcast) return reply.code(404).send({ error: 'Disparo não encontrado' });
 
     await prisma.broadcast.update({ where: { id }, data: { status: 'paused' } });
@@ -328,8 +393,11 @@ export async function broadcastsRoutes(app: FastifyInstance) {
   });
 
   app.delete('/api/broadcasts/:id', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
-    const existing = await prisma.broadcast.findUnique({ where: { id } });
+    const existing = await prisma.broadcast.findFirst({ where: { id, projectId: project.id } });
     if (!existing) return reply.code(404).send({ error: 'Disparo não encontrado' });
     await prisma.broadcast.delete({ where: { id } });
     return { ok: true };

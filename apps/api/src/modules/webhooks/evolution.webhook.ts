@@ -124,7 +124,7 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
 
     const registeredInstance = await prisma.instance.findFirst({
       where: { apiToken: instanceName, provider: 'evolution' },
-      select: { id: true, apiToken: true, phoneNumber: true },
+      select: { id: true, apiToken: true, phoneNumber: true, projectId: true },
     });
 
     if (!registeredInstance) {
@@ -247,7 +247,13 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
             const existing = await findContactByBrPhone(normPhone);
             const contact =
               existing ||
-              (await prisma.contact.create({ data: { phone: normPhone, origin: 'whatsapp_group' } }));
+              (await prisma.contact.create({
+                data: {
+                  phone: normPhone,
+                  origin: 'whatsapp_group',
+                  projectId: dbGroup?.campaign.projectId ?? registeredInstance.projectId ?? undefined,
+                },
+              }));
             for (const f of matchingFunnels) {
               await startFunnelExecution(f.id, contact.id, inst?.id).catch(() => {});
             }
@@ -683,6 +689,7 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
               })
             : await prisma.contact.create({
                 data: {
+                  projectId: registeredInstance.projectId ?? undefined,
                   phone,
                   name: data.pushName,
                   origin: msgTracking.utmSource ? 'whatsapp_utm_msg' : 'whatsapp_direct',

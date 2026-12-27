@@ -450,7 +450,7 @@ export async function surveyRoutes(app: FastifyInstance) {
 
       const campaign = await prisma.campaign.findUnique({
         where: { surveySlug: slug.toLowerCase() },
-        select: { id: true, name: true, surveyConfig: true },
+        select: { id: true, name: true, surveyConfig: true, projectId: true },
       });
       if (!campaign || !campaign.surveyConfig) {
         return reply.code(404).send({ error: 'Pesquisa não encontrada.' });
@@ -462,7 +462,12 @@ export async function surveyRoutes(app: FastifyInstance) {
 
       try {
         const result = await processSurveySubmission({
-          campaign: { id: campaign.id, name: campaign.name, surveyConfig: config },
+          campaign: {
+            id: campaign.id,
+            name: campaign.name,
+            surveyConfig: config,
+            projectId: campaign.projectId,
+          },
           name: parsed.data.name,
           phone: parsed.data.phone,
           email: parsed.data.email || undefined,
@@ -495,7 +500,7 @@ export async function surveyRoutes(app: FastifyInstance) {
       const { slug } = request.params as { slug: string };
       const campaign = await prisma.campaign.findUnique({
         where: { surveySlug: slug.toLowerCase() },
-        select: { id: true, name: true, surveyConfig: true },
+        select: { id: true, name: true, surveyConfig: true, projectId: true },
       });
       if (!campaign) {
         return reply.code(404).send({ error: 'Campanha / pesquisa não encontrada.' });
@@ -524,7 +529,12 @@ export async function surveyRoutes(app: FastifyInstance) {
 
       try {
         const result = await processSurveySubmission({
-          campaign: { id: campaign.id, name: campaign.name, surveyConfig: config },
+          campaign: {
+            id: campaign.id,
+            name: campaign.name,
+            surveyConfig: config,
+            projectId: campaign.projectId,
+          },
           name: extracted.name,
           phone: extracted.phone,
           email: extracted.email,

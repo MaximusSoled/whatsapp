@@ -1,5 +1,7 @@
 const ENV_API_URL = process.env.NEXT_PUBLIC_API_URL || '';
 
+export const PROJECT_STORAGE_KEY = 'zaplaunch_project_id';
+
 let redirectingToLogin = false;
 
 export function getApiBaseUrl(): string {
@@ -9,17 +11,69 @@ export function getApiBaseUrl(): string {
   return ENV_API_URL;
 }
 
+export function getStoredProjectId(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(PROJECT_STORAGE_KEY);
+    const trimmed = raw?.trim();
+    return trimmed ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredProjectId(id: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const trimmed = id?.trim();
+    if (trimmed) {
+      window.localStorage.setItem(PROJECT_STORAGE_KEY, trimmed);
+    } else {
+      window.localStorage.removeItem(PROJECT_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors (private mode / quota restrictions)
+  }
+}
+
+function shouldSkipProjectHeader(path: string): boolean {
+  const pathname = (path.split('?')[0] ?? path).trim();
+  return (
+    pathname.startsWith('/api/auth/') ||
+    pathname === '/api/projects' ||
+    pathname.startsWith('/api/projects/') ||
+    pathname.startsWith('/api/public/')
+  );
+}
+
 export async function apiFetch<T>(
   path: string,
   options: RequestInit & { timeoutMs?: number } = {},
 ): Promise<T> {
   const { timeoutMs = 30_000, ...fetchOptions } = options;
-  const headers: Record<string, string> = {
-    'X-Requested-With': 'ZapLaunch',
-  };
+  const headers = new Headers(fetchOptions.headers);
 
-  if (fetchOptions.body !== undefined && !(fetchOptions.body instanceof FormData)) {
-    headers['Content-Type'] = 'application/json';
+  if (!headers.has('X-Requested-With')) {
+    headers.set('X-Requested-With', 'ZapLaunch');
+  }
+
+  if (
+    fetchOptions.body !== undefined &&
+    !(fetchOptions.body instanceof FormData) &&
+    !headers.has('Content-Type')
+  ) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  if (
+    typeof window !== 'undefined' &&
+    !shouldSkipProjectHeader(path) &&
+    !headers.has('x-project-id')
+  ) {
+    const activeProjectId = getStoredProjectId();
+    if (activeProjectId) {
+      headers.set('x-project-id', activeProjectId);
+    }
   }
 
   const controller = !fetchOptions.signal ? new AbortController() : null;
@@ -31,10 +85,7 @@ export async function apiFetch<T>(
       ...fetchOptions,
       credentials: 'include',
       signal: fetchOptions.signal ?? controller?.signal,
-      headers: {
-        ...headers,
-        ...fetchOptions.headers,
-      },
+      headers,
     });
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {

@@ -17,52 +17,43 @@ import {
   Plug,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
+import { ProjectProvider, useProject } from '@/components/projects/ProjectContext';
+import { ProjectSwitcher } from '@/components/projects/ProjectSwitcher';
 
-export default function DashboardLayout({ children }: { children: React.ReactNode }) {
+function DashboardShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
+  const { activeProjectId, loading: projectLoading } = useProject();
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [checking, setChecking] = useState(true);
   const [liveRuns, setLiveRuns] = useState(0);
   const [connectedChips, setConnectedChips] = useState<number | null>(null);
 
   useEffect(() => {
+    if (projectLoading) return;
     let active = true;
-    apiFetch('/api/auth/me')
-      .then(() => {
-        if (!active) return;
-        setChecking(false);
-        apiFetch<{
-          summary: { running: number; waitingReply: number; connectedChips?: number };
-        }>('/api/analytics/dashboard')
-          .then((data) => {
-            if (!active || !data) return;
-            setLiveRuns((data.summary?.running || 0) + (data.summary?.waitingReply || 0));
-            setConnectedChips(data.summary?.connectedChips ?? 0);
-          })
-          .catch(() => {
-            // Non-fatal: keep session alive even if sidebar metrics fail transiently
-          });
+    setLiveRuns(0);
+    setConnectedChips(null);
+
+    apiFetch<{
+      summary: { running: number; waitingReply: number; connectedChips?: number };
+    }>('/api/analytics/dashboard')
+      .then((data) => {
+        if (!active || !data) return;
+        setLiveRuns((data.summary?.running || 0) + (data.summary?.waitingReply || 0));
+        setConnectedChips(data.summary?.connectedChips ?? 0);
       })
       .catch(() => {
-        if (active) router.push('/login');
+        // Non-fatal: keep session alive even if sidebar metrics fail transiently
       });
+
     return () => {
       active = false;
     };
-  }, [router]);
+  }, [activeProjectId, projectLoading]);
 
   async function handleLogout() {
     await apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
     router.push('/login');
-  }
-
-  if (checking) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-[#09090b] text-xs text-zinc-500">
-        Carregando seu painel...
-      </div>
-    );
   }
 
   const navLinkClass = (active: boolean) =>
@@ -119,6 +110,10 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           <span className="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 text-[10px] font-medium text-zinc-400">
             PRO
           </span>
+        </div>
+
+        <div className="border-b border-zinc-800/60 px-3 py-2.5">
+          <ProjectSwitcher onSwitch={() => setSidebarOpen(false)} />
         </div>
 
         <nav className="flex-1 space-y-6 overflow-y-auto px-3 py-5">
@@ -266,8 +261,52 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
       {/* Main Content */}
       <main className="min-w-0 flex-1 overflow-x-hidden px-4 pb-10 pt-20 md:px-8 md:pt-8">
-        <div className="mx-auto w-full min-w-0 max-w-[1360px]">{children}</div>
+        {projectLoading ? (
+          <div className="flex min-h-[40vh] items-center justify-center text-xs text-zinc-500">
+            Carregando cliente...
+          </div>
+        ) : (
+          <div
+            key={activeProjectId ?? 'default'}
+            className="mx-auto w-full min-w-0 max-w-[1360px]"
+          >
+            {children}
+          </div>
+        )}
       </main>
     </div>
+  );
+}
+
+export default function DashboardLayout({ children }: { children: React.ReactNode }) {
+  const router = useRouter();
+  const [checking, setChecking] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    apiFetch('/api/auth/me')
+      .then(() => {
+        if (active) setChecking(false);
+      })
+      .catch(() => {
+        if (active) router.push('/login');
+      });
+    return () => {
+      active = false;
+    };
+  }, [router]);
+
+  if (checking) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#09090b] text-xs text-zinc-500">
+        Carregando seu painel...
+      </div>
+    );
+  }
+
+  return (
+    <ProjectProvider>
+      <DashboardShell>{children}</DashboardShell>
+    </ProjectProvider>
   );
 }

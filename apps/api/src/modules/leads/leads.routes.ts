@@ -5,6 +5,7 @@ import { prisma } from '../../lib/prisma.js';
 import { authenticate } from '../auth/auth.guard.js';
 import { startFunnelExecution, triggerFunnelsByEvent } from '../funnels/funnel-engine.js';
 import { extractTrackingParams, trackLeadEvent } from './tracking.service.js';
+import { resolveRequestProject } from '../projects/project-context.js';
 
 const trackEventSchema = z
   .object({
@@ -93,7 +94,10 @@ export async function leadsRoutes(app: FastifyInstance) {
   );
 
   // Protected CRM / Lead 360 endpoints
-  app.get('/api/leads', { preHandler: [authenticate] }, async (request) => {
+  app.get('/api/leads', { preHandler: [authenticate] }, async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const query = request.query as {
       q?: string;
       utmSource?: string;
@@ -106,7 +110,7 @@ export async function leadsRoutes(app: FastifyInstance) {
       limit?: string;
     };
 
-    const andConditions: Prisma.ContactWhereInput[] = [];
+    const andConditions: Prisma.ContactWhereInput[] = [{ projectId: project.id }];
     if (query.q && query.q.trim()) {
       const term = query.q.trim().slice(0, 120);
       andConditions.push({
@@ -138,7 +142,7 @@ export async function leadsRoutes(app: FastifyInstance) {
       andConditions.push({ leadScore: { gte: Math.floor(minScoreNum) } });
     }
 
-    const where: Prisma.ContactWhereInput = andConditions.length > 0 ? { AND: andConditions } : {};
+    const where: Prisma.ContactWhereInput = { AND: andConditions };
 
     const orderBy: Prisma.ContactOrderByWithRelationInput[] =
       query.sort === 'score'
@@ -166,23 +170,30 @@ export async function leadsRoutes(app: FastifyInstance) {
           _count: { select: { events: true, funnelExecutions: true } },
         },
       }),
-      prisma.contact.count(),
-      prisma.contact.count({
-        where: { OR: [{ utmSource: { not: null } }, { fbclid: { not: null } }, { gclid: { not: null } }] },
-      }),
-      prisma.contact.count({ where: { ltvCents: { gt: 0 } } }),
-      prisma.contact.count({ where: { tags: { has: 'respondeu-pesquisa' } } }),
+      prisma.contact.count({ where: { projectId: project.id } }),
       prisma.contact.count({
         where: {
+          projectId: project.id,
+          OR: [{ utmSource: { not: null } }, { fbclid: { not: null } }, { gclid: { not: null } }],
+        },
+      }),
+      prisma.contact.count({ where: { projectId: project.id, ltvCents: { gt: 0 } } }),
+      prisma.contact.count({ where: { projectId: project.id, tags: { has: 'respondeu-pesquisa' } } }),
+      prisma.contact.count({
+        where: {
+          projectId: project.id,
           OR: [
             { tags: { has: 'lead-quente' } },
             { customFields: { path: ['leadTemperature'], equals: 'hot' } },
           ],
         },
       }),
-      prisma.contact.aggregate({ _sum: { ltvCents: true } }),
+      prisma.contact.aggregate({
+        where: { projectId: project.id },
+        _sum: { ltvCents: true },
+      }),
       prisma.contact.findMany({
-        where: { utmSource: { not: null } },
+        where: { projectId: project.id, utmSource: { not: null } },
         select: { utmSource: true },
         distinct: ['utmSource'],
         take: 30,
@@ -204,10 +215,13 @@ export async function leadsRoutes(app: FastifyInstance) {
   });
 
   app.get('/api/leads/:id', { preHandler: [authenticate] }, async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
 
-    const lead = await prisma.contact.findUnique({
-      where: { id },
+    const lead = await prisma.contact.findFirst({
+      where: { id, projectId: project.id },
       include: {
         events: {
           orderBy: { createdAt: 'desc' },
@@ -231,7 +245,7 @@ export async function leadsRoutes(app: FastifyInstance) {
     }
 
     const funnels = await prisma.funnel.findMany({
-      where: { active: true },
+      where: { active: true, projectId: project.id },
       select: { id: true, name: true },
       orderBy: { updatedAt: 'desc' },
     });
@@ -240,6 +254,9 @@ export async function leadsRoutes(app: FastifyInstance) {
   });
 
   app.patch('/api/leads/:id', { preHandler: [authenticate] }, async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
     const parsed = updateLeadSchema.safeParse(request.body || {});
     if (!parsed.success) {
@@ -247,8 +264,8 @@ export async function leadsRoutes(app: FastifyInstance) {
     }
     const body = parsed.data;
 
-    const existing = await prisma.contact.findUnique({
-      where: { id },
+    const existing = await prisma.contact.findFirst({
+      where: { id, projectId: project.id },
       include: { _count: { select: { funnelExecutions: true } } },
     });
     if (!existing) return reply.code(404).send({ error: 'Lead não encontrado' });
@@ -328,13 +345,19 @@ export async function leadsRoutes(app: FastifyInstance) {
   });
 
   app.post('/api/leads/:id/notes', { preHandler: [authenticate] }, async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
     const parsed = createNoteSchema.safeParse(request.body || {});
     if (!parsed.success) {
       return reply.code(400).send({ error: 'Texto da nota é obrigatório' });
     }
 
-    const existing = await prisma.contact.findUnique({ where: { id }, select: { id: true } });
+    const existing = await prisma.contact.findFirst({
+      where: { id, projectId: project.id },
+      select: { id: true },
+    });
     if (!existing) return reply.code(404).send({ error: 'Lead não encontrado' });
 
     const event = await trackLeadEvent({
@@ -348,6 +371,9 @@ export async function leadsRoutes(app: FastifyInstance) {
   });
 
   app.post('/api/leads/:id/trigger-funnel', { preHandler: [authenticate] }, async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
     const { funnelId } = (request.body || {}) as { funnelId?: string };
 
@@ -355,10 +381,10 @@ export async function leadsRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'funnelId é obrigatório' });
     }
 
-    const lead = await prisma.contact.findUnique({ where: { id } });
+    const lead = await prisma.contact.findFirst({ where: { id, projectId: project.id } });
     if (!lead) return reply.code(404).send({ error: 'Lead não encontrado' });
 
-    const funnel = await prisma.funnel.findUnique({ where: { id: funnelId } });
+    const funnel = await prisma.funnel.findFirst({ where: { id: funnelId, projectId: project.id } });
     if (!funnel) return reply.code(404).send({ error: 'Funil não encontrado' });
 
     await startFunnelExecution(funnelId, id);

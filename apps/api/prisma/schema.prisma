@@ -63,8 +63,28 @@ enum FunnelExecutionStatus {
   failed
 }
 
+model Project {
+  id        String   @id @default(uuid())
+  name      String
+  slug      String   @unique
+  color     String   @default("emerald")
+  isDefault Boolean  @default(false) @map("is_default")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  instances  Instance[]
+  campaigns  Campaign[]
+  contacts   Contact[]
+  broadcasts Broadcast[]
+  funnels    Funnel[]
+  shortLinks ShortLink[]
+
+  @@map("projects")
+}
+
 model Instance {
   id           String         @id @default(uuid())
+  projectId    String?        @map("project_id")
   name         String
   provider     ProviderType   @default(uazapi)
   externalId   String?        @map("external_id")
@@ -76,14 +96,17 @@ model Instance {
   createdAt    DateTime       @default(now()) @map("created_at")
   updatedAt    DateTime       @updatedAt @map("updated_at")
 
+  project        Project?        @relation(fields: [projectId], references: [id], onDelete: SetNull)
   campaigns      Campaign[]
   broadcastItems BroadcastItem[]
 
+  @@index([projectId])
   @@map("instances")
 }
 
 model Campaign {
   id                 String         @id @default(uuid())
+  projectId          String?        @map("project_id")
   name               String
   description        String?
   photoUrl           String?        @map("photo_url")
@@ -101,13 +124,15 @@ model Campaign {
   surveyConfig        Json?          @map("survey_config")
   autoProvisionConfig Json?          @map("auto_provision_config")
   createdAt           DateTime       @default(now()) @map("created_at")
-  updatedAt          DateTime       @updatedAt @map("updated_at")
+  updatedAt           DateTime       @updatedAt @map("updated_at")
 
+  project          Project?          @relation(fields: [projectId], references: [id], onDelete: SetNull)
   instance         Instance          @relation(fields: [instanceId], references: [id], onDelete: Cascade)
   groups           WhatsappGroup[]
   redirectLinks    RedirectLink[]
   scheduledActions ScheduledAction[]
 
+  @@index([projectId])
   @@map("campaigns")
 }
 
@@ -166,6 +191,7 @@ model ScheduledAction {
 
 model Contact {
   id           String    @id @default(uuid())
+  projectId    String?   @map("project_id")
   phone        String    @unique
   name         String?
   email        String?
@@ -190,10 +216,12 @@ model Contact {
   createdAt    DateTime  @default(now()) @map("created_at")
   updatedAt    DateTime  @updatedAt @map("updated_at")
 
+  project          Project?          @relation(fields: [projectId], references: [id], onDelete: SetNull)
   broadcastItems   BroadcastItem[]
   funnelExecutions FunnelExecution[]
   events           LeadEvent[]
 
+  @@index([projectId])
   @@index([utmSource])
   @@index([utmCampaign])
   @@index([leadScore])
@@ -202,6 +230,7 @@ model Contact {
 
 model Broadcast {
   id             String          @id @default(uuid())
+  projectId      String?         @map("project_id")
   name           String
   status         BroadcastStatus @default(draft)
   minDelaySec    Int             @default(15) @map("min_delay_sec")
@@ -211,8 +240,10 @@ model Broadcast {
   createdAt      DateTime        @default(now()) @map("created_at")
   updatedAt      DateTime        @updatedAt @map("updated_at")
 
-  items BroadcastItem[]
+  project Project?        @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  items   BroadcastItem[]
 
+  @@index([projectId])
   @@map("broadcasts")
 }
 
@@ -236,6 +267,7 @@ model BroadcastItem {
 
 model Funnel {
   id            String   @id @default(uuid())
+  projectId     String?  @map("project_id")
   name          String
   folder        String   @default("Geral")
   campaignId    String?  @map("campaign_id")
@@ -249,10 +281,12 @@ model Funnel {
   createdAt     DateTime @default(now()) @map("created_at")
   updatedAt     DateTime @updatedAt @map("updated_at")
 
+  project    Project?          @relation(fields: [projectId], references: [id], onDelete: SetNull)
   nodes      FunnelNode[]
   edges      FunnelEdge[]
   executions FunnelExecution[]
 
+  @@index([projectId])
   @@index([folder])
   @@map("funnels")
 }
@@ -328,6 +362,7 @@ model LeadEvent {
 
 model ShortLink {
   code        String    @id
+  projectId   String?   @map("project_id")
   url         String
   contactId   String?   @map("contact_id")
   label       String?
@@ -337,6 +372,9 @@ model ShortLink {
   lastClickAt DateTime? @map("last_click_at")
   createdAt   DateTime  @default(now()) @map("created_at")
 
+  project Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+
+  @@index([projectId])
   @@index([contactId])
   @@index([funnelId])
   @@map("short_links")

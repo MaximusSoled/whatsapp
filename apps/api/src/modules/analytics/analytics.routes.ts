@@ -1,11 +1,15 @@
 import type { FastifyInstance } from 'fastify';
 import { prisma } from '../../lib/prisma.js';
 import { authenticate } from '../auth/auth.guard.js';
+import { resolveRequestProject } from '../projects/project-context.js';
 
 export async function analyticsRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate);
 
-  app.get('/api/analytics/dashboard', async () => {
+  app.get('/api/analytics/dashboard', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const [
       instances,
       campaigns,
@@ -16,16 +20,22 @@ export async function analyticsRoutes(app: FastifyInstance) {
       recentEvents,
       recentContacts,
     ] = await Promise.all([
-      prisma.instance.findMany({ select: { id: true, name: true, status: true } }),
+      prisma.instance.findMany({
+        where: { projectId: project.id },
+        select: { id: true, name: true, status: true },
+      }),
       prisma.campaign.findMany({
+        where: { projectId: project.id },
         take: 6,
         orderBy: { createdAt: 'desc' },
         select: { id: true, name: true, status: true },
       }),
       prisma.funnel.findMany({
+        where: { projectId: project.id },
         select: { id: true, name: true, folder: true, active: true },
       }),
       prisma.funnelExecution.findMany({
+        where: { funnel: { projectId: project.id } },
         orderBy: { updatedAt: 'desc' },
         take: 200,
         include: {
@@ -33,14 +43,20 @@ export async function analyticsRoutes(app: FastifyInstance) {
           contact: { select: { phone: true, name: true } },
         },
       }),
-      prisma.broadcastItem.count(),
-      prisma.scheduledAction.count({ where: { status: 'pending' } }),
+      prisma.broadcastItem.count({
+        where: { broadcast: { projectId: project.id } },
+      }),
+      prisma.scheduledAction.count({
+        where: { status: 'pending', campaign: { projectId: project.id } },
+      }),
       prisma.leadEvent.findMany({
+        where: { contact: { projectId: project.id } },
         orderBy: { createdAt: 'desc' },
         take: 400,
         select: { createdAt: true, eventType: true },
       }),
       prisma.contact.findMany({
+        where: { projectId: project.id },
         orderBy: [{ lastEventAt: 'desc' }, { updatedAt: 'desc' }],
         take: 6,
         include: {

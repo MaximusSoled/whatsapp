@@ -114,16 +114,21 @@ export interface CampaignInstanceRecord {
 }
 
 /**
- * Loads ONLY the backup instances explicitly selected by the user for this campaign.
+ * Loads ONLY the backup instances explicitly selected by the user for this campaign,
+ * optionally scoped to a projectId so chips never cross clients (NO-04).
  */
 export async function loadExplicitBackupInstances(
   backupInstanceIds: string[],
   excludeInstanceId?: string,
+  projectId?: string | null,
 ): Promise<CampaignInstanceRecord[]> {
   const ids = Array.from(new Set(backupInstanceIds)).filter((id) => id && id !== excludeInstanceId);
   if (ids.length === 0) return [];
   const rows = await prisma.instance.findMany({
-    where: { id: { in: ids } },
+    where: {
+      id: { in: ids },
+      ...(projectId ? { projectId } : {}),
+    },
     select: {
       id: true,
       name: true,
@@ -141,6 +146,7 @@ export async function loadExplicitBackupInstances(
  * connected backup instance explicitly selected in `autoProvisionConfig.backupInstanceIds`.
  */
 export async function resolveExecutionInstance(campaign: {
+  projectId?: string | null;
   instance: CampaignInstanceRecord;
   autoProvisionConfig?: unknown;
 }): Promise<{ instance: CampaignInstanceRecord; isFailover: boolean; backupInstances: CampaignInstanceRecord[] }> {
@@ -148,6 +154,7 @@ export async function resolveExecutionInstance(campaign: {
   const backupInstances = await loadExplicitBackupInstances(
     config.backupInstanceIds,
     campaign.instance.id,
+    campaign.projectId,
   );
 
   if (campaign.instance.status === 'connected') {
@@ -202,11 +209,16 @@ export function resolveGroupAdminPhones(params: {
  * (primary chip + explicitly selected backup chips + explicit adminPhones).
  */
 export async function collectAllCampaignAdminPhones(campaign: {
+  projectId?: string | null;
   instance: { id: string; phoneNumber?: string | null };
   autoProvisionConfig?: unknown;
 }): Promise<string[]> {
   const config = parseAutoProvisionConfig(campaign.autoProvisionConfig);
-  const backups = await loadExplicitBackupInstances(config.backupInstanceIds, campaign.instance.id);
+  const backups = await loadExplicitBackupInstances(
+    config.backupInstanceIds,
+    campaign.instance.id,
+    campaign.projectId,
+  );
   const set = new Set<string>();
 
   if (campaign.instance.phoneNumber) {
@@ -318,6 +330,7 @@ export async function provisionSingleCampaignGroup(params: {
 
   const config = parseAutoProvisionConfig(campaign.autoProvisionConfig);
   const { instance: chosenInstance, backupInstances } = await resolveExecutionInstance({
+    projectId: campaign.projectId,
     instance: campaign.instance as CampaignInstanceRecord,
     autoProvisionConfig: config,
   });

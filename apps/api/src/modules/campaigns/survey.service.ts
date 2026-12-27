@@ -341,7 +341,7 @@ export function extractExternalSurveyPayload(body: Record<string, unknown>): {
 }
 
 export async function processSurveySubmission(params: {
-  campaign: { id: string; name: string; surveyConfig: SurveyConfig };
+  campaign: { id: string; name: string; surveyConfig: SurveyConfig; projectId?: string | null };
   name?: string;
   phone: string;
   email?: string;
@@ -439,6 +439,7 @@ export async function processSurveySubmission(params: {
       })
     : await prisma.contact.create({
         data: {
+          projectId: campaign.projectId ?? undefined,
           phone: normalizedPhone,
           name: name?.trim() || null,
           email: email?.trim() || null,

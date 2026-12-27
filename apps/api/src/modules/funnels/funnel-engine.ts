@@ -813,13 +813,16 @@ export async function stepFunnelExecution(
         const rawDest = renderMessageTemplate(String(item.url || '').trim(), templateVars);
         if (rawDest) {
           const label = renderMessageTemplate(String(item.label || rawDest), templateVars).trim();
-          const trackedUrl = await createShortTrackedLinkUrl({
-            u: rawDest,
-            c: execution.contact.id,
-            l: label,
-            f: execution.funnelId,
-            e: execution.id,
-          });
+          const trackedUrl = await createShortTrackedLinkUrl(
+            {
+              u: rawDest,
+              c: execution.contact.id,
+              l: label,
+              f: execution.funnelId,
+              e: execution.id,
+            },
+            { projectId: execution.funnel.projectId ?? null },
+          );
           const intro = item.text
             ? renderMessageTemplate(String(item.text), templateVars).trim()
             : '';

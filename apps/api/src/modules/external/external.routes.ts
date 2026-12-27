@@ -5,6 +5,7 @@ import { prisma } from '../../lib/prisma.js';
 import { isValidHttpUrl } from '../../lib/url-safety.js';
 import { getProvider } from '../../providers/provider.factory.js';
 import { EvolutionProvider } from '../../providers/evolution.provider.js';
+import { extractRequestedProjectId, resolveOptionalProjectId } from '../projects/project-context.js';
 import { analyzeAzaGroups, getAzaTeamReport, runScheduledAzaMonitor } from './aza-monitor.service.js';
 import {
   getAzaMonitorSettings,
@@ -77,23 +78,31 @@ function normalizeBase64Media(raw: string): { base64: string; mimeType?: string 
   return { base64: trimmed };
 }
 
-async function resolveInstance(instanceId?: string) {
+async function resolveInstance(instanceId?: string, projectId?: string) {
   if (instanceId) {
-    return prisma.instance.findUnique({ where: { id: instanceId } });
+    return prisma.instance.findFirst({
+      where: { id: instanceId, ...(projectId ? { projectId } : {}) },
+    });
   }
   const connected = await prisma.instance.findFirst({
-    where: { status: 'connected' },
+    where: { status: 'connected', ...(projectId ? { projectId } : {}) },
     orderBy: { lastSeenAt: 'desc' },
   });
   if (connected) return connected;
-  return prisma.instance.findFirst({ orderBy: { createdAt: 'desc' } });
+  return prisma.instance.findFirst({
+    where: projectId ? { projectId } : undefined,
+    orderBy: { createdAt: 'desc' },
+  });
 }
 
 export async function externalRoutes(app: FastifyInstance) {
   app.addHook('preHandler', externalAuthenticate);
 
-  app.get('/api/external/instances', async () => {
+  app.get('/api/external/instances', async (request) => {
+    const reqProj = extractRequestedProjectId(request);
+    const projectId = reqProj.provided ? await resolveOptionalProjectId(request) : undefined;
     const instances = await prisma.instance.findMany({
+      where: projectId ? { projectId } : undefined,
       orderBy: { createdAt: 'desc' },
       select: {
         id: true,
@@ -109,7 +118,9 @@ export async function externalRoutes(app: FastifyInstance) {
 
   app.get('/api/external/groups', async (request, reply) => {
     const { instanceId } = request.query as { instanceId?: string };
-    const instance = await resolveInstance(instanceId);
+    const reqProj = extractRequestedProjectId(request);
+    const projectId = reqProj.provided ? await resolveOptionalProjectId(request) : undefined;
+    const instance = await resolveInstance(instanceId, projectId);
 
     if (!instance) {
       return reply.code(404).send({ error: 'Nenhuma instância encontrada' });
@@ -177,7 +188,9 @@ export async function externalRoutes(app: FastifyInstance) {
       });
     }
 
-    const instance = await resolveInstance(instanceId);
+    const reqProj = extractRequestedProjectId(request);
+    const projectId = reqProj.provided ? await resolveOptionalProjectId(request) : undefined;
+    const instance = await resolveInstance(instanceId, projectId);
     if (!instance) {
       return reply.code(404).send({ error: 'Nenhuma instância encontrada' });
     }
@@ -326,7 +339,9 @@ export async function externalRoutes(app: FastifyInstance) {
     }
 
     const { to, limit, instanceId } = parsed.data;
-    const instance = await resolveInstance(instanceId);
+    const reqProj = extractRequestedProjectId(request);
+    const projectId = reqProj.provided ? await resolveOptionalProjectId(request) : undefined;
+    const instance = await resolveInstance(instanceId, projectId);
     if (!instance) {
       return reply.code(404).send({ error: 'Nenhuma instância encontrada' });
     }

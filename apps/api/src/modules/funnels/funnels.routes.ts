@@ -5,6 +5,32 @@ import { prisma } from '../../lib/prisma.js';
 import { authenticate } from '../auth/auth.guard.js';
 import { funnelQueue } from '../../queues/queues.js';
 import { cancelFunnelExecutionJobs, startFunnelExecution } from './funnel-engine.js';
+import { resolveRequestProject } from '../projects/project-context.js';
+
+const FOREIGN_PHONE_CONFLICT_MSG =
+  'Este telefone já está cadastrado em outro cliente/projeto. Na Fase 1, o número de WhatsApp é único globalmente.';
+
+async function validateFunnelProjectRefs(
+  projectId: string,
+  campaignId?: string | null,
+  instanceId?: string | null,
+): Promise<string | null> {
+  if (campaignId) {
+    const campaign = await prisma.campaign.findFirst({
+      where: { id: campaignId, projectId },
+      select: { id: true },
+    });
+    if (!campaign) return 'Campanha não encontrada neste cliente/projeto.';
+  }
+  if (instanceId) {
+    const instance = await prisma.instance.findFirst({
+      where: { id: instanceId, projectId },
+      select: { id: true },
+    });
+    if (!instance) return 'Instância/chip não encontrada neste cliente/projeto.';
+  }
+  return null;
+}
 
 const saveFunnelSchema = z.object({
   name: z.string().min(2).max(100),
@@ -53,8 +79,12 @@ const saveFunnelSchema = z.object({
 export async function funnelsRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate);
 
-  app.get('/api/funnels', async () => {
+  app.get('/api/funnels', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const funnels = await prisma.funnel.findMany({
+      where: { projectId: project.id },
       orderBy: [{ folder: 'asc' }, { updatedAt: 'desc' }],
       include: { _count: { select: { nodes: true, executions: true } } },
     });
@@ -62,9 +92,12 @@ export async function funnelsRoutes(app: FastifyInstance) {
   });
 
   app.get('/api/funnels/:id', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
-    let funnel = await prisma.funnel.findUnique({
-      where: { id },
+    let funnel = await prisma.funnel.findFirst({
+      where: { id, projectId: project.id },
       include: { nodes: true, edges: true },
     });
     if (!funnel) return reply.code(404).send({ error: 'Funil não encontrado' });
@@ -78,8 +111,17 @@ export async function funnelsRoutes(app: FastifyInstance) {
     return { funnel };
   });
 
-  app.get('/api/funnels/:id/executions', async (request) => {
+  app.get('/api/funnels/:id/executions', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
+    const funnel = await prisma.funnel.findFirst({
+      where: { id, projectId: project.id },
+      select: { id: true },
+    });
+    if (!funnel) return reply.code(404).send({ error: 'Funil não encontrado' });
+
     const executions = await prisma.funnelExecution.findMany({
       where: { funnelId: id },
       orderBy: { updatedAt: 'desc' },
@@ -90,13 +132,16 @@ export async function funnelsRoutes(app: FastifyInstance) {
   });
 
   app.post('/api/funnels/:id/executions/:execId/:action', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id, execId, action } = request.params as {
       id: string;
       execId: string;
       action: 'pause' | 'resume' | 'cancel';
     };
     const exec = await prisma.funnelExecution.findFirst({
-      where: { id: execId, funnelId: id },
+      where: { id: execId, funnelId: id, funnel: { projectId: project.id } },
     });
     if (!exec) return reply.code(404).send({ error: 'Execução não encontrada' });
 
@@ -128,15 +173,22 @@ export async function funnelsRoutes(app: FastifyInstance) {
   });
 
   app.post('/api/funnels', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const parsed = saveFunnelSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
 
     const { name, folder, campaignId, instanceId, productFilter, triggerType, triggerKey, priority, active, nodes, edges } =
       parsed.data;
+    const refError = await validateFunnelProjectRefs(project.id, campaignId, instanceId);
+    if (refError) return reply.code(400).send({ error: refError });
+
     const nodeIdMap = new Map(nodes.map((n) => [n.id, crypto.randomUUID()]));
 
     const funnel = await prisma.funnel.create({
       data: {
+        projectId: project.id,
         name,
         folder,
         campaignId: campaignId ?? null,
@@ -172,15 +224,20 @@ export async function funnelsRoutes(app: FastifyInstance) {
   });
 
   app.put('/api/funnels/:id', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
     const parsed = saveFunnelSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
 
-    const existing = await prisma.funnel.findUnique({ where: { id } });
+    const existing = await prisma.funnel.findFirst({ where: { id, projectId: project.id } });
     if (!existing) return reply.code(404).send({ error: 'Funil não encontrado' });
 
     const { name, folder, campaignId, instanceId, productFilter, triggerType, triggerKey, priority, active, nodes, edges } =
       parsed.data;
+    const refError = await validateFunnelProjectRefs(project.id, campaignId, instanceId);
+    if (refError) return reply.code(400).send({ error: refError });
 
     const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const candidateIds = nodes.map((n) => n.id).filter((nid) => UUID_RE.test(nid));
@@ -248,8 +305,11 @@ export async function funnelsRoutes(app: FastifyInstance) {
   });
 
   app.patch('/api/funnels/:id/toggle', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
-    const existing = await prisma.funnel.findUnique({ where: { id } });
+    const existing = await prisma.funnel.findFirst({ where: { id, projectId: project.id } });
     if (!existing) return reply.code(404).send({ error: 'Funil não encontrado' });
 
     const funnel = await prisma.funnel.update({
@@ -260,9 +320,12 @@ export async function funnelsRoutes(app: FastifyInstance) {
   });
 
   app.post('/api/funnels/:id/duplicate', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
-    const existing = await prisma.funnel.findUnique({
-      where: { id },
+    const existing = await prisma.funnel.findFirst({
+      where: { id, projectId: project.id },
       include: { nodes: true, edges: true },
     });
     if (!existing) return reply.code(404).send({ error: 'Funil não encontrado' });
@@ -274,6 +337,7 @@ export async function funnelsRoutes(app: FastifyInstance) {
 
     const copy = await prisma.funnel.create({
       data: {
+        projectId: project.id,
         name: `${existing.name} (Cópia)`,
         folder: existing.folder,
         campaignId: existing.campaignId,
@@ -308,7 +372,16 @@ export async function funnelsRoutes(app: FastifyInstance) {
   });
 
   app.post('/api/funnels/:id/trigger', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
+    const funnel = await prisma.funnel.findFirst({
+      where: { id, projectId: project.id },
+      select: { id: true },
+    });
+    if (!funnel) return reply.code(404).send({ error: 'Funil não encontrado' });
+
     const { phone, name, instanceId } = (request.body || {}) as {
       phone?: string;
       name?: string;
@@ -319,21 +392,57 @@ export async function funnelsRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'Informe um telefone válido para o contato' });
     }
 
-    const contact = await prisma.contact.upsert({
-      where: { phone: cleanPhone },
-      update: { ...(name ? { name: String(name).slice(0, 120) } : {}) },
-      create: { phone: cleanPhone, name: name ? String(name).slice(0, 120) : undefined },
-    });
+    if (instanceId) {
+      const refErr = await validateFunnelProjectRefs(project.id, null, instanceId);
+      if (refErr) return reply.code(400).send({ error: refErr });
+    }
 
-    const execution = await startFunnelExecution(id, contact.id, instanceId);
+    const existingContact = await prisma.contact.findUnique({ where: { phone: cleanPhone } });
+    if (existingContact && existingContact.projectId && existingContact.projectId !== project.id) {
+      return reply.code(409).send({ error: FOREIGN_PHONE_CONFLICT_MSG });
+    }
+
+    let contactId: string;
+    if (existingContact) {
+      await prisma.contact.update({
+        where: { id: existingContact.id },
+        data: {
+          ...(!existingContact.projectId ? { projectId: project.id } : {}),
+          ...(name ? { name: String(name).slice(0, 120) } : {}),
+        },
+      });
+      contactId = existingContact.id;
+    } else {
+      try {
+        const created = await prisma.contact.create({
+          data: {
+            projectId: project.id,
+            phone: cleanPhone,
+            name: name ? String(name).slice(0, 120) : undefined,
+          },
+          select: { id: true },
+        });
+        contactId = created.id;
+      } catch (err) {
+        if ((err as { code?: string })?.code === 'P2002') {
+          return reply.code(409).send({ error: FOREIGN_PHONE_CONFLICT_MSG });
+        }
+        throw err;
+      }
+    }
+
+    const execution = await startFunnelExecution(id, contactId, instanceId);
     if (!execution) return reply.code(404).send({ error: 'Funil inativo ou sem nós' });
     return { execution };
   });
 
   app.delete('/api/funnels/:id', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
     const { id } = request.params as { id: string };
-    const existing = await prisma.funnel.findUnique({
-      where: { id },
+    const existing = await prisma.funnel.findFirst({
+      where: { id, projectId: project.id },
       include: { executions: { where: { status: { in: ['running', 'waiting_delay', 'waiting_reply', 'paused'] } }, select: { id: true } } },
     });
     if (!existing) {
