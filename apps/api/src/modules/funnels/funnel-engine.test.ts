@@ -9,6 +9,9 @@ import {
 } from './funnel-engine.js';
 import {
   formatPixMessages,
+  generateShortCode,
+  isLinkPreviewBot,
+  isValidShortCode,
   signTrackedLinkUrl,
   verifyTrackedLinkToken,
 } from '../redirector/link-tracker.js';
@@ -131,6 +134,32 @@ describe('FunnelEngine', () => {
     assert.match(res.header, /R\$ 297,00/);
     assert.match(res.header, /E-mail/);
     assert.equal(res.copyKey, 'pagamentos@exemplo.com');
+  });
+
+  it('generates valid 7-char base62 short codes and rejects unsafe codes', () => {
+    const seen = new Set<string>();
+    for (let i = 0; i < 20; i++) {
+      const code = generateShortCode(7);
+      assert.equal(code.length, 7);
+      assert.match(code, /^[0-9A-Za-z]{7}$/);
+      assert.equal(isValidShortCode(code), true);
+      seen.add(code);
+    }
+    assert.equal(seen.size, 20);
+    assert.equal(isValidShortCode('ab'), false);
+    assert.equal(isValidShortCode('../etc'), false);
+    assert.equal(isValidShortCode('bad code!'), false);
+  });
+
+  it('filters WhatsApp/Meta preview crawlers without blocking real user browsers', () => {
+    assert.equal(isLinkPreviewBot('WhatsApp/2.24.20 A'), true);
+    assert.equal(isLinkPreviewBot('facebookexternalhit/1.1'), true);
+    assert.equal(isLinkPreviewBot('TelegramBot (like TwitterBot)'), true);
+    assert.equal(
+      isLinkPreviewBot('Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36'),
+      false,
+    );
+    assert.equal(isLinkPreviewBot(undefined), false);
   });
 
   it('evaluates rich purchase, LTV, CRM stage, UTM, and AND/OR rules', () => {

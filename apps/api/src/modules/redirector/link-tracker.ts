@@ -113,6 +113,75 @@ export function verifyTrackedLinkToken(
   }
 }
 
+const BASE62_ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+const SHORT_CODE_REGEX = /^[0-9A-Za-z_-]{4,24}$/;
+const PREVIEW_BOT_REGEX =
+  /whatsapp\/|facebookexternalhit|facebot|slackbot|telegrambot|twitterbot|discordbot|linkedinbot|meta-externalagent/i;
+
+export function generateShortCode(length = 7): string {
+  let out = '';
+  while (out.length < length) {
+    const buf = crypto.randomBytes(length * 2);
+    for (let i = 0; i < buf.length && out.length < length; i++) {
+      // Rejection sampling (< 248 = 62 * 4) eliminates modulo bias
+      if (buf[i] < 248) {
+        out += BASE62_ALPHABET[buf[i] % 62];
+      }
+    }
+  }
+  return out;
+}
+
+export function isValidShortCode(code: string): boolean {
+  return SHORT_CODE_REGEX.test(code.trim());
+}
+
+export function isLinkPreviewBot(userAgent?: string): boolean {
+  if (!userAgent) return false;
+  return PREVIEW_BOT_REGEX.test(userAgent);
+}
+
+/**
+ * Creates a clean, permanent short tracked link (`/l/<7-char-base62>`) in PostgreSQL
+ * so 365-day funnels send trustworthy URLs instead of long HMAC query strings.
+ * Falls back gracefully to stateless `signTrackedLinkUrl` if the database write fails.
+ */
+export async function createShortTrackedLinkUrl(
+  payload: TrackedLinkPayload,
+  opts?: { baseUrl?: string; secret?: string },
+): Promise<string> {
+  const cleanUrl = payload.u.trim();
+  if (!isSafeRedirectDestination(cleanUrl)) {
+    return cleanUrl;
+  }
+  const baseUrl = (opts?.baseUrl || getTrackedLinkBaseUrl()).replace(/\/+$/, '');
+  const label = payload.l ? payload.l.trim().slice(0, 80) : null;
+
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const code = generateShortCode(7);
+    try {
+      await prisma.shortLink.create({
+        data: {
+          code,
+          url: cleanUrl,
+          contactId: payload.c || null,
+          label,
+          funnelId: payload.f || null,
+          executionId: payload.e || null,
+        },
+      });
+      return `${baseUrl}/l/${code}`;
+    } catch (err: unknown) {
+      const prismaCode =
+        err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+      if (prismaCode === 'P2002') continue;
+      break;
+    }
+  }
+
+  return signTrackedLinkUrl(payload, opts);
+}
+
 /**
  * Formats a PIX key step into the high-converting 2-message Brazilian WhatsApp pattern:
  * 1) Context message (receiver, value, key type, tap-and-hold instruction)

@@ -325,3 +325,19 @@ model LeadEvent {
   @@index([eventType])
   @@map("lead_events")
 }
+
+model ShortLink {
+  code        String    @id
+  url         String
+  contactId   String?   @map("contact_id")
+  label       String?
+  funnelId    String?   @map("funnel_id")
+  executionId String?   @map("execution_id")
+  clickCount  Int       @default(0) @map("click_count")
+  lastClickAt DateTime? @map("last_click_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  @@index([contactId])
+  @@index([funnelId])
+  @@map("short_links")
+}

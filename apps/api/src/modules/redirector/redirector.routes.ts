@@ -3,10 +3,20 @@ import type { FastifyInstance } from 'fastify';
 import { isHttpsOrigin } from '../../lib/env.js';
 import { isTrustedRedirectTarget } from '../../lib/url-safety.js';
 import { getAllowedRedirectUrls, resolveRedirectTarget } from './redirector.service.js';
-import { recordTrackedLinkClick, verifyTrackedLinkToken } from './link-tracker.js';
+import {
+  isLinkPreviewBot,
+  isSafeRedirectDestination,
+  isValidShortCode,
+  recordTrackedLinkClick,
+  verifyTrackedLinkToken,
+} from './link-tracker.js';
+import { prisma } from '../../lib/prisma.js';
 import { extractTrackingParams, trackLeadEvent } from '../leads/tracking.service.js';
 
 const SAFE_SID_REGEX = /^[a-zA-Z0-9_-]{8,64}$/;
+
+const INVALID_LINK_HTML =
+  '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Link inválido</title></head><body style="font-family:sans-serif;background:#09090b;color:#e4e4e7;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center;"><div><h2 style="font-size:16px;margin:0 0 6px;">Link inválido ou expirado</h2><p style="font-size:13px;color:#71717a;margin:0;">Verifique o endereço recebido no WhatsApp.</p></div></body></html>';
 
 function escapeHtml(value: string): string {
   return value
@@ -26,25 +36,62 @@ function safeImageSrc(raw?: string | null): string | null {
 }
 
 export async function redirectorRoutes(app: FastifyInstance) {
+  app.get('/l/:code', async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const { code } = request.params as { code: string };
+    const cleanCode = String(code || '').trim();
+    if (!isValidShortCode(cleanCode)) {
+      return reply.code(404).type('text/html; charset=utf-8').send(INVALID_LINK_HTML);
+    }
+
+    const link = await prisma.shortLink.findUnique({ where: { code: cleanCode } });
+    if (!link || !isSafeRedirectDestination(link.url)) {
+      return reply.code(404).type('text/html; charset=utf-8').send(INVALID_LINK_HTML);
+    }
+
+    const userAgent =
+      typeof request.headers['user-agent'] === 'string' ? request.headers['user-agent'] : undefined;
+
+    if (!isLinkPreviewBot(userAgent)) {
+      void prisma.shortLink
+        .update({
+          where: { code: cleanCode },
+          data: { clickCount: { increment: 1 }, lastClickAt: new Date() },
+        })
+        .catch(() => {});
+
+      void recordTrackedLinkClick(
+        {
+          u: link.url,
+          c: link.contactId || undefined,
+          l: link.label || undefined,
+          f: link.funnelId || undefined,
+          e: link.executionId || undefined,
+        },
+        { userAgent, ipAddress: request.ip },
+      ).catch(() => {});
+    }
+
+    return reply.redirect(link.url, 302);
+  });
+
   app.get('/api/track-link', async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
     const query = (request.query || {}) as Record<string, unknown>;
     const token = typeof query.t === 'string' ? query.t : '';
     const sig = typeof query.s === 'string' ? query.s : '';
     const payload = verifyTrackedLinkToken(token, sig);
     if (!payload) {
-      return reply
-        .code(400)
-        .type('text/html; charset=utf-8')
-        .send(
-          '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Link inválido</title></head><body style="font-family:sans-serif;background:#09090b;color:#e4e4e7;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center;"><div><h2 style="font-size:16px;margin:0 0 6px;">Link inválido ou expirado</h2><p style="font-size:13px;color:#71717a;margin:0;">Verifique o endereço recebido no WhatsApp.</p></div></body></html>',
-        );
+      return reply.code(400).type('text/html; charset=utf-8').send(INVALID_LINK_HTML);
     }
 
-    // Fire-and-forget click recording + trigger so redirect stays instant
-    void recordTrackedLinkClick(payload, {
-      userAgent: typeof request.headers['user-agent'] === 'string' ? request.headers['user-agent'] : undefined,
-      ipAddress: request.ip,
-    }).catch(() => {});
+    const userAgent =
+      typeof request.headers['user-agent'] === 'string' ? request.headers['user-agent'] : undefined;
+
+    if (!isLinkPreviewBot(userAgent)) {
+      // Fire-and-forget click recording + trigger so redirect stays instant
+      void recordTrackedLinkClick(payload, { userAgent, ipAddress: request.ip }).catch(() => {});
+    }
 
     return reply.redirect(payload.u, 302);
   });

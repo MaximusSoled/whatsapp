@@ -809,11 +809,11 @@ export async function stepFunnelExecution(
         const text = renderMessageTemplate(String(item.text || ''), templateVars);
         await provider.sendText(instance.apiToken, { to: execution.contact.phone, text });
       } else if (kind === 'link') {
-        const { signTrackedLinkUrl } = await import('../redirector/link-tracker.js');
+        const { createShortTrackedLinkUrl } = await import('../redirector/link-tracker.js');
         const rawDest = renderMessageTemplate(String(item.url || '').trim(), templateVars);
         if (rawDest) {
           const label = renderMessageTemplate(String(item.label || rawDest), templateVars).trim();
-          const trackedUrl = signTrackedLinkUrl({
+          const trackedUrl = await createShortTrackedLinkUrl({
             u: rawDest,
             c: execution.contact.id,
             l: label,
