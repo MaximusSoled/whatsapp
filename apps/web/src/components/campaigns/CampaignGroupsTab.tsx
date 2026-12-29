@@ -20,12 +20,14 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import { copyToClipboard } from '@/lib/format';
+import { ObsidianSelect } from '@/components/ui/ObsidianSelect';
 import { MediaUploadField } from './MediaUploadField';
-import type { CampaignDetail, GroupItem, RemoteGroup } from './types';
+import type { CampaignDetail, GroupItem, InstanceOption, RemoteGroup } from './types';
 import { getActiveRedirectGroup } from './types';
 
 interface CampaignGroupsTabProps {
   campaign: CampaignDetail;
+  instances?: InstanceOption[];
   onUpdated: () => Promise<void>;
   onFeedback: (fb: { type: 'ok' | 'err'; text: string }) => void;
   onOpenIdentityDrawer: (opts?: { groupIds?: string[] }) => void;
@@ -34,6 +36,7 @@ interface CampaignGroupsTabProps {
 
 export function CampaignGroupsTab({
   campaign,
+  instances = [],
   onUpdated,
   onFeedback,
   onOpenIdentityDrawer,
@@ -41,6 +44,7 @@ export function CampaignGroupsTab({
 }: CampaignGroupsTabProps) {
   const [search, setSearch] = useState('');
   const [syncing, setSyncing] = useState(false);
+  const [savingReserves, setSavingReserves] = useState(false);
   const [busyGroupId, setBusyGroupId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -276,9 +280,41 @@ export function CampaignGroupsTab({
   const allFilteredSelected =
     filteredGroups.length > 0 && filteredGroups.every((g) => selectedIds.includes(g.id));
 
+  async function saveBackupOrder(nextBackupIds: string[]) {
+    setSavingReserves(true);
+    try {
+      const prevCfg = campaign.autoProvisionConfig || {
+        enabled: true,
+        bufferThresholdPct: 80,
+        maxAutoGroups: 50,
+        announceOnlyAdmins: true,
+        backupInstanceIds: [],
+        adminPhones: [],
+      };
+      await apiFetch(`/api/campaigns/${campaign.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          autoProvisionConfig: {
+            ...prevCfg,
+            backupInstanceIds: nextBackupIds.filter((id) => id !== campaign.instance.id),
+          },
+        }),
+      });
+      await onUpdated();
+      onFeedback({ type: 'ok', text: 'Ordem dos números reservas atualizada.' });
+    } catch (err) {
+      onFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao atualizar números reservas.',
+      });
+    } finally {
+      setSavingReserves(false);
+    }
+  }
+
   return (
     <div className="space-y-5 pb-20">
-      {/* Auto-Escala & Ordem de Números Card */}
+      {/* Números da Automação & Auto-Escala */}
       {(() => {
         const autoCfg = campaign.autoProvisionConfig;
         const autoEnabled = autoCfg ? autoCfg.enabled !== false : true;
@@ -286,53 +322,197 @@ export function CampaignGroupsTab({
         const backupIds = (autoCfg?.backupInstanceIds || []).filter(
           (id) => id !== campaign.instance.id,
         );
-        const adminPhoneCount = autoCfg?.adminPhones?.length || 0;
+        const byId = new Map(instances.map((i) => [i.id, i]));
+        const isOnline = (st?: string) => st === 'connected' || st === 'open';
+        const chain = [
+          {
+            id: campaign.instance.id,
+            name: campaign.instance.name,
+            online: isOnline(campaign.instance.status),
+            isPrimary: true,
+          },
+          ...backupIds.map((bid) => {
+            const inst = byId.get(bid);
+            return {
+              id: bid,
+              name: inst?.name || 'Número reserva',
+              online: isOnline(inst?.status),
+              isPrimary: false,
+            };
+          }),
+        ];
+        const activeIdx = chain.findIndex((c) => c.online);
+        const remainingOnlineReserves = chain
+          .slice(activeIdx >= 0 ? activeIdx + 1 : 0)
+          .filter((c) => c.online).length;
+        const usedIds = new Set(chain.map((c) => c.id));
+        const availableReserves = instances.filter((i) => !usedIds.has(i.id));
+
+        const summaryCls =
+          activeIdx === -1
+            ? 'border-rose-500/35 bg-rose-500/10 text-rose-200'
+            : activeIdx === 0 && backupIds.length > 0
+              ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
+              : 'border-amber-500/30 bg-amber-500/10 text-amber-200';
+        const summaryDot =
+          activeIdx === -1
+            ? 'bg-rose-500 animate-pulse'
+            : activeIdx === 0 && backupIds.length > 0
+              ? 'bg-emerald-400'
+              : 'bg-amber-400';
+        const summaryText =
+          activeIdx === -1
+            ? 'Nenhum número online agora — envios aguardam reconexão.'
+            : activeIdx === 0 && backupIds.length === 0
+              ? 'Usando o Principal, sem números reservas escolhidos ainda.'
+              : activeIdx === 0
+                ? `Protegida · Principal enviando e ${remainingOnlineReserves} ${remainingOnlineReserves === 1 ? 'reserva pronto' : 'reservas prontos'} para assumir.`
+                : `Usando ${activeIdx}º reserva agora · ${remainingOnlineReserves} ${remainingOnlineReserves === 1 ? 'reserva restante' : 'reservas restantes'}.`;
+
         return (
-          <div className="flex flex-col gap-3 rounded-2xl border border-zinc-800/80 bg-[#111114] px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
-            <div className="min-w-0 space-y-2">
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span
-                  className={`h-2 w-2 shrink-0 rounded-full ${
-                    autoEnabled ? 'bg-emerald-400' : 'bg-zinc-500'
-                  }`}
-                />
-                <span className="font-medium text-zinc-100">
+          <section className="space-y-3 rounded-2xl border border-zinc-800/80 bg-[#111114] p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold text-zinc-100">Números da automação</h3>
+                <p className="text-[11px] text-zinc-500">
                   {autoEnabled
-                    ? `Novos grupos abrem automaticamente em ${thresholdPct}%`
-                    : 'Abertura automática de grupos pausada'}
-                </span>
+                    ? `Novos grupos abrem automaticamente em ${thresholdPct}% · ordem caso algum número caia.`
+                    : 'Abertura automática pausada · ordem de reserva caso algum número caia.'}
+                </p>
               </div>
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                <span className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 font-medium text-emerald-300">
-                  Principal: {campaign.instance.name}
-                </span>
-                {backupIds.length > 0 ? (
-                  backupIds.map((bid, idx) => (
-                    <span key={bid} className="inline-flex items-center gap-1.5">
-                      <span className="text-zinc-600">→</span>
-                      <span className="rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-zinc-200">
-                        {idx + 1}º reserva
+              {onOpenSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:bg-zinc-800"
+                >
+                  <Settings className="h-3.5 w-3.5 text-emerald-400" />
+                  Configurações
+                </button>
+              )}
+            </div>
+
+            <div className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-[11px] font-medium ${summaryCls}`}>
+              <span className={`h-2 w-2 shrink-0 rounded-full ${summaryDot}`} />
+              <span>{summaryText}</span>
+            </div>
+
+            <div className="space-y-1.5">
+              {chain.map((num, idx) => {
+                const isSendingNow = idx === activeIdx;
+                const rIdx = idx - 1;
+                return (
+                  <div
+                    key={num.id}
+                    className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 ${
+                      isSendingNow
+                        ? 'border-emerald-500/35 bg-[#101815]'
+                        : !num.online
+                          ? 'border-rose-500/25 bg-[#161012]'
+                          : 'border-zinc-800/80 bg-zinc-950'
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span
+                        className={`w-16 shrink-0 text-[10px] font-semibold uppercase tracking-wide ${
+                          num.isPrimary ? 'text-zinc-200' : 'text-sky-300'
+                        }`}
+                      >
+                        {num.isPrimary ? 'Principal' : `${idx}º reserva`}
                       </span>
-                    </span>
-                  ))
+                      <span
+                        className={`truncate text-xs font-medium ${
+                          num.online ? 'text-zinc-100' : 'text-zinc-500 line-through'
+                        }`}
+                      >
+                        {num.name}
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <span
+                        className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                          !num.online
+                            ? 'border-rose-500/30 bg-rose-500/15 text-rose-300'
+                            : isSendingNow
+                              ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
+                              : 'border-zinc-800 bg-zinc-900 text-zinc-400'
+                        }`}
+                      >
+                        {!num.online ? 'Offline' : isSendingNow ? 'Enviando agora' : 'Pronto'}
+                      </span>
+                      {!num.isPrimary && instances.length > 0 && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={savingReserves || rIdx === 0}
+                            onClick={() => {
+                              const next = [...backupIds];
+                              [next[rIdx - 1], next[rIdx]] = [next[rIdx], next[rIdx - 1]];
+                              void saveBackupOrder(next);
+                            }}
+                            title="Subir na ordem"
+                            className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-800 disabled:opacity-25"
+                          >
+                            <ArrowUp className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingReserves || rIdx === backupIds.length - 1}
+                            onClick={() => {
+                              const next = [...backupIds];
+                              [next[rIdx], next[rIdx + 1]] = [next[rIdx + 1], next[rIdx]];
+                              void saveBackupOrder(next);
+                            }}
+                            title="Descer na ordem"
+                            className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-800 disabled:opacity-25"
+                          >
+                            <ArrowDown className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingReserves}
+                            onClick={() =>
+                              void saveBackupOrder(backupIds.filter((_, i) => i !== rIdx))
+                            }
+                            title="Remover reserva"
+                            className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-500 hover:bg-rose-500/15 hover:text-rose-400 disabled:opacity-25"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {instances.length > 0 && (
+              <div className="pt-1">
+                {availableReserves.length > 0 ? (
+                  <ObsidianSelect
+                    compact
+                    className="max-w-xs"
+                    ariaLabel="Adicionar número reserva"
+                    value=""
+                    placeholder="+ Adicionar número reserva"
+                    onChange={(instId) => {
+                      if (!instId) return;
+                      void saveBackupOrder([...backupIds, instId]);
+                    }}
+                    options={availableReserves.map((inst) => ({
+                      value: inst.id,
+                      label: `${inst.name} (${isOnline(inst.status) ? 'Online' : 'Offline'})`,
+                    }))}
+                  />
                 ) : (
-                  <span className="text-zinc-500">
-                    · Nenhum número reserva escolhido{adminPhoneCount > 0 ? ` (${adminPhoneCount} admin)` : ''}
-                  </span>
+                  <p className="text-[11px] text-zinc-500">
+                    Todos os números deste projeto já estão na fila.
+                  </p>
                 )}
               </div>
-            </div>
-            {onOpenSettings && (
-              <button
-                type="button"
-                onClick={onOpenSettings}
-                className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:bg-zinc-800 sm:self-center"
-              >
-                <Settings className="h-3.5 w-3.5 text-emerald-400" />
-                Gerenciar números
-              </button>
             )}
-          </div>
+          </section>
         );
       })()}
 

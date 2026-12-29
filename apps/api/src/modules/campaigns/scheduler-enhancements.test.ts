@@ -260,3 +260,108 @@ describe('MUST-18 audio -> ptt & safe group URL tracking', () => {
     assert.deepEqual(urls, ['https://pay.hotmart.com/X123']);
   });
 });
+
+import {
+  computeDisconnectedActionIds,
+  computeNextRecurrenceDate,
+  isScheduleHeldByCanvasOrPause,
+  resolveTargetGroupsByFilter,
+  wouldCreateRelativeCycle,
+} from './scheduler-enhancements.js';
+
+describe('isScheduleHeldByCanvasOrPause & resolveTargetGroupsByFilter', () => {
+  it('holds execution when disconnected or paused', () => {
+    assert.equal(isScheduleHeldByCanvasOrPause({ disconnected: true }), true);
+    assert.equal(isScheduleHeldByCanvasOrPause({ targetFilter: 'paused' }), true);
+    assert.equal(isScheduleHeldByCanvasOrPause({ disconnected: false, targetFilter: 'inherit' }), false);
+    assert.equal(isScheduleHeldByCanvasOrPause({}), false);
+  });
+
+  it('filters groups deterministically by sortOrder for only_first, only_open, paused, and retryGroupIds', () => {
+    const groups = [
+      { id: 'g2', sortOrder: 2, isClosed: false },
+      { id: 'g1', sortOrder: 1, isClosed: true },
+      { id: 'g3', sortOrder: 3, isClosed: false },
+    ];
+    assert.deepEqual(
+      resolveTargetGroupsByFilter({ groups, targetFilter: 'only_first' }).map((g) => g.id),
+      ['g1'],
+    );
+    assert.deepEqual(
+      resolveTargetGroupsByFilter({ groups, targetFilter: 'only_open' }).map((g) => g.id),
+      ['g2', 'g3'],
+    );
+    assert.deepEqual(
+      resolveTargetGroupsByFilter({ groups, targetFilter: 'paused' }),
+      [],
+    );
+    assert.deepEqual(
+      resolveTargetGroupsByFilter({ groups, targetGroupIds: ['g3', 'g2'], targetFilter: 'only_first' }).map((g) => g.id),
+      ['g2'],
+    );
+    assert.deepEqual(
+      resolveTargetGroupsByFilter({ groups, retryGroupIds: ['g3'], targetFilter: 'paused' }).map((g) => g.id),
+      ['g3'],
+    );
+  });
+});
+
+describe('computeNextRecurrenceDate (BRT UTC-3)', () => {
+  it('skips weekend correctly for Friday 22:00 BRT (01:00 UTC Saturday)', () => {
+    // 2027-01-02T01:00:00Z === Friday 2027-01-01 22:00 BRT
+    const friNightBrt = new Date('2027-01-02T01:00:00.000Z');
+    const next = computeNextRecurrenceDate(friNightBrt, 'weekdays');
+    assert.ok(next);
+    // Should land on Monday 2027-01-04 22:00 BRT === 2027-01-05T01:00:00Z
+    assert.equal(next.toISOString(), '2027-01-05T01:00:00.000Z');
+  });
+
+  it('honors custom weekdays subset in BRT', () => {
+    // 2027-01-04T12:00:00Z === Monday 09:00 BRT (day 1)
+    const mon = new Date('2027-01-04T12:00:00.000Z');
+    const next = computeNextRecurrenceDate(mon, 'weekly', [3, 5]); // Wed, Fri
+    assert.ok(next);
+    assert.equal(next.toISOString(), '2027-01-06T12:00:00.000Z'); // Wednesday
+  });
+
+  it('returns null for non-recurring rules', () => {
+    assert.equal(computeNextRecurrenceDate(new Date(), 'none'), null);
+    assert.equal(computeNextRecurrenceDate(new Date(), null), null);
+  });
+});
+
+describe('wouldCreateRelativeCycle & computeDisconnectedActionIds', () => {
+  it('detects self, direct, and indirect cycles', () => {
+    const map = new Map<string, string>([
+      ['b', 'a'],
+      ['c', 'b'],
+    ]);
+    assert.equal(wouldCreateRelativeCycle('a', 'a', map), true);
+    assert.equal(wouldCreateRelativeCycle('a', 'b', map), true);
+    assert.equal(wouldCreateRelativeCycle('a', 'c', map), true);
+    assert.equal(wouldCreateRelativeCycle('d', 'c', map), false);
+  });
+
+  it('tracks disconnected actions and respects manual custom edges', () => {
+    const actions = [
+      { id: 'a1', scheduledFor: new Date('2027-01-05T12:00:00.000Z') },
+      { id: 'a2', scheduledFor: new Date('2027-01-05T15:00:00.000Z') },
+    ];
+    assert.equal(
+      computeDisconnectedActionIds({ actions, removedDefaultEdges: [], customEdges: [] }).size,
+      0,
+    );
+    const disc = computeDisconnectedActionIds({
+      actions,
+      removedDefaultEdges: ['def_camp__timer_a1'],
+      customEdges: [],
+    });
+    assert.deepEqual(Array.from(disc).sort(), ['a1', 'a2']);
+    const recon = computeDisconnectedActionIds({
+      actions,
+      removedDefaultEdges: ['def_camp__timer_a1'],
+      customEdges: [{ from: 'campaign', to: 'timer_a1' }],
+    });
+    assert.equal(recon.size, 0);
+  });
+});

@@ -5,7 +5,7 @@ import { prisma } from '../../lib/prisma.js';
 import { sanitizeCsvCell } from '../../lib/text-utils.js';
 import { isValidHttpUrl } from '../../lib/url-safety.js';
 import { authenticate } from '../auth/auth.guard.js';
-import { groupOpsQueue } from '../../queues/queues.js';
+import { groupOpsQueue, schedulerQueue } from '../../queues/queues.js';
 import { refreshRedirectCache } from '../redirector/redirector.service.js';
 import { getProvider } from '../../providers/provider.factory.js';
 import { EvolutionProvider } from '../../providers/evolution.provider.js';
@@ -15,6 +15,10 @@ import {
   collectAllCampaignAdminPhones,
   requestAutoProvisionIfNeeded,
 } from './auto-provision.service.js';
+import {
+  computeDisconnectedActionIds,
+  isScheduleExpired,
+} from './scheduler-enhancements.js';
 import { filterInstanceIdsForProject, resolveRequestProject } from '../projects/project-context.js';
 
 const httpUrlSchema = z.string().url().refine(isValidHttpUrl, 'Apenas URLs http:// ou https:// são permitidas');
@@ -504,8 +508,15 @@ export async function campaignsRoutes(app: FastifyInstance) {
       }
     }
 
-    // Automatically whitelist explicit admin/backup phones so Guardian never kicks them
     if (campaignFields.autoProvisionConfig !== undefined) {
+      const existingCfg =
+        existing.autoProvisionConfig && typeof existing.autoProvisionConfig === 'object'
+          ? (existing.autoProvisionConfig as Record<string, unknown>)
+          : {};
+      if (existingCfg.canvasState !== undefined) {
+        (campaignFields.autoProvisionConfig as Record<string, unknown>).canvasState =
+          existingCfg.canvasState;
+      }
       const adminPhones = await collectAllCampaignAdminPhones({
         projectId: project.id,
         instance: nextPrimaryInstance,
@@ -1213,6 +1224,156 @@ export async function campaignsRoutes(app: FastifyInstance) {
       url: parsed.data.url,
       requirePhoneConfirm: parsed.data.requirePhoneConfirm,
     });
+  });
+
+  const canvasNodePosSchema = z.object({
+    x: z.number().finite().min(-50000).max(50000),
+    y: z.number().finite().min(-50000).max(50000),
+  });
+
+  const canvasStateSchema = z.object({
+    positions: z.record(z.string().max(120), canvasNodePosSchema).optional(),
+    removedDefaultEdges: z.array(z.string().max(220)).max(500).default([]),
+    customEdges: z
+      .array(
+        z.object({
+          id: z.string().max(120),
+          from: z.string().max(120),
+          to: z.string().max(120),
+        }),
+      )
+      .max(500)
+      .default([]),
+    notes: z
+      .array(
+        z.object({
+          id: z.string().max(120),
+          x: z.number().finite().min(-50000).max(50000),
+          y: z.number().finite().min(-50000).max(50000),
+          text: z.string().max(2000),
+        }),
+      )
+      .max(100)
+      .default([]),
+  });
+
+  app.get('/api/campaigns/:id/canvas-state', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
+    const { id } = request.params as { id: string };
+    const idCheck = z.string().uuid().safeParse(id);
+    if (!idCheck.success) return reply.code(400).send({ error: 'ID de campanha inválido.' });
+
+    const campaign = await prisma.campaign.findFirst({
+      where: { id, projectId: project.id },
+      select: { autoProvisionConfig: true },
+    });
+    if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
+
+    const cfg =
+      campaign.autoProvisionConfig && typeof campaign.autoProvisionConfig === 'object'
+        ? (campaign.autoProvisionConfig as Record<string, unknown>)
+        : {};
+    const canvasState =
+      cfg.canvasState && typeof cfg.canvasState === 'object' ? cfg.canvasState : null;
+
+    return { canvasState };
+  });
+
+  app.put('/api/campaigns/:id/canvas-state', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
+    const { id } = request.params as { id: string };
+    const idCheck = z.string().uuid().safeParse(id);
+    if (!idCheck.success) return reply.code(400).send({ error: 'ID de campanha inválido.' });
+
+    const parsed = canvasStateSchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+
+    // Cap positions keys to avoid oversized JSON blobs
+    const rawPos = parsed.data.positions || {};
+    const posEntries = Object.entries(rawPos).slice(0, 600);
+    const cleanPositions = Object.fromEntries(posEntries);
+
+    const existing = await prisma.campaign.findFirst({
+      where: { id, projectId: project.id },
+      select: {
+        id: true,
+        autoProvisionConfig: true,
+        scheduledActions: {
+          select: { id: true, scheduledFor: true, status: true, payload: true },
+        },
+      },
+    });
+    if (!existing) return reply.code(404).send({ error: 'Campanha não encontrada' });
+
+    const canvasState = {
+      positions: cleanPositions,
+      removedDefaultEdges: parsed.data.removedDefaultEdges,
+      customEdges: parsed.data.customEdges,
+      notes: parsed.data.notes,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const existingCfg =
+      existing.autoProvisionConfig && typeof existing.autoProvisionConfig === 'object'
+        ? (existing.autoProvisionConfig as Record<string, unknown>)
+        : {};
+
+    await prisma.campaign.update({
+      where: { id },
+      data: {
+        autoProvisionConfig: {
+          ...existingCfg,
+          canvasState,
+        } as object,
+      },
+    });
+
+    // Sync real payload.disconnected flag strictly on pending actions + BullMQ queue (NO-07/NO-09)
+    const disconnectedIds = computeDisconnectedActionIds({
+      actions: existing.scheduledActions.map((a) => ({ id: a.id, scheduledFor: a.scheduledFor })),
+      removedDefaultEdges: parsed.data.removedDefaultEdges,
+      customEdges: parsed.data.customEdges,
+    });
+
+    let updatedCount = 0;
+    for (const act of existing.scheduledActions) {
+      if (act.status !== 'pending') continue;
+      const p =
+        act.payload && typeof act.payload === 'object'
+          ? (act.payload as Record<string, unknown>)
+          : {};
+      const shouldDisconnect = disconnectedIds.has(act.id);
+      const wasDisconnected = p.disconnected === true;
+      if (shouldDisconnect === wasDisconnected) continue;
+
+      const nextPayload = { ...p, disconnected: shouldDisconnect };
+      await prisma.scheduledAction.update({
+        where: { id: act.id },
+        data: { payload: nextPayload as object },
+      });
+      updatedCount += 1;
+
+      const existingJob = await schedulerQueue.getJob(`sched_${act.id}`).catch(() => null);
+      if (shouldDisconnect || p.targetFilter === 'paused' || isScheduleExpired(p.expiresAt)) {
+        if (existingJob) await existingJob.remove().catch(() => {});
+      } else {
+        if (existingJob) await existingJob.remove().catch(() => {});
+        await schedulerQueue.add(
+          'execute-scheduled-action',
+          { scheduledActionId: act.id },
+          {
+            delay: Math.max(0, act.scheduledFor.getTime() - Date.now()),
+            jobId: `sched_${act.id}`,
+          },
+        );
+      }
+    }
+
+    return { ok: true, canvasState, disconnectedCount: disconnectedIds.size, updatedCount };
   });
 
   app.delete('/api/campaigns/:id', async (request, reply) => {

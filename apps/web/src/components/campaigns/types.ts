@@ -140,6 +140,12 @@ export interface SchedulePayload {
   expiresAt?: string | null;
   autoTrackLinks?: boolean;
   requirePhoneConfirm?: boolean;
+  scheduleMode?: 'fixed' | 'relative';
+  relativeToId?: string | null;
+  relativeOffsetMin?: number;
+  weekdays?: number[];
+  targetFilter?: 'inherit' | 'only_open' | 'only_first' | 'paused';
+  disconnected?: boolean;
   blocks?: ScheduleBlock[];
   executionReport?: ExecutionReport;
 }

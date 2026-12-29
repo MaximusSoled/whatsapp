@@ -1,7 +1,7 @@
 'use client';
 
-import { useRef, useState } from 'react';
-import { FileText, Link2, Mic, Square, Trash2, UploadCloud } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { FileText, Link2, Mic, Pause, Play, Square, Trash2, UploadCloud } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import { sanitizeImageUrl } from '@/lib/format';
 
@@ -29,6 +29,16 @@ const LABEL_BY_KIND: Record<MediaUploadFieldProps['kind'], string> = {
   document: 'Envie um arquivo PDF',
 };
 
+const WAVE_BARS = [
+  6, 12, 18, 10, 20, 14, 22, 11, 16, 8, 15, 21, 13, 9, 19, 14, 10, 17, 12, 8, 14, 18, 11, 7,
+];
+
+function fmtTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return '0:00';
+  const s = Math.floor(sec);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
 export function MediaUploadField({
   kind,
   value,
@@ -38,12 +48,47 @@ export function MediaUploadField({
 }: MediaUploadFieldProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const recTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const chunksRef = useRef<Blob[]>([]);
+
   const [uploading, setUploading] = useState(false);
   const [recording, setRecording] = useState(false);
+  const [recSeconds, setRecSeconds] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [duration, setDuration] = useState(0);
+  const [currentTime, setCurrentTime] = useState(0);
   const [dragOver, setDragOver] = useState(false);
   const [showUrlInput, setShowUrlInput] = useState(false);
   const [error, setError] = useState('');
+
+  // Clean up audio element, MediaRecorder, and microphone stream on unmount
+  useEffect(() => {
+    return () => {
+      if (recTimerRef.current) clearInterval(recTimerRef.current);
+      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+        try {
+          recorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+      }
+      if (audioRef.current) {
+        audioRef.current.pause();
+      }
+    };
+  }, []);
+
+  // Reset playback state when media URL changes
+  useEffect(() => {
+    setPlaying(false);
+    setCurrentTime(0);
+    setDuration(0);
+  }, [value]);
 
   async function uploadFile(file: File) {
     if (file.size > 15 * 1024 * 1024) {
@@ -100,6 +145,7 @@ export function MediaUploadField({
     setError('');
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
       const preferredMime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
         ? 'audio/webm;codecs=opus'
         : MediaRecorder.isTypeSupported('audio/ogg;codecs=opus')
@@ -115,31 +161,68 @@ export function MediaUploadField({
       };
       recorder.onstop = async () => {
         stream.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+        if (recTimerRef.current) {
+          clearInterval(recTimerRef.current);
+          recTimerRef.current = null;
+        }
         const blobMime = recorder.mimeType || 'audio/webm';
         const baseMime = blobMime.split(';')[0];
         const ext = baseMime.includes('ogg') ? 'ogg' : baseMime.includes('mp4') ? 'm4a' : 'webm';
         const blob = new Blob(chunksRef.current, { type: baseMime });
-        const file = new File([blob], `gravacao-${Date.now()}.${ext}`, { type: baseMime });
-        await uploadFile(file);
+        if (blob.size > 0) {
+          const file = new File([blob], `gravacao-${Date.now()}.${ext}`, { type: baseMime });
+          await uploadFile(file);
+        }
       };
 
       recorderRef.current = recorder;
       recorder.start();
+      setRecSeconds(0);
       setRecording(true);
+      recTimerRef.current = setInterval(() => {
+        setRecSeconds((s) => s + 1);
+      }, 1000);
     } catch {
       setError('Permissão de microfone negada ou indisponível neste navegador.');
     }
   }
 
-  function stopRecording() {
+  function stopRecording(cancel = false) {
+    if (recTimerRef.current) {
+      clearInterval(recTimerRef.current);
+      recTimerRef.current = null;
+    }
+    if (cancel) {
+      chunksRef.current = [];
+    }
     if (recorderRef.current && recorderRef.current.state !== 'inactive') {
       recorderRef.current.stop();
     }
     setRecording(false);
+    setRecSeconds(0);
+  }
+
+  function togglePlay() {
+    const el = audioRef.current;
+    if (!el) return;
+    if (el.paused) {
+      el.play().catch(() => {});
+    } else {
+      el.pause();
+    }
+  }
+
+  function seekToBar(barIdx: number) {
+    const el = audioRef.current;
+    if (!el || !duration) return;
+    el.currentTime = ((barIdx + 0.5) / WAVE_BARS.length) * duration;
+    setCurrentTime(el.currentTime);
   }
 
   const safeUrl = sanitizeImageUrl(value);
   const isAudioKind = kind === 'audio' || kind === 'ptt';
+  const progressPct = duration > 0 ? Math.min(1, currentTime / duration) : 0;
 
   return (
     <div className="space-y-2">
@@ -158,37 +241,132 @@ export function MediaUploadField({
       </div>
 
       {value ? (
-        <div className="flex items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-950 p-3">
-          {kind === 'image' && safeUrl && (
-            <img
+        isAudioKind && safeUrl ? (
+          <div className="flex items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-950/90 px-3 py-2.5">
+            <audio
+              ref={audioRef}
               src={safeUrl}
-              alt="Mídia enviada"
-              referrerPolicy="no-referrer"
-              className="h-12 w-12 shrink-0 rounded-lg border border-zinc-800 object-cover"
+              preload="metadata"
+              onLoadedMetadata={(e) => {
+                const d = (e.currentTarget as HTMLAudioElement).duration;
+                if (Number.isFinite(d)) setDuration(d);
+              }}
+              onTimeUpdate={(e) => setCurrentTime((e.currentTarget as HTMLAudioElement).currentTime)}
+              onPlay={() => setPlaying(true)}
+              onPause={() => setPlaying(false)}
+              onEnded={() => {
+                setPlaying(false);
+                setCurrentTime(0);
+              }}
+              className="hidden"
             />
-          )}
-          {kind === 'document' && (
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-zinc-900 text-sky-400">
-              <FileText className="h-5 w-5" />
+            <button
+              type="button"
+              onClick={togglePlay}
+              title={playing ? 'Pausar' : 'Ouvir'}
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-zinc-950 transition hover:bg-emerald-400"
+            >
+              {playing ? (
+                <Pause className="h-3.5 w-3.5 fill-current" />
+              ) : (
+                <Play className="ml-0.5 h-3.5 w-3.5 fill-current" />
+              )}
+            </button>
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex h-6 items-center gap-[3px]">
+                {WAVE_BARS.map((h, i) => {
+                  const filled = i / WAVE_BARS.length <= progressPct && progressPct > 0;
+                  return (
+                    <button
+                      key={i}
+                      type="button"
+                      onClick={() => seekToBar(i)}
+                      aria-label={`Ir para ${Math.round((i / WAVE_BARS.length) * 100)}%`}
+                      style={{ height: `${h}px` }}
+                      className={`w-[3px] shrink-0 rounded-full transition-colors ${
+                        filled ? 'bg-emerald-400' : 'bg-zinc-700 hover:bg-zinc-500'
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+              <div className="flex items-center justify-between gap-2 text-[10px] text-zinc-500">
+                <span className="truncate">{fileName || value.split('/').pop() || 'Áudio pronto'}</span>
+                <span className="shrink-0 font-mono tabular-nums text-zinc-400">
+                  {playing || currentTime > 0 ? `${fmtTime(currentTime)} / ` : ''}
+                  {duration > 0 ? fmtTime(duration) : '—'}
+                </span>
+              </div>
             </div>
-          )}
-          <div className="min-w-0 flex-1 space-y-1">
-            <p className="truncate text-xs font-medium text-zinc-200">
-              {fileName || value.split('/').pop() || 'Mídia anexada'}
-            </p>
-            {isAudioKind && safeUrl && (
-              <audio src={safeUrl} controls className="h-8 w-full max-w-xs" />
-            )}
-            <p className="truncate text-[10px] text-emerald-400">Pronto para envio</p>
+            <button
+              type="button"
+              onClick={() => {
+                audioRef.current?.pause();
+                onChange('', '');
+              }}
+              title="Remover áudio"
+              className="shrink-0 rounded-lg border border-zinc-800 p-2 text-zinc-400 transition hover:border-rose-500/30 hover:bg-rose-500/10 hover:text-rose-400"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => onChange('', '')}
-            title="Remover mídia"
-            className="shrink-0 rounded-lg border border-zinc-800 p-2 text-zinc-400 transition hover:border-rose-500/30 hover:bg-rose-500/10 hover:text-rose-400"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-          </button>
+        ) : (
+          <div className="flex items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-950 p-3">
+            {kind === 'image' && safeUrl && (
+              <img
+                src={safeUrl}
+                alt="Mídia enviada"
+                referrerPolicy="no-referrer"
+                className="h-12 w-12 shrink-0 rounded-lg border border-zinc-800 object-cover"
+              />
+            )}
+            {kind === 'document' && (
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-zinc-900 text-sky-400">
+                <FileText className="h-5 w-5" />
+              </div>
+            )}
+            <div className="min-w-0 flex-1 space-y-1">
+              <p className="truncate text-xs font-medium text-zinc-200">
+                {fileName || value.split('/').pop() || 'Mídia anexada'}
+              </p>
+              <p className="truncate text-[10px] text-emerald-400">Pronto para envio</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onChange('', '')}
+              title="Remover mídia"
+              className="shrink-0 rounded-lg border border-zinc-800 p-2 text-zinc-400 transition hover:border-rose-500/30 hover:bg-rose-500/10 hover:text-rose-400"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )
+      ) : recording ? (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-rose-500" />
+            <span className="font-mono text-xs font-semibold tabular-nums text-rose-200">
+              {fmtTime(recSeconds)}
+            </span>
+            <span className="truncate text-[11px] text-rose-200/80">Gravando áudio...</span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => stopRecording(true)}
+              className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              onClick={() => stopRecording(false)}
+              className="inline-flex items-center gap-1 rounded-lg bg-emerald-500 px-3 py-1 text-[11px] font-semibold text-zinc-950 hover:bg-emerald-400"
+            >
+              <Square className="h-2.5 w-2.5 fill-current" />
+              Parar
+            </button>
+          </div>
         </div>
       ) : (
         <div
@@ -222,50 +400,43 @@ export function MediaUploadField({
           />
 
           <div className="flex flex-wrap items-center justify-center gap-2">
+            {isAudioKind && (
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={() => void startRecording()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-50"
+              >
+                <Mic className="h-3.5 w-3.5" />
+                Gravar áudio
+              </button>
+            )}
             <button
               type="button"
-              disabled={uploading || recording}
+              disabled={uploading}
               onClick={() => inputRef.current?.click()}
               className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-100 transition hover:bg-zinc-800 disabled:opacity-50"
             >
               <UploadCloud className="h-3.5 w-3.5 text-emerald-400" />
               {uploading ? 'Enviando...' : 'Escolher arquivo'}
             </button>
-
-            {isAudioKind && (
-              <button
-                type="button"
-                disabled={uploading}
-                onClick={() => (recording ? stopRecording() : void startRecording())}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:opacity-50 ${
-                  recording
-                    ? 'bg-rose-500 text-white hover:bg-rose-400'
-                    : 'border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20'
-                }`}
-              >
-                {recording ? (
-                  <>
-                    <Square className="h-3 w-3 fill-current" />
-                    Parar gravação
-                  </>
-                ) : (
-                  <>
-                    <Mic className="h-3.5 w-3.5" />
-                    Gravar áudio
-                  </>
-                )}
-              </button>
-            )}
           </div>
           <p className="text-[11px] text-zinc-500">
-            Máximo 15 MB · {kind === 'image' ? 'JPG, PNG, WebP ou GIF' : kind === 'video' ? 'MP4 ou WebM' : kind === 'document' ? 'PDF' : 'OGG, MP3, M4A ou WAV'}
+            Máximo 15 MB ·{' '}
+            {kind === 'image'
+              ? 'JPG, PNG, WebP ou GIF'
+              : kind === 'video'
+                ? 'MP4 ou WebM'
+                : kind === 'document'
+                  ? 'PDF'
+                  : 'OGG, MP3, M4A ou WAV'}
           </p>
         </div>
       )}
 
       {showUrlInput && (
         <input
-          type="url"
+          type="text"
           value={value}
           onChange={(e) => onChange(e.target.value, '')}
           placeholder="https://exemplo.com/arquivo"

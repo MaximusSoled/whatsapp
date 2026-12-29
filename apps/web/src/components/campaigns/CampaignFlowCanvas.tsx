@@ -18,6 +18,7 @@ import {
   Type,
   Unlock,
 } from 'lucide-react';
+import { apiFetch } from '@/lib/api';
 import type { CampaignDetail, ScheduleItem } from './types';
 
 type QuickDropKind = 'send_message' | 'update_meta' | 'open_group' | 'close_group';
@@ -26,6 +27,7 @@ interface CampaignFlowCanvasProps {
   campaign: CampaignDetail;
   schedules: ScheduleItem[];
   onEdit: (item: ScheduleItem) => void;
+  onEditTimer?: (item: ScheduleItem) => void;
   onDuplicate: (item: ScheduleItem) => void;
   onDelete: (item: ScheduleItem) => void;
   onQuickCreate: (kind: QuickDropKind, suggestedDateIso?: string) => void;
@@ -35,6 +37,8 @@ interface CampaignFlowCanvasProps {
   onOpenSettings?: () => void;
   onOpenFullScreen?: () => void;
   fullScreen?: boolean;
+  phaseFilter?: string;
+  onSynced?: () => void;
   resetSignal?: number;
   undoSignal?: number;
   onUndoAvailableChange?: (canUndo: boolean) => void;
@@ -164,6 +168,7 @@ export function CampaignFlowCanvas({
   campaign,
   schedules,
   onEdit,
+  onEditTimer,
   onDuplicate,
   onDelete,
   onQuickCreate,
@@ -173,6 +178,8 @@ export function CampaignFlowCanvas({
   onOpenSettings,
   onOpenFullScreen,
   fullScreen = false,
+  phaseFilter = 'all',
+  onSynced,
   resetSignal,
   undoSignal,
   onUndoAvailableChange,
@@ -185,6 +192,9 @@ export function CampaignFlowCanvas({
   const lastResetRef = useRef<number | undefined>(resetSignal);
   const lastUndoRef = useRef<number | undefined>(undoSignal);
   const hydratedRef = useRef(false);
+  const skipNextSaveRef = useRef(true);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [syncStatus, setSyncStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
 
   const [zoom, setZoom] = useState(0.86);
   const [pan, setPan] = useState<NodePos>({ x: 24, y: 20 });
@@ -267,39 +277,96 @@ export function CampaignFlowCanvas({
     onUndoAvailableChange?.(undoStack.length > 0);
   }, [undoStack.length, onUndoAvailableChange]);
 
-  // Load persisted canvas layout for this campaign
+  // Load persisted canvas layout from server (one-time fallback to legacy localStorage)
   useEffect(() => {
+    let active = true;
     hydratedRef.current = false;
-    try {
-      const raw = localStorage.getItem(storageKey);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Partial<CanvasSnapshot>;
-        if (parsed.positions && typeof parsed.positions === 'object') setPositions(parsed.positions);
-        if (Array.isArray(parsed.removedDefaultEdges)) setRemovedDefaultEdges(parsed.removedDefaultEdges);
-        if (Array.isArray(parsed.customEdges)) setCustomEdges(parsed.customEdges);
-        if (Array.isArray(parsed.notes)) setNotes(parsed.notes);
-      } else {
-        setPositions({});
-        setRemovedDefaultEdges([]);
-        setCustomEdges([]);
-        setNotes([]);
-      }
-    } catch {
-      // ignore storage errors
-    } finally {
-      hydratedRef.current = true;
-    }
-  }, [storageKey]);
+    skipNextSaveRef.current = true;
 
+    const applyState = (parsed: Partial<CanvasSnapshot>) => {
+      setPositions(parsed.positions && typeof parsed.positions === 'object' ? parsed.positions : {});
+      setRemovedDefaultEdges(
+        Array.isArray(parsed.removedDefaultEdges) ? parsed.removedDefaultEdges : [],
+      );
+      setCustomEdges(Array.isArray(parsed.customEdges) ? parsed.customEdges : []);
+      setNotes(Array.isArray(parsed.notes) ? parsed.notes : []);
+    };
+
+    apiFetch<{ canvasState: Partial<CanvasSnapshot> | null }>(
+      `/api/campaigns/${campaign.id}/canvas-state`,
+    )
+      .then((res) => {
+        if (!active) return;
+        if (res.canvasState && typeof res.canvasState === 'object') {
+          applyState(res.canvasState);
+        } else {
+          try {
+            const raw = localStorage.getItem(storageKey);
+            if (raw) {
+              applyState(JSON.parse(raw) as Partial<CanvasSnapshot>);
+            } else {
+              applyState({});
+            }
+          } catch {
+            applyState({});
+          }
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        try {
+          const raw = localStorage.getItem(storageKey);
+          if (raw) applyState(JSON.parse(raw) as Partial<CanvasSnapshot>);
+        } catch {
+          // ignore
+        }
+      })
+      .finally(() => {
+        if (!active) return;
+        hydratedRef.current = true;
+      });
+
+    return () => {
+      active = false;
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    };
+  }, [campaign.id, storageKey]);
+
+  // Persist locally immediately and sync to server debounced (650ms)
   useEffect(() => {
     if (!hydratedRef.current) return;
+    if (skipNextSaveRef.current) {
+      skipNextSaveRef.current = false;
+      return;
+    }
+    const data: CanvasSnapshot = { positions, removedDefaultEdges, customEdges, notes };
     try {
-      const data: CanvasSnapshot = { positions, removedDefaultEdges, customEdges, notes };
       localStorage.setItem(storageKey, JSON.stringify(data));
     } catch {
       // ignore storage errors
     }
-  }, [storageKey, positions, removedDefaultEdges, customEdges, notes]);
+
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    setSyncStatus('saving');
+    saveTimerRef.current = setTimeout(() => {
+      apiFetch<{ ok: boolean; updatedCount?: number }>(
+        `/api/campaigns/${campaign.id}/canvas-state`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(data),
+        },
+      )
+        .then((res) => {
+          setSyncStatus('saved');
+          if ((res.updatedCount || 0) > 0) {
+            onSynced?.();
+          }
+        })
+        .catch(() => {
+          setSyncStatus('idle');
+        });
+    }, 650);
+  }, [campaign.id, storageKey, positions, removedDefaultEdges, customEdges, notes, onSynced]);
 
   const handleUndo = useCallback(() => {
     setUndoStack((prev) => {
@@ -388,15 +455,35 @@ export function CampaignFlowCanvas({
     return map;
   }, [dayGroups]);
 
+  const phaseOffsetY = useMemo(() => {
+    if (phaseFilter === 'all' || dayGroups.length === 0) return 0;
+    let minY = Number.POSITIVE_INFINITY;
+    for (const day of dayGroups) {
+      for (const item of day.items) {
+        const tp = positions[`timer_${item.id}`] || defaultPositions[`timer_${item.id}`];
+        const ap = positions[`action_${item.id}`] || defaultPositions[`action_${item.id}`];
+        if (tp && Number.isFinite(tp.y)) minY = Math.min(minY, tp.y);
+        if (ap && Number.isFinite(ap.y)) minY = Math.min(minY, ap.y);
+      }
+    }
+    return Number.isFinite(minY) ? minY - 82 : 0;
+  }, [phaseFilter, dayGroups, positions, defaultPositions]);
+
+  useEffect(() => {
+    setPan({ x: 24, y: 20 });
+  }, [phaseFilter]);
+
   const getPos = useCallback(
     (id: string): NodePos => {
       const p = positions[id] || defaultPositions[id] || { x: 100, y: 100 };
-      return {
-        x: Number.isFinite(p.x) ? p.x : 100,
-        y: Number.isFinite(p.y) ? p.y : 100,
-      };
+      const rawX = Number.isFinite(p.x) ? p.x : 100;
+      const rawY = Number.isFinite(p.y) ? p.y : 100;
+      if (id === 'campaign' || phaseOffsetY === 0) {
+        return { x: rawX, y: rawY };
+      }
+      return { x: rawX, y: rawY - phaseOffsetY };
     },
-    [positions, defaultPositions],
+    [positions, defaultPositions, phaseOffsetY],
   );
 
   // Build visible edges (default chain + manual overrides)
@@ -897,6 +984,18 @@ export function CampaignFlowCanvas({
 
         {/* Top-Right Compact Zoom Controls */}
         <div className="absolute right-3 top-3 z-20 flex items-center gap-1 rounded-xl border border-zinc-800/90 bg-[#111114]/90 px-1.5 py-1 shadow-xl backdrop-blur-md">
+          {syncStatus !== 'idle' && (
+            <>
+              <span
+                className={`px-1.5 text-[10px] font-medium ${
+                  syncStatus === 'saving' ? 'text-amber-300' : 'text-emerald-400/90'
+                }`}
+              >
+                {syncStatus === 'saving' ? 'Salvando...' : 'Salvo'}
+              </span>
+              <span className="mx-0.5 h-3.5 w-px bg-zinc-800" />
+            </>
+          )}
           <button
             type="button"
             title="Afastar"
@@ -1182,9 +1281,10 @@ export function CampaignFlowCanvas({
               const actionId = `action_${item.id}`;
               const tp = getPos(timerId);
               const ap = getPos(actionId);
+              const isPausedFilter = item.payload?.targetFilter === 'paused';
               const targetCount = getActionGroupCount(item, totalGroups);
-              const timerConnected = connectedNodeIds.has(timerId);
-              const actionConnected = connectedNodeIds.has(actionId);
+              const timerConnected = connectedNodeIds.has(timerId) && !isPausedFilter;
+              const actionConnected = connectedNodeIds.has(actionId) && !isPausedFilter;
               const timerGroups = timerConnected ? targetCount : 0;
               const actionGroups = actionConnected ? targetCount : 0;
               const timerSem = getSemaphoreCounts(item, targetCount, timerConnected);
@@ -1242,7 +1342,10 @@ export function CampaignFlowCanvas({
                       });
                     }}
                     onClick={() => {
-                      if (!dragMovedRef.current) onEdit(item);
+                      if (!dragMovedRef.current) {
+                        if (onEditTimer) onEditTimer(item);
+                        else onEdit(item);
+                      }
                     }}
                     onContextMenu={(e) => {
                       e.preventDefault();
@@ -1448,9 +1551,11 @@ export function CampaignFlowCanvas({
                         isDimAction ? 'text-amber-400' : 'text-zinc-400'
                       }`}
                     >
-                      {isDimAction
-                        ? '⚠ Conecte a um horário'
-                        : `◷ ${formatDateTimeShort(item.scheduledFor)}`}
+                      {isPausedFilter
+                        ? '⏸ Pausado'
+                        : isDimAction
+                          ? '⚠ Conecte a um horário'
+                          : `◷ ${formatDateTimeShort(item.scheduledFor)}`}
                     </p>
                     {!isFar && (
                       <div

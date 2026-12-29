@@ -22,8 +22,11 @@ import {
 } from '../modules/campaigns/auto-provision.service.js';
 import { getTemperatureLabelPt } from '../modules/leads/lead-scoring.service.js';
 import {
+  computeNextRecurrenceDate,
   isScheduleExpired,
+  isScheduleHeldByCanvasOrPause,
   normalizeScheduleBlocks,
+  resolveTargetGroupsByFilter,
 } from '../modules/campaigns/scheduler-enhancements.js';
 
 const workerConnections = [
@@ -179,45 +182,41 @@ export const schedulerWorker = new Worker(
     });
     if (!action || action.status !== 'pending') return;
 
+    const payload = (action.payload && typeof action.payload === 'object'
+      ? action.payload
+      : {}) as Record<string, unknown>;
+
+    // Hold execution honestly when disconnected on canvas or explicitly paused (NO-07)
+    if (isScheduleHeldByCanvasOrPause(payload)) {
+      return;
+    }
+
     await prisma.scheduledAction.update({
       where: { id: action.id },
       data: { status: 'processing', errorMessage: null },
     });
 
-    const payload = (action.payload && typeof action.payload === 'object'
-      ? action.payload
-      : {}) as Record<string, unknown>;
-
     // Prefer retryGroupIds (one-time retry) without mutating recurring targetGroupIds
     const retryGroupIds = Array.isArray(payload.retryGroupIds)
-      ? new Set(payload.retryGroupIds.map(String).filter(Boolean))
+      ? payload.retryGroupIds.map(String).filter(Boolean)
       : null;
     const targetGroupIds = Array.isArray(payload.targetGroupIds)
-      ? new Set(payload.targetGroupIds.map(String).filter(Boolean))
+      ? payload.targetGroupIds.map(String).filter(Boolean)
       : null;
-    const activeIds = retryGroupIds && retryGroupIds.size > 0 ? retryGroupIds : targetGroupIds;
-    const targetGroups =
-      activeIds && activeIds.size > 0
-        ? action.campaign.groups.filter((g) => activeIds.has(g.id))
-        : action.campaign.groups;
+    const targetGroups = resolveTargetGroupsByFilter({
+      groups: action.campaign.groups,
+      targetGroupIds,
+      retryGroupIds,
+      targetFilter: payload.targetFilter,
+    });
 
     const scheduleNextRecurrence = async () => {
-      if (
-        action.recurrenceRule !== 'daily' &&
-        action.recurrenceRule !== 'weekdays' &&
-        action.recurrenceRule !== 'weekly'
-      ) {
-        return;
-      }
-      const nextDate = new Date(action.scheduledFor);
-      nextDate.setUTCDate(nextDate.getUTCDate() + (action.recurrenceRule === 'weekly' ? 7 : 1));
-      if (action.recurrenceRule === 'weekdays') {
-        // Evaluate day-of-week in BRT (America/Sao_Paulo, UTC-3) so Fri 22:00 BRT isn't treated as Sat
-        const getBrtDay = (d: Date) => new Date(d.getTime() - 3 * 60 * 60 * 1000).getUTCDay();
-        while (getBrtDay(nextDate) === 0 || getBrtDay(nextDate) === 6) {
-          nextDate.setUTCDate(nextDate.getUTCDate() + 1);
-        }
-      }
+      const nextDate = computeNextRecurrenceDate(
+        action.scheduledFor,
+        action.recurrenceRule,
+        payload.weekdays,
+      );
+      if (!nextDate) return;
       const { executionReport: _prevReport, retryGroupIds: _prevRetry, ...cleanPayload } = payload;
       const nextAction = await prisma.scheduledAction.create({
         data: {

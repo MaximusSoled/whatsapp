@@ -14,6 +14,7 @@ import {
   Clock,
   Columns3,
   Copy,
+  Eye,
   FileText,
   GitBranch,
   Image as ImageIcon,
@@ -41,6 +42,7 @@ import { apiFetch } from '@/lib/api';
 import { ObsidianSelect } from '@/components/ui/ObsidianSelect';
 import { CampaignFlowCanvas } from './CampaignFlowCanvas';
 import { MediaUploadField } from './MediaUploadField';
+import { ScheduleTimerModal } from './ScheduleTimerModal';
 import { WhatsAppPreview } from './WhatsAppPreview';
 import type { CampaignDetail, ScheduleBlock, ScheduleItem } from './types';
 
@@ -241,6 +243,8 @@ export function CampaignSchedulerTab({
 
   // Message Composer Slide-Over Drawer
   const [composerOpen, setComposerOpen] = useState(false);
+  const [showCanvasPreview, setShowCanvasPreview] = useState(false);
+  const [timerItem, setTimerItem] = useState<ScheduleItem | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [title, setTitle] = useState('');
   const [phaseTag, setPhaseTag] = useState('');
@@ -845,6 +849,7 @@ export function CampaignSchedulerTab({
           fullScreen
           campaign={campaign}
           schedules={filteredFlowSchedules}
+          phaseFilter={effectivePhaseFilter}
           resetSignal={canvasResetSignal}
           undoSignal={canvasUndoSignal}
           onUndoAvailableChange={onCanvasUndoAvailableChange}
@@ -852,7 +857,12 @@ export function CampaignSchedulerTab({
           onFocusHandled={onFocusHandled}
           onOpenGroups={onOpenGroups}
           onOpenSettings={onOpenSettings}
-          onEdit={(item) => loadScheduleForEdit(item)}
+          onSynced={() => void onUpdated()}
+          onEditTimer={(item) => setTimerItem(item)}
+          onEdit={(item) => {
+            setShowCanvasPreview(false);
+            loadScheduleForEdit(item);
+          }}
           onDuplicate={(item) => void handleScheduleAction(item.id, 'duplicate_day')}
           onRunNow={(item) => void handleScheduleAction(item.id, 'run-now')}
           onDuplicateDay={(items, label) => void handleDuplicateDay(items, label)}
@@ -1658,25 +1668,57 @@ export function CampaignSchedulerTab({
         </>
       )}
 
-      {/* Message Composer Slide-Over Drawer */}
+      {/* Message Composer (Calm centered 1-col modal in canvasOnly, side drawer in panel) */}
       {composerOpen && (
         <div
-          className="fixed inset-0 z-50 flex justify-end bg-black/75 backdrop-blur-xs"
+          className={`fixed inset-0 z-50 flex backdrop-blur-md ${
+            canvasOnly
+              ? 'items-center justify-center bg-black/65 p-3 sm:p-6'
+              : 'justify-end bg-black/75'
+          }`}
           onClick={(e) => {
             if (e.target === e.currentTarget) setComposerOpen(false);
           }}
         >
-          <div className="flex h-full w-full max-w-5xl flex-col overflow-hidden border-l border-zinc-800 bg-[#0d0d10] shadow-2xl">
+          <div
+            className={`flex flex-col overflow-hidden border-zinc-800 shadow-2xl ${
+              canvasOnly
+                ? 'max-h-[90vh] w-full max-w-[620px] rounded-2xl border bg-[#141417]'
+                : 'h-full w-full max-w-5xl border-l bg-[#0d0d10]'
+            }`}
+          >
             <div className="flex shrink-0 items-center justify-between gap-3 border-b border-zinc-800/80 bg-[#111114] px-5 py-4">
               <div className="min-w-0">
                 <h2 className="text-sm font-semibold text-zinc-100">
-                  {editingId ? 'Editar Ação na Linha do Tempo' : 'Nova Mensagem / Controle de Grupos'}
+                  {editingId
+                    ? canvasOnly
+                      ? 'Editar Mensagem / Ação'
+                      : 'Editar Ação na Linha do Tempo'
+                    : 'Nova Mensagem / Controle de Grupos'}
                 </h2>
                 <p className="truncate text-[11px] text-zinc-400">
-                  Veja a prévia real no WhatsApp antes de enviar ou agendar.
+                  {canvasOnly
+                    ? 'A agenda fica no ícone Horário separado no fluxo.'
+                    : 'Veja a prévia real no WhatsApp antes de enviar ou agendar.'}
                 </p>
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
+                {canvasOnly && (
+                  <button
+                    type="button"
+                    onClick={() => setShowCanvasPreview((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition ${
+                      showCanvasPreview
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                        : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:bg-zinc-800'
+                    }`}
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">
+                      {showCanvasPreview ? 'Editar' : 'Prévia'}
+                    </span>
+                  </button>
+                )}
                 {editingId && (
                   <>
                     <button
@@ -1721,9 +1763,19 @@ export function CampaignSchedulerTab({
             <form
               id="scheduler-composer-form"
               onSubmit={handleSubmitComposer}
-              className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto lg:grid-cols-12"
+              className={`grid min-h-0 flex-1 grid-cols-1 overflow-y-auto ${
+                canvasOnly ? '' : 'lg:grid-cols-12'
+              }`}
             >
-              <div className="min-w-0 space-y-4 p-5 lg:col-span-7 lg:overflow-y-auto">
+              <div
+                className={`min-w-0 space-y-4 p-5 ${
+                  canvasOnly
+                    ? showCanvasPreview
+                      ? 'hidden'
+                      : ''
+                    : 'lg:col-span-7 lg:overflow-y-auto'
+                }`}
+              >
                 <div className="grid grid-cols-3 gap-2">
                   {(
                     [
@@ -2183,8 +2235,8 @@ export function CampaignSchedulerTab({
                   )}
                 </div>
 
-                {/* Timing */}
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                {/* Timing (hidden while editing existing node in canvasOnly — use Horário modal) */}
+                <div className={canvasOnly && editingId ? 'hidden' : 'grid grid-cols-1 gap-3 sm:grid-cols-3'}>
                   <div>
                     <label className="mb-1 block text-[11px] text-zinc-400">Quando</label>
                     <div className="flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-xs">
@@ -2292,7 +2344,15 @@ export function CampaignSchedulerTab({
                 )}
               </div>
 
-              <div className="min-w-0 border-t border-zinc-800/80 bg-[#09090b] p-5 lg:col-span-5 lg:border-l lg:border-t-0">
+              <div
+                className={`min-w-0 bg-[#09090b] p-5 ${
+                  canvasOnly
+                    ? showCanvasPreview
+                      ? ''
+                      : 'hidden'
+                    : 'border-t border-zinc-800/80 lg:col-span-5 lg:border-l lg:border-t-0'
+                }`}
+              >
                 <div className="sticky top-5 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
@@ -2409,6 +2469,17 @@ export function CampaignSchedulerTab({
           </form>
         </div>
       )}
+
+      <ScheduleTimerModal
+        open={Boolean(timerItem)}
+        campaign={campaign}
+        item={timerItem}
+        onClose={() => setTimerItem(null)}
+        onSaved={onUpdated}
+        onFeedback={onFeedback}
+        onDuplicate={(item) => void handleScheduleAction(item.id, 'duplicate_day')}
+        onDelete={(item) => void handleScheduleAction(item.id, 'delete')}
+      />
     </div>
   );
 }

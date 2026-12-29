@@ -5,7 +5,11 @@ import { prisma } from '../../lib/prisma.js';
 import { authenticate } from '../auth/auth.guard.js';
 import { resolveRequestProject } from '../projects/project-context.js';
 import { schedulerQueue } from '../../queues/queues.js';
-import { isScheduleExpired } from '../campaigns/scheduler-enhancements.js';
+import {
+  isScheduleExpired,
+  isScheduleHeldByCanvasOrPause,
+  wouldCreateRelativeCycle,
+} from '../campaigns/scheduler-enhancements.js';
 
 const mediaRefSchema = z
   .string()
@@ -69,6 +73,12 @@ const schedulePayloadSchema = z.object({
   speed: z.enum(['safe', 'normal', 'fast']).optional(),
   autoTrackLinks: z.boolean().optional(),
   requirePhoneConfirm: z.boolean().optional(),
+  scheduleMode: z.enum(['fixed', 'relative']).optional(),
+  relativeToId: z.string().uuid().nullable().optional(),
+  relativeOffsetMin: z.number().int().min(1).max(10080).optional(),
+  weekdays: z.array(z.number().int().min(0).max(6)).max(7).optional(),
+  targetFilter: z.enum(['inherit', 'only_open', 'only_first', 'paused']).optional(),
+  disconnected: z.boolean().optional(),
 });
 
 const createScheduleSchema = z.object({
@@ -119,16 +129,70 @@ const playbookSchema = z.object({
   speed: z.enum(['safe', 'normal', 'fast']).default('normal'),
 });
 
-async function replaceScheduleJob(scheduleId: string, delayMs: number) {
+async function removeScheduleJob(scheduleId: string) {
   const existingJob = await schedulerQueue.getJob(`sched_${scheduleId}`).catch(() => null);
   if (existingJob) {
     await existingJob.remove().catch(() => {});
   }
+}
+
+async function replaceScheduleJob(scheduleId: string, delayMs: number) {
+  await removeScheduleJob(scheduleId);
   await schedulerQueue.add(
     'execute-scheduled-action',
     { scheduledActionId: scheduleId },
     { delay: Math.max(0, delayMs), jobId: `sched_${scheduleId}` },
   );
+}
+
+async function syncPendingJobForPayload(scheduleId: string, scheduledFor: Date, payload: Record<string, unknown>) {
+  if (isScheduleHeldByCanvasOrPause(payload)) {
+    await removeScheduleJob(scheduleId);
+    return;
+  }
+  if (isScheduleExpired(payload.expiresAt)) {
+    await removeScheduleJob(scheduleId);
+    return;
+  }
+  await replaceScheduleJob(scheduleId, Math.max(0, scheduledFor.getTime() - Date.now()));
+}
+
+async function recalcRelativeChildren(campaignId: string, rootParentId: string) {
+  const allPending = await prisma.scheduledAction.findMany({
+    where: { campaignId, status: 'pending' },
+    select: { id: true, scheduledFor: true, payload: true },
+  });
+  const byId = new Map(allPending.map((a) => [a.id, a]));
+  const queue = [rootParentId];
+  const visited = new Set<string>([rootParentId]);
+
+  while (queue.length > 0) {
+    const parentId = queue.shift()!;
+    const parent = byId.get(parentId);
+    if (!parent) continue;
+    for (const child of allPending) {
+      if (visited.has(child.id)) continue;
+      const p =
+        child.payload && typeof child.payload === 'object'
+          ? (child.payload as Record<string, unknown>)
+          : {};
+      if (p.scheduleMode === 'relative' && p.relativeToId === parentId) {
+        const offsetMin =
+          typeof p.relativeOffsetMin === 'number' && Number.isFinite(p.relativeOffsetMin)
+            ? Math.max(1, Math.min(10080, Math.round(p.relativeOffsetMin)))
+            : 15;
+        const nextDate = new Date(parent.scheduledFor.getTime() + offsetMin * 60_000);
+        await prisma.scheduledAction.update({
+          where: { id: child.id },
+          data: { scheduledFor: nextDate },
+        });
+        child.scheduledFor = nextDate;
+        await syncPendingJobForPayload(child.id, nextDate, p);
+        visited.add(child.id);
+        queue.push(child.id);
+      }
+    }
+  }
 }
 
 export async function schedulerRoutes(app: FastifyInstance) {
@@ -143,6 +207,7 @@ export async function schedulerRoutes(app: FastifyInstance) {
       select: { id: true },
     });
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
+
     const schedules = await prisma.scheduledAction.findMany({
       where: { campaignId },
       orderBy: { scheduledFor: 'asc' },
@@ -163,12 +228,32 @@ export async function schedulerRoutes(app: FastifyInstance) {
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
 
     const sendNow = Boolean(parsed.data.sendNow);
-    const scheduledDate = sendNow
+    const payloadData = { ...parsed.data.payload } as Record<string, unknown>;
+    let scheduledDate = sendNow
       ? new Date()
       : parsed.data.scheduledFor
         ? new Date(parsed.data.scheduledFor)
         : new Date();
-    const delayMs = sendNow ? 0 : Math.max(0, scheduledDate.getTime() - Date.now());
+
+    if (!sendNow && payloadData.scheduleMode === 'relative' && payloadData.relativeToId) {
+      const parent = await prisma.scheduledAction.findFirst({
+        where: {
+          id: String(payloadData.relativeToId),
+          campaignId: parsed.data.campaignId,
+          campaign: { projectId: project.id },
+        },
+        select: { scheduledFor: true },
+      });
+      if (!parent) {
+        return reply.code(400).send({ error: 'Horário anterior não encontrado nesta campanha.' });
+      }
+      const offsetMin =
+        typeof payloadData.relativeOffsetMin === 'number'
+          ? Math.max(1, Math.min(10080, Math.round(payloadData.relativeOffsetMin)))
+          : 15;
+      scheduledDate = new Date(parent.scheduledFor.getTime() + offsetMin * 60_000);
+    }
+
     const rec =
       !sendNow && parsed.data.recurrenceRule && parsed.data.recurrenceRule !== 'none'
         ? parsed.data.recurrenceRule
@@ -180,12 +265,12 @@ export async function schedulerRoutes(app: FastifyInstance) {
         actionType: parsed.data.actionType,
         scheduledFor: scheduledDate,
         recurrenceRule: rec,
-        payload: parsed.data.payload,
+        payload: payloadData as object,
         status: 'pending',
       },
     });
 
-    await replaceScheduleJob(schedule.id, delayMs);
+    await syncPendingJobForPayload(schedule.id, scheduledDate, payloadData);
     return reply.code(201).send({ schedule });
   });
 
@@ -204,22 +289,54 @@ export async function schedulerRoutes(app: FastifyInstance) {
       return reply.code(409).send({ error: 'Apenas agendamentos pendentes ou com falha podem ser editados.' });
     }
 
-    const nextScheduledFor = parsed.data.scheduledFor
+    const prevPayload =
+      existing.payload && typeof existing.payload === 'object'
+        ? (existing.payload as Record<string, unknown>)
+        : {};
+    const { executionReport: _oldReport, ...cleanPrev } = prevPayload;
+    const nextPayload = parsed.data.payload
+      ? ({ ...cleanPrev, ...parsed.data.payload } as Record<string, unknown>)
+      : ({ ...cleanPrev } as Record<string, unknown>);
+
+    let nextScheduledFor = parsed.data.scheduledFor
       ? new Date(parsed.data.scheduledFor)
       : existing.scheduledFor;
+
+    if (nextPayload.scheduleMode === 'relative' && nextPayload.relativeToId) {
+      const candidateParentId = String(nextPayload.relativeToId);
+      const siblings = await prisma.scheduledAction.findMany({
+        where: { campaignId: existing.campaignId },
+        select: { id: true, scheduledFor: true, payload: true },
+      });
+      const parentMap = new Map<string, string>();
+      for (const s of siblings) {
+        const p = s.payload && typeof s.payload === 'object' ? (s.payload as Record<string, unknown>) : {};
+        if (p.scheduleMode === 'relative' && typeof p.relativeToId === 'string') {
+          parentMap.set(s.id, p.relativeToId);
+        }
+      }
+      if (wouldCreateRelativeCycle(id, candidateParentId, parentMap)) {
+        return reply.code(400).send({
+          error: 'Não é possível depender desse horário porque criaria um ciclo.',
+        });
+      }
+      const parent = siblings.find((s) => s.id === candidateParentId);
+      if (!parent) {
+        return reply.code(400).send({ error: 'Horário anterior não encontrado nesta campanha.' });
+      }
+      const offsetMin =
+        typeof nextPayload.relativeOffsetMin === 'number'
+          ? Math.max(1, Math.min(10080, Math.round(nextPayload.relativeOffsetMin)))
+          : 15;
+      nextScheduledFor = new Date(parent.scheduledFor.getTime() + offsetMin * 60_000);
+    }
+
     const nextRec =
       parsed.data.recurrenceRule !== undefined
         ? parsed.data.recurrenceRule === 'none'
           ? null
           : parsed.data.recurrenceRule
         : existing.recurrenceRule;
-
-    const prevPayload =
-      existing.payload && typeof existing.payload === 'object'
-        ? (existing.payload as Record<string, unknown>)
-        : {};
-    const { executionReport: _oldReport, ...cleanPrev } = prevPayload;
-    const nextPayload = parsed.data.payload ? { ...cleanPrev, ...parsed.data.payload } : cleanPrev;
 
     const schedule = await prisma.scheduledAction.update({
       where: { id },
@@ -233,8 +350,10 @@ export async function schedulerRoutes(app: FastifyInstance) {
       },
     });
 
-    const delayMs = Math.max(0, nextScheduledFor.getTime() - Date.now());
-    await replaceScheduleJob(schedule.id, delayMs);
+    await syncPendingJobForPayload(schedule.id, nextScheduledFor, nextPayload);
+    if (nextScheduledFor.getTime() !== existing.scheduledFor.getTime()) {
+      await recalcRelativeChildren(existing.campaignId, schedule.id);
+    }
     return { schedule };
   });
 

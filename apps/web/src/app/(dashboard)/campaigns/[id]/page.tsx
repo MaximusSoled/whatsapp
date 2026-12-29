@@ -408,6 +408,7 @@ export default function CampaignDetailPage() {
       {activeView === 'groups' && (
         <CampaignGroupsTab
           campaign={campaign}
+          instances={instances}
           onUpdated={loadCampaign}
           onFeedback={setFeedback}
           onOpenIdentityDrawer={(opts) => {

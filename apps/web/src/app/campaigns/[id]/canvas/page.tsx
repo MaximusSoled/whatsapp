@@ -806,6 +806,7 @@ function CampaignCanvasInner() {
             <div className="flex-1 overflow-y-auto p-5">
               <CampaignGroupsTab
                 campaign={campaign}
+                instances={instances}
                 onUpdated={loadCampaign}
                 onFeedback={showFeedback}
                 onOpenIdentityDrawer={(opts) => {

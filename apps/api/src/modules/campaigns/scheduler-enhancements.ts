@@ -193,3 +193,195 @@ export function getScheduleTrafficCounts(params: {
   }
   return { pending: 0, delivered: 0, failed: 0 };
 }
+
+export type ScheduleTargetFilter = 'inherit' | 'only_open' | 'only_first' | 'paused';
+
+export function isScheduleHeldByCanvasOrPause(payload: Record<string, unknown>): boolean {
+  return payload.disconnected === true || payload.targetFilter === 'paused';
+}
+
+/**
+ * Deterministically filters target groups for a scheduled action.
+ * Respects one-time `retryGroupIds`, `targetGroupIds`, and `targetFilter` (`inherit`, `only_open`, `only_first`, `paused`).
+ * `only_first` sorts by `sortOrder` ascending so `#01` is always chosen deterministically.
+ */
+export function resolveTargetGroupsByFilter<
+  T extends { id: string; isClosed?: boolean; sortOrder?: number },
+>(params: {
+  groups: T[];
+  targetGroupIds?: string[] | null;
+  retryGroupIds?: string[] | null;
+  targetFilter?: unknown;
+}): T[] {
+  const { groups, targetGroupIds, retryGroupIds, targetFilter } = params;
+  const sorted = [...groups].sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+
+  if (Array.isArray(retryGroupIds) && retryGroupIds.length > 0) {
+    const retrySet = new Set(retryGroupIds.map(String).filter(Boolean));
+    return sorted.filter((g) => retrySet.has(g.id));
+  }
+
+  const filter: ScheduleTargetFilter =
+    targetFilter === 'only_open' ||
+    targetFilter === 'only_first' ||
+    targetFilter === 'paused' ||
+    targetFilter === 'inherit'
+      ? targetFilter
+      : 'inherit';
+
+  if (filter === 'paused') return [];
+
+  const base =
+    Array.isArray(targetGroupIds) && targetGroupIds.length > 0
+      ? (() => {
+          const idSet = new Set(targetGroupIds.map(String).filter(Boolean));
+          return sorted.filter((g) => idSet.has(g.id));
+        })()
+      : sorted;
+
+  if (filter === 'only_open') return base.filter((g) => !g.isClosed);
+  if (filter === 'only_first') return base.length > 0 ? [base[0]] : [];
+  return base;
+}
+
+/**
+ * Computes the next recurrence timestamp evaluating day-of-week strictly in BRT (`UTC-3`),
+ * so late-evening Brazil launches (`21h+ BRT`) never roll over to the wrong weekday.
+ */
+export function computeNextRecurrenceDate(
+  currentDate: Date,
+  recurrenceRule: string | null | undefined,
+  weekdays?: unknown,
+): Date | null {
+  if (recurrenceRule !== 'daily' && recurrenceRule !== 'weekdays' && recurrenceRule !== 'weekly') {
+    return null;
+  }
+
+  const getBrtDay = (d: Date) => new Date(d.getTime() - 3 * 60 * 60 * 1000).getUTCDay();
+  const validWeekdays = Array.isArray(weekdays)
+    ? Array.from(
+        new Set(
+          weekdays
+            .map((n) => Number(n))
+            .filter((n) => Number.isInteger(n) && n >= 0 && n <= 6),
+        ),
+      )
+    : [];
+
+  const nextDate = new Date(currentDate.getTime());
+
+  if (validWeekdays.length > 0 && validWeekdays.length < 7) {
+    const allowed = new Set(validWeekdays);
+    for (let step = 1; step <= 14; step += 1) {
+      nextDate.setUTCDate(nextDate.getUTCDate() + 1);
+      if (allowed.has(getBrtDay(nextDate))) return nextDate;
+    }
+    return nextDate;
+  }
+
+  if (recurrenceRule === 'weekly') {
+    nextDate.setUTCDate(nextDate.getUTCDate() + 7);
+    return nextDate;
+  }
+
+  nextDate.setUTCDate(nextDate.getUTCDate() + 1);
+  if (recurrenceRule === 'weekdays') {
+    while (getBrtDay(nextDate) === 0 || getBrtDay(nextDate) === 6) {
+      nextDate.setUTCDate(nextDate.getUTCDate() + 1);
+    }
+  }
+  return nextDate;
+}
+
+/**
+ * Returns true if setting `nodeId.relativeToId = candidateParentId` would create a cycle.
+ */
+export function wouldCreateRelativeCycle(
+  nodeId: string,
+  candidateParentId: string,
+  parentMap: Map<string, string>,
+): boolean {
+  if (!nodeId || !candidateParentId) return false;
+  if (nodeId === candidateParentId) return true;
+  const visited = new Set<string>([nodeId]);
+  let cur: string | undefined = candidateParentId;
+  while (cur) {
+    if (visited.has(cur)) return true;
+    visited.add(cur);
+    cur = parentMap.get(cur);
+  }
+  return false;
+}
+
+/**
+ * Computes which scheduled action IDs are disconnected from the `campaign` origin node
+ * given ordered action IDs (same grouping logic as the canvas default chain),
+ * `removedDefaultEdges`, and `customEdges`.
+ */
+export function computeDisconnectedActionIds(params: {
+  actions: Array<{ id: string; scheduledFor: Date }>;
+  removedDefaultEdges: string[];
+  customEdges: Array<{ from: string; to: string }>;
+}): Set<string> {
+  const { actions, removedDefaultEdges, customEdges } = params;
+  const removed = new Set(removedDefaultEdges);
+
+  const sorted = [...actions].sort((a, b) => a.scheduledFor.getTime() - b.scheduledFor.getTime());
+  const byDay = new Map<string, Array<{ id: string; scheduledFor: Date }>>();
+  for (const act of sorted) {
+    const brt = new Date(act.scheduledFor.getTime() - 3 * 60 * 60 * 1000);
+    const key = `${brt.getUTCFullYear()}-${String(brt.getUTCMonth() + 1).padStart(2, '0')}-${String(brt.getUTCDate()).padStart(2, '0')}`;
+    const list = byDay.get(key) || [];
+    list.push(act);
+    byDay.set(key, list);
+  }
+
+  const adj = new Map<string, string[]>();
+  const addEdge = (from: string, to: string) => {
+    const list = adj.get(from) || [];
+    list.push(to);
+    adj.set(from, list);
+  };
+
+  for (const dayItems of byDay.values()) {
+    const first = dayItems[0];
+    if (first) {
+      const edgeId = `def_camp__timer_${first.id}`;
+      if (!removed.has(edgeId)) addEdge('campaign', `timer_${first.id}`);
+    }
+    dayItems.forEach((item, idx) => {
+      const pairId = `def_timer_${item.id}__action_${item.id}`;
+      if (!removed.has(pairId)) addEdge(`timer_${item.id}`, `action_${item.id}`);
+      const next = dayItems[idx + 1];
+      if (next) {
+        const chainId = `def_action_${item.id}__timer_${next.id}`;
+        if (!removed.has(chainId)) addEdge(`action_${item.id}`, `timer_${next.id}`);
+      }
+    });
+  }
+
+  for (const ce of customEdges) {
+    addEdge(ce.from, ce.to);
+  }
+
+  const reachable = new Set<string>(['campaign']);
+  const stack = ['campaign'];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    for (const next of adj.get(cur) || []) {
+      if (!reachable.has(next)) {
+        reachable.add(next);
+        stack.push(next);
+      }
+    }
+  }
+
+  const disconnected = new Set<string>();
+  for (const act of actions) {
+    if (!reachable.has(`action_${act.id}`)) {
+      disconnected.add(act.id);
+    }
+  }
+  return disconnected;
+}
+
