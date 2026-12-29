@@ -53,9 +53,12 @@ interface CampaignSchedulerTabProps {
   canvasOnly?: boolean;
   externalPhaseFilter?: string;
   canvasResetSignal?: number;
+  canvasUndoSignal?: number;
+  onCanvasUndoAvailableChange?: (canUndo: boolean) => void;
   focusScheduleId?: string | null;
   onFocusHandled?: () => void;
   onOpenGroups?: () => void;
+  onOpenSettings?: () => void;
   onOpenFullScreen?: () => void;
 }
 
@@ -213,9 +216,12 @@ export function CampaignSchedulerTab({
   canvasOnly = false,
   externalPhaseFilter,
   canvasResetSignal,
+  canvasUndoSignal,
+  onCanvasUndoAvailableChange,
   focusScheduleId,
   onFocusHandled,
   onOpenGroups,
+  onOpenSettings,
   onOpenFullScreen,
 }: CampaignSchedulerTabProps) {
   const textAreaRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
@@ -840,9 +846,12 @@ export function CampaignSchedulerTab({
           campaign={campaign}
           schedules={filteredFlowSchedules}
           resetSignal={canvasResetSignal}
+          undoSignal={canvasUndoSignal}
+          onUndoAvailableChange={onCanvasUndoAvailableChange}
           focusScheduleId={focusScheduleId}
           onFocusHandled={onFocusHandled}
           onOpenGroups={onOpenGroups}
+          onOpenSettings={onOpenSettings}
           onEdit={(item) => loadScheduleForEdit(item)}
           onDuplicate={(item) => void handleScheduleAction(item.id, 'duplicate_day')}
           onRunNow={(item) => void handleScheduleAction(item.id, 'run-now')}

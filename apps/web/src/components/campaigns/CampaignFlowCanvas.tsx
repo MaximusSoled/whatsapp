@@ -1,22 +1,22 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Clock,
+  AlarmClock,
   Copy,
-  Layers,
+  Link2,
   Lock,
   Maximize2,
-  MessageSquare,
+  MessageCircle,
   Minus,
   Pencil,
   Play,
   Plus,
   RotateCcw,
-  Send,
+  Settings,
   Trash2,
+  Type,
   Unlock,
-  Users,
 } from 'lucide-react';
 import type { CampaignDetail, ScheduleItem } from './types';
 
@@ -32,9 +32,12 @@ interface CampaignFlowCanvasProps {
   onRunNow?: (item: ScheduleItem) => void;
   onDuplicateDay?: (dayItems: ScheduleItem[], dayLabel: string) => void;
   onOpenGroups?: () => void;
+  onOpenSettings?: () => void;
   onOpenFullScreen?: () => void;
   fullScreen?: boolean;
   resetSignal?: number;
+  undoSignal?: number;
+  onUndoAvailableChange?: (canUndo: boolean) => void;
   focusScheduleId?: string | null;
   onFocusHandled?: () => void;
 }
@@ -44,91 +47,116 @@ interface NodePos {
   y: number;
 }
 
+interface LocalNote {
+  id: string;
+  x: number;
+  y: number;
+  text: string;
+}
+
+interface EdgeOverride {
+  id: string;
+  from: string;
+  to: string;
+}
+
+interface CanvasSnapshot {
+  positions: Record<string, NodePos>;
+  removedDefaultEdges: string[];
+  customEdges: EdgeOverride[];
+  notes: LocalNote[];
+}
+
 interface DayGroup {
   dayKey: string;
   label: string;
+  subtitle: string;
   items: ScheduleItem[];
 }
 
-const RAIL_ITEMS: Array<{
-  kind: QuickDropKind;
-  label: string;
-  hint: string;
-  icon: typeof Send;
-  accent: string;
-}> = [
-  {
-    kind: 'send_message',
-    label: 'Mensagem',
-    hint: 'Texto, áudio, mídia ou enquete',
-    icon: MessageSquare,
-    accent: 'text-emerald-400',
-  },
-  {
-    kind: 'update_meta',
-    label: 'Capa e nome',
-    hint: 'Trocar identidade do grupo',
-    icon: Layers,
-    accent: 'text-sky-400',
-  },
-  {
-    kind: 'open_group',
-    label: 'Abrir grupo',
-    hint: 'Liberar mensagens de todos',
-    icon: Unlock,
-    accent: 'text-emerald-300',
-  },
-  {
-    kind: 'close_group',
-    label: 'Fechar grupo',
-    hint: 'Apenas admins enviam',
-    icon: Lock,
-    accent: 'text-amber-400',
-  },
-];
-
-const CAMP_W = 248;
-const CAMP_H = 128;
-const TIMER_W = 148;
-const TIMER_H = 82;
-const ACTION_W = 236;
-const ACTION_H = 112;
-const ROW_GAP = 178;
-const PAIR_GAP = 220;
-const DAY_START_X = 340;
-const DAY_TOP_Y = 54;
+const NODE_W = 190;
+const ICON_SIZE = 54;
+const PORT_OFFSET_X = NODE_W / 2 + ICON_SIZE / 2 + 12; // 134 — matches prototype portPos exactly
+const PORT_OFFSET_Y = ICON_SIZE / 2; // 27
 const MIN_ZOOM = 0.12;
 const MAX_ZOOM = 1.6;
 
-function getItemTitle(item: ScheduleItem): string {
-  if (item.payload?.title?.trim()) return item.payload.title.trim();
-  if (item.actionType === 'open_group') return 'Abrir grupos';
-  if (item.actionType === 'close_group') return 'Fechar grupos';
-  if (item.actionType === 'update_meta') return 'Trocar capa / nome';
-  const mt = item.payload?.blocks?.[0]?.type || item.payload?.messageType || 'text';
-  if (mt === 'poll') return 'Enquete nos grupos';
-  if (mt === 'ptt' || mt === 'audio') return 'Áudio nos grupos';
-  if (mt === 'image') return 'Imagem nos grupos';
-  if (mt === 'video') return 'Vídeo nos grupos';
-  if (mt === 'document') return 'PDF nos grupos';
-  return 'Mensagem nos grupos';
+function formatDateTimeFull(iso: string): string {
+  const d = new Date(iso);
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yyyy = d.getFullYear();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  return `${dd}/${mm}/${yyyy} ${hh}:${min}`;
 }
 
-function getItemPreview(item: ScheduleItem): string {
-  const txt =
-    item.payload?.text ||
-    item.payload?.blocks?.find((b) => b.text?.trim())?.text ||
-    item.payload?.followUpText ||
-    '';
-  if (txt.trim()) return txt.trim();
-  if (item.actionType === 'open_group') return 'Todos os participantes podem enviar.';
-  if (item.actionType === 'close_group') return 'Somente administradores enviam.';
-  if (item.actionType === 'update_meta') return item.payload?.nameTemplate || 'Atualiza nome, capa ou descrição.';
-  return 'Mídia ou ação programada';
+function formatDateTimeShort(iso: string): string {
+  const d = new Date(iso);
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  return `${dd}/${mm} · ${hh}:${min}`;
 }
 
-function cubicPath(x1: number, y1: number, x2: number, y2: number): string {
-  const dx = Math.max(46, Math.abs(x2 - x1) * 0.45);
+function formatRecurrenceLabel(rule?: string | null): string {
+  if (rule === 'daily') return 'Dom. a Sáb.';
+  if (rule === 'weekdays') return 'Seg. a Sex.';
+  if (rule === 'weekly') return 'Semanal';
+  return 'Uma vez';
+}
+
+function getActionGroupCount(item: ScheduleItem, totalGroups: number): number {
+  const targetIds = item.payload?.targetGroupIds;
+  if (Array.isArray(targetIds) && targetIds.length > 0) return targetIds.length;
+  return totalGroups;
+}
+
+function getSemaphoreCounts(
+  item: ScheduleItem,
+  targetCount: number,
+  connected: boolean,
+): { queued: number; ok: number; fail: number } {
+  if (!connected) return { queued: 0, ok: 0, fail: 0 };
+  const rep = item.payload?.executionReport;
+  if (rep) {
+    const delivered = Math.max(0, rep.delivered ?? 0);
+    const failed = Math.max(0, rep.failed ?? 0);
+    const queued = item.status === 'pending' ? Math.max(0, targetCount - delivered - failed) : 0;
+    return { queued, ok: delivered, fail: failed };
+  }
+  if (item.status === 'done') return { queued: 0, ok: targetCount, fail: 0 };
+  if (item.status === 'failed') return { queued: 0, ok: 0, fail: Math.max(1, targetCount) };
+  return { queued: targetCount, ok: 0, fail: 0 };
+}
+
+function isMentionAll(item: ScheduleItem): boolean {
+  if (item.payload?.mentionAll) return true;
+  if (Array.isArray(item.payload?.blocks)) {
+    return item.payload.blocks.some((b) => Boolean(b.mentionAll));
+  }
+  return false;
+}
+
+function getBlockCount(item: ScheduleItem): number {
+  return Array.isArray(item.payload?.blocks) ? item.payload.blocks.length : 0;
+}
+
+function getDayShortLabel(day: DayGroup, rowIdx: number): string {
+  const rawTitle = day.items[0]?.payload?.title?.trim() || '';
+  const cleaned = rawTitle
+    .replace(/^dia\s*\d+\s*[-—:·]?\s*/i, '')
+    .trim()
+    .slice(0, 26);
+  const base = `DIA ${rowIdx + 1} · ${day.label.toUpperCase()}`;
+  return cleaned ? `${base} · ${cleaned.toUpperCase()}` : base;
+}
+
+function cubicWire(x1: number, y1: number, x2: number, y2: number, isCampEdge: boolean): string {
+  const dx = isCampEdge
+    ? Math.max(58, Math.min(115, Math.abs(x2 - x1) * 0.58))
+    : Math.max(40, Math.abs(x2 - x1) * 0.45);
   return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
 }
 
@@ -142,46 +170,77 @@ export function CampaignFlowCanvas({
   onRunNow,
   onDuplicateDay,
   onOpenGroups,
+  onOpenSettings,
   onOpenFullScreen,
   fullScreen = false,
   resetSignal,
+  undoSignal,
+  onUndoAvailableChange,
   focusScheduleId,
   onFocusHandled,
 }: CampaignFlowCanvasProps) {
-  const storageKey = `zl_grp_flow_pos_${campaign.id}`;
+  const storageKey = `zl_grp_canvas_v2_${campaign.id}`;
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const dragMovedRef = useRef(false);
   const lastResetRef = useRef<number | undefined>(resetSignal);
+  const lastUndoRef = useRef<number | undefined>(undoSignal);
+  const hydratedRef = useRef(false);
 
   const [zoom, setZoom] = useState(0.86);
-  const [pan, setPan] = useState<NodePos>({ x: 24, y: 24 });
+  const [pan, setPan] = useState<NodePos>({ x: 24, y: 20 });
+
   const [positions, setPositions] = useState<Record<string, NodePos>>({});
+  const [removedDefaultEdges, setRemovedDefaultEdges] = useState<string[]>([]);
+  const [customEdges, setCustomEdges] = useState<EdgeOverride[]>([]);
+  const [notes, setNotes] = useState<LocalNote[]>([]);
+  const [undoStack, setUndoStack] = useState<CanvasSnapshot[]>([]);
+
   const [pulsedId, setPulsedId] = useState<string | null>(null);
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+
   const [draggingNode, setDraggingNode] = useState<{
     id: string;
+    isNote?: boolean;
     startClientX: number;
     startClientY: number;
     origX: number;
     origY: number;
     moved: boolean;
+    snapshot: CanvasSnapshot;
   } | null>(null);
+
   const [panning, setPanning] = useState<{
     startClientX: number;
     startClientY: number;
     origX: number;
     origY: number;
   } | null>(null);
+
+  const [connectingFrom, setConnectingFrom] = useState<string | null>(null);
+  const [mouseCanvas, setMouseCanvas] = useState<NodePos>({ x: 0, y: 0 });
+
   const [railDrag, setRailDrag] = useState<{
-    kind: QuickDropKind;
+    kind: QuickDropKind | 'timer' | 'campaign' | 'note';
     label: string;
     x: number;
     y: number;
   } | null>(null);
-  const [contextMenu, setContextMenu] = useState<{
-    item: ScheduleItem;
+
+  const [nodeMenu, setNodeMenu] = useState<{
+    nodeId: string;
+    item?: ScheduleItem;
+    noteId?: string;
     x: number;
     y: number;
   } | null>(null);
+
+  const [edgeMenu, setEdgeMenu] = useState<{
+    edgeId: string;
+    isDefault: boolean;
+    x: number;
+    y: number;
+  } | null>(null);
+
   const [dayMenu, setDayMenu] = useState<{
     day: DayGroup;
     dayIndex: number;
@@ -189,26 +248,105 @@ export function CampaignFlowCanvas({
     y: number;
   } | null>(null);
 
+  // Persist strictly per campaignId (MUST-16)
+  const snapshotNow = useCallback(
+    (): CanvasSnapshot => ({
+      positions: { ...positions },
+      removedDefaultEdges: [...removedDefaultEdges],
+      customEdges: [...customEdges],
+      notes: notes.map((n) => ({ ...n })),
+    }),
+    [positions, removedDefaultEdges, customEdges, notes],
+  );
+
+  const pushUndo = useCallback((snap?: CanvasSnapshot) => {
+    setUndoStack((prev) => [...prev.slice(-29), snap ?? snapshotNow()]);
+  }, [snapshotNow]);
+
   useEffect(() => {
+    onUndoAvailableChange?.(undoStack.length > 0);
+  }, [undoStack.length, onUndoAvailableChange]);
+
+  // Load persisted canvas layout for this campaign
+  useEffect(() => {
+    hydratedRef.current = false;
     try {
       const raw = localStorage.getItem(storageKey);
       if (raw) {
-        const parsed = JSON.parse(raw) as Record<string, NodePos>;
-        if (parsed && typeof parsed === 'object') setPositions(parsed);
+        const parsed = JSON.parse(raw) as Partial<CanvasSnapshot>;
+        if (parsed.positions && typeof parsed.positions === 'object') setPositions(parsed.positions);
+        if (Array.isArray(parsed.removedDefaultEdges)) setRemovedDefaultEdges(parsed.removedDefaultEdges);
+        if (Array.isArray(parsed.customEdges)) setCustomEdges(parsed.customEdges);
+        if (Array.isArray(parsed.notes)) setNotes(parsed.notes);
+      } else {
+        setPositions({});
+        setRemovedDefaultEdges([]);
+        setCustomEdges([]);
+        setNotes([]);
       }
     } catch {
       // ignore storage errors
+    } finally {
+      hydratedRef.current = true;
     }
   }, [storageKey]);
 
-  const persistPositions = (next: Record<string, NodePos>) => {
+  useEffect(() => {
+    if (!hydratedRef.current) return;
     try {
-      localStorage.setItem(storageKey, JSON.stringify(next));
+      const data: CanvasSnapshot = { positions, removedDefaultEdges, customEdges, notes };
+      localStorage.setItem(storageKey, JSON.stringify(data));
     } catch {
       // ignore storage errors
     }
-  };
+  }, [storageKey, positions, removedDefaultEdges, customEdges, notes]);
 
+  const handleUndo = useCallback(() => {
+    setUndoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1];
+      setPositions(last.positions);
+      setRemovedDefaultEdges(last.removedDefaultEdges);
+      setCustomEdges(last.customEdges);
+      setNotes(last.notes);
+      return prev.slice(0, -1);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (undoSignal !== undefined && undoSignal !== lastUndoRef.current) {
+      lastUndoRef.current = undoSignal;
+      handleUndo();
+    }
+  }, [undoSignal, handleUndo]);
+
+  // Keyboard shortcuts (Ctrl+Z ignored inside inputs/textareas/contentEditable)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditable =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey && !isEditable) {
+        e.preventDefault();
+        handleUndo();
+      } else if (e.key === 'Escape') {
+        setRailDrag(null);
+        setConnectingFrom(null);
+        setNodeMenu(null);
+        setEdgeMenu(null);
+        setDayMenu(null);
+        setEditingNoteId(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleUndo]);
+
+  // Group real schedules by day
   const dayGroups = useMemo<DayGroup[]>(() => {
     const sorted = [...schedules].sort(
       (a, b) => new Date(a.scheduledFor).getTime() - new Date(b.scheduledFor).getTime(),
@@ -223,7 +361,8 @@ export function CampaignFlowCanvas({
       } else {
         map.set(dayKey, {
           dayKey,
-          label: d.toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' }),
+          label: d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' }),
+          subtitle: d.toLocaleDateString('pt-BR', { weekday: 'short' }),
           items: [item],
         });
       }
@@ -231,48 +370,136 @@ export function CampaignFlowCanvas({
     return Array.from(map.values());
   }, [schedules]);
 
+  // Default prototype-faithful layout positions
   const defaultPositions = useMemo(() => {
     const map: Record<string, NodePos> = {};
-    const totalHeight = Math.max(1, dayGroups.length) * ROW_GAP;
-    map.campaign = { x: 24, y: Math.max(48, Math.round(totalHeight / 2 - CAMP_H / 2)) };
+    const totalHeight = Math.max(1, dayGroups.length) * 205;
+    map.campaign = { x: 24, y: Math.max(100, Math.round(totalHeight / 2 - 60)) };
 
     dayGroups.forEach((day, rowIdx) => {
-      const y = DAY_TOP_Y + rowIdx * ROW_GAP;
-      day.items.forEach((item, colIdx) => {
-        const baseX = DAY_START_X + colIdx * (TIMER_W + ACTION_W + 96);
-        map[`timer_${item.id}`] = { x: baseX, y: y + 15 };
-        map[`action_${item.id}`] = { x: baseX + TIMER_W + 38, y };
+      const rowY = 76 + rowIdx * 205;
+      let xCursor = 295;
+      day.items.forEach((item) => {
+        map[`timer_${item.id}`] = { x: xCursor, y: rowY };
+        map[`action_${item.id}`] = { x: xCursor + 225, y: rowY };
+        xCursor += 455;
       });
     });
     return map;
   }, [dayGroups]);
 
-  const getPos = (id: string): NodePos => {
-    const p = positions[id] || defaultPositions[id] || { x: 100, y: 100 };
-    return {
-      x: Number.isFinite(p.x) ? p.x : 100,
-      y: Number.isFinite(p.y) ? p.y : 100,
-    };
-  };
+  const getPos = useCallback(
+    (id: string): NodePos => {
+      const p = positions[id] || defaultPositions[id] || { x: 100, y: 100 };
+      return {
+        x: Number.isFinite(p.x) ? p.x : 100,
+        y: Number.isFinite(p.y) ? p.y : 100,
+      };
+    },
+    [positions, defaultPositions],
+  );
+
+  // Build visible edges (default chain + manual overrides)
+  const visibleEdges = useMemo(() => {
+    const removed = new Set(removedDefaultEdges);
+    const list: Array<{ id: string; from: string; to: string; isDefault: boolean }> = [];
+
+    for (const day of dayGroups) {
+      const first = day.items[0];
+      if (first) {
+        const edgeId = `def_camp__timer_${first.id}`;
+        if (!removed.has(edgeId)) {
+          list.push({ id: edgeId, from: 'campaign', to: `timer_${first.id}`, isDefault: true });
+        }
+      }
+      day.items.forEach((item, idx) => {
+        const pairId = `def_timer_${item.id}__action_${item.id}`;
+        if (!removed.has(pairId)) {
+          list.push({
+            id: pairId,
+            from: `timer_${item.id}`,
+            to: `action_${item.id}`,
+            isDefault: true,
+          });
+        }
+        const next = day.items[idx + 1];
+        if (next) {
+          const chainId = `def_action_${item.id}__timer_${next.id}`;
+          if (!removed.has(chainId)) {
+            list.push({
+              id: chainId,
+              from: `action_${item.id}`,
+              to: `timer_${next.id}`,
+              isDefault: true,
+            });
+          }
+        }
+      });
+    }
+
+    const validIds = new Set<string>(['campaign']);
+    for (const day of dayGroups) {
+      for (const item of day.items) {
+        validIds.add(`timer_${item.id}`);
+        validIds.add(`action_${item.id}`);
+      }
+    }
+
+    for (const ce of customEdges) {
+      if (validIds.has(ce.from) && validIds.has(ce.to)) {
+        list.push({ id: ce.id, from: ce.from, to: ce.to, isDefault: false });
+      }
+    }
+
+    return list;
+  }, [dayGroups, removedDefaultEdges, customEdges]);
+
+  // Reachability check for honest dimmed state (NO-07)
+  const connectedNodeIds = useMemo(() => {
+    const adj = new Map<string, string[]>();
+    for (const e of visibleEdges) {
+      const arr = adj.get(e.from) || [];
+      arr.push(e.to);
+      adj.set(e.from, arr);
+    }
+    const visited = new Set<string>(['campaign']);
+    const stack = ['campaign'];
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      for (const next of adj.get(cur) || []) {
+        if (!visited.has(next)) {
+          visited.add(next);
+          stack.push(next);
+        }
+      }
+    }
+    return visited;
+  }, [visibleEdges]);
 
   const stageBounds = useMemo(() => {
     const cp = getPos('campaign');
     let minX = cp.x;
     let minY = cp.y;
-    let maxX = Math.max(1100, cp.x + CAMP_W + 180);
-    let maxY = Math.max(540, cp.y + CAMP_H + 140);
+    let maxX = Math.max(1600, cp.x + NODE_W + 240);
+    let maxY = Math.max(820, cp.y + 220);
     for (const day of dayGroups) {
       for (const item of day.items) {
         const tp = getPos(`timer_${item.id}`);
         const ap = getPos(`action_${item.id}`);
         minX = Math.min(minX, tp.x, ap.x);
-        minY = Math.min(minY, tp.y - 40, ap.y - 40);
-        maxX = Math.max(maxX, ap.x + ACTION_W + 180, tp.x + TIMER_W + 180);
-        maxY = Math.max(maxY, ap.y + ACTION_H + 140, tp.y + TIMER_H + 140);
+        minY = Math.min(minY, tp.y - 46, ap.y - 46);
+        maxX = Math.max(maxX, ap.x + NODE_W + 260, tp.x + NODE_W + 260);
+        maxY = Math.max(maxY, ap.y + 220, tp.y + 220);
       }
     }
-    return { minX, minY, w: Math.max(1100, maxX), h: Math.max(540, maxY) };
-  }, [dayGroups, positions, defaultPositions]);
+    for (const n of notes) {
+      minX = Math.min(minX, n.x);
+      minY = Math.min(minY, n.y);
+      maxX = Math.max(maxX, n.x + 260);
+      maxY = Math.max(maxY, n.y + 180);
+    }
+    return { minX, minY, w: maxX, h: maxY };
+  }, [dayGroups, notes, getPos]);
 
   // Smooth wheel pan + Ctrl/Cmd+wheel zoom (down to 12%)
   useEffect(() => {
@@ -295,9 +522,9 @@ export function CampaignFlowCanvas({
     return () => el.removeEventListener('wheel', onWheel);
   }, []);
 
-  // Global pointer listeners for node drag, canvas pan, and left-rail drop
+  // Global pointer drag handlers (nodes, notes, pan, manual port wiring, rail drop)
   useEffect(() => {
-    if (!draggingNode && !panning && !railDrag) return;
+    if (!draggingNode && !panning && !railDrag && !connectingFrom) return;
     const onMove = (e: PointerEvent) => {
       if (draggingNode) {
         const dx = (e.clientX - draggingNode.startClientX) / zoom;
@@ -305,13 +532,23 @@ export function CampaignFlowCanvas({
         const moved = draggingNode.moved || Math.abs(dx) > 3 || Math.abs(dy) > 3;
         if (moved) dragMovedRef.current = true;
         setDraggingNode((cur) => (cur ? { ...cur, moved } : null));
-        setPositions((prev) => ({
-          ...prev,
-          [draggingNode.id]: {
-            x: draggingNode.origX + dx,
-            y: draggingNode.origY + dy,
-          },
-        }));
+        if (draggingNode.isNote) {
+          setNotes((prev) =>
+            prev.map((n) =>
+              n.id === draggingNode.id
+                ? { ...n, x: draggingNode.origX + dx, y: draggingNode.origY + dy }
+                : n,
+            ),
+          );
+        } else {
+          setPositions((prev) => ({
+            ...prev,
+            [draggingNode.id]: {
+              x: draggingNode.origX + dx,
+              y: draggingNode.origY + dy,
+            },
+          }));
+        }
       } else if (panning) {
         setPan({
           x: panning.origX + (e.clientX - panning.startClientX),
@@ -319,15 +556,20 @@ export function CampaignFlowCanvas({
         });
       } else if (railDrag) {
         setRailDrag((cur) => (cur ? { ...cur, x: e.clientX, y: e.clientY } : null));
+      } else if (connectingFrom) {
+        const rect = viewportRef.current?.getBoundingClientRect();
+        if (rect) {
+          setMouseCanvas({
+            x: (e.clientX - rect.left - pan.x) / zoom,
+            y: (e.clientY - rect.top - pan.y) / zoom,
+          });
+        }
       }
     };
     const onUp = (e: PointerEvent) => {
       if (draggingNode) {
         if (draggingNode.moved) {
-          setPositions((prev) => {
-            persistPositions(prev);
-            return prev;
-          });
+          pushUndo(draggingNode.snapshot);
           setTimeout(() => {
             dragMovedRef.current = false;
           }, 0);
@@ -337,6 +579,7 @@ export function CampaignFlowCanvas({
         setDraggingNode(null);
       }
       if (panning) setPanning(null);
+      if (connectingFrom) setConnectingFrom(null);
       if (railDrag) {
         const rect = viewportRef.current?.getBoundingClientRect();
         if (
@@ -346,63 +589,66 @@ export function CampaignFlowCanvas({
           e.clientY >= rect.top &&
           e.clientY <= rect.bottom
         ) {
-          // Drops strictly unconnected (NO-05) and opens creator with suggested future slot (NO-06)
-          onQuickCreate(railDrag.kind, new Date(Date.now() + 3600_000).toISOString());
+          if (railDrag.kind === 'note') {
+            pushUndo();
+            const nx = Math.round((e.clientX - rect.left - pan.x) / zoom) - 95;
+            const ny = Math.round((e.clientY - rect.top - pan.y) / zoom) - 24;
+            const newId = `note_${Date.now().toString(36)}`;
+            setNotes((prev) => [...prev, { id: newId, x: nx, y: ny, text: 'Nota da equipe...' }]);
+            setEditingNoteId(newId);
+          } else if (railDrag.kind === 'campaign') {
+            onOpenSettings?.();
+          } else if (railDrag.kind === 'timer') {
+            onQuickCreate('send_message', new Date(Date.now() + 3600_000).toISOString());
+          } else {
+            onQuickCreate(railDrag.kind, new Date(Date.now() + 3600_000).toISOString());
+          }
         }
         setRailDrag(null);
       }
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setRailDrag(null);
-        setContextMenu(null);
-        setDayMenu(null);
-      }
-    };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
-    window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('keydown', onKeyDown);
     };
-  }, [draggingNode, panning, railDrag, zoom, onQuickCreate]);
+  }, [draggingNode, panning, railDrag, connectingFrom, zoom, pan, pushUndo, onQuickCreate, onOpenSettings]);
 
+  // Close menus on outside click
   useEffect(() => {
-    if (!contextMenu && !dayMenu) return;
+    if (!nodeMenu && !edgeMenu && !dayMenu) return;
     const close = () => {
-      setContextMenu(null);
+      setNodeMenu(null);
+      setEdgeMenu(null);
       setDayMenu(null);
     };
     window.addEventListener('click', close);
     return () => window.removeEventListener('click', close);
-  }, [contextMenu, dayMenu]);
+  }, [nodeMenu, edgeMenu, dayMenu]);
 
   function fitAll() {
     const el = viewportRef.current;
     if (!el) return;
-    const contentW = Math.max(400, stageBounds.w - Math.min(0, stageBounds.minX));
-    const contentH = Math.max(300, stageBounds.h - Math.min(0, stageBounds.minY));
+    const contentW = Math.max(480, stageBounds.w - Math.min(0, stageBounds.minX));
+    const contentH = Math.max(320, stageBounds.h - Math.min(0, stageBounds.minY));
     const fitW = (el.clientWidth - 48) / contentW;
     const fitH = (el.clientHeight - 48) / contentH;
     const nextZoom = Math.max(MIN_ZOOM, Math.min(1, Math.min(fitW, fitH)));
     setZoom(Number(nextZoom.toFixed(2)));
     setPan({
       x: 24 - Math.min(0, stageBounds.minX) * nextZoom,
-      y: 24 - Math.min(0, stageBounds.minY) * nextZoom,
+      y: 20 - Math.min(0, stageBounds.minY) * nextZoom,
     });
   }
 
   function resetLayout() {
+    pushUndo();
     setPositions({});
-    try {
-      localStorage.removeItem(storageKey);
-    } catch {
-      // ignore
-    }
+    setRemovedDefaultEdges([]);
+    setCustomEdges([]);
     setZoom(0.86);
-    setPan({ x: 24, y: 24 });
+    setPan({ x: 24, y: 20 });
   }
 
   useEffect(() => {
@@ -412,18 +658,18 @@ export function CampaignFlowCanvas({
     }
   }, [resetSignal]);
 
-  // Focus & pulse node when picked from quick search (Ctrl+K)
+  // Focus & pulse node from quick search (Ctrl+K)
   useEffect(() => {
     if (!focusScheduleId) return;
     const el = viewportRef.current;
-    const target = positions[`action_${focusScheduleId}`] || defaultPositions[`action_${focusScheduleId}`];
+    const target =
+      positions[`action_${focusScheduleId}`] || defaultPositions[`action_${focusScheduleId}`];
     if (el && target) {
-      const targetZoom = Math.max(zoom, 0.85);
-      setZoom(Number(Math.min(1.1, targetZoom).toFixed(2)));
-      const effectiveZoom = Math.min(1.1, targetZoom);
+      const effectiveZoom = Math.min(1.05, Math.max(zoom, 0.86));
+      setZoom(Number(effectiveZoom.toFixed(2)));
       setPan({
-        x: el.clientWidth / 2 - (target.x + ACTION_W / 2) * effectiveZoom,
-        y: el.clientHeight / 2 - (target.y + ACTION_H / 2) * effectiveZoom,
+        x: el.clientWidth / 2 - (target.x + NODE_W / 2) * effectiveZoom,
+        y: el.clientHeight / 2 - (target.y + 40) * effectiveZoom,
       });
     }
     setPulsedId(focusScheduleId);
@@ -432,72 +678,200 @@ export function CampaignFlowCanvas({
     return () => clearTimeout(t);
   }, [focusScheduleId]);
 
+  const handleConnect = (fromId: string, toId: string) => {
+    if (fromId === toId) return;
+    if (visibleEdges.some((e) => e.from === fromId && e.to === toId)) return;
+    pushUndo();
+    const defId = `def_${fromId}__${toId}`;
+    if (removedDefaultEdges.includes(defId)) {
+      setRemovedDefaultEdges((prev) => prev.filter((id) => id !== defId));
+    } else {
+      setCustomEdges((prev) => [
+        ...prev,
+        { id: `ce_${Date.now().toString(36)}`, from: fromId, to: toId },
+      ]);
+    }
+  };
+
+  const handleDisconnect = (edgeId: string, isDefault: boolean) => {
+    pushUndo();
+    if (isDefault) {
+      setRemovedDefaultEdges((prev) => (prev.includes(edgeId) ? prev : [...prev, edgeId]));
+    } else {
+      setCustomEdges((prev) => prev.filter((e) => e.id !== edgeId));
+    }
+  };
+
   const campPos = getPos('campaign');
   const isFar = zoom < 0.42;
+  const totalGroups = campaign.groups.length;
 
   return (
     <div
       className={
         fullScreen
-          ? 'relative flex h-full w-full min-h-0 flex-1 overflow-hidden bg-[#09090b]'
-          : 'relative flex min-h-[600px] overflow-hidden rounded-2xl border border-zinc-800/80 bg-[#09090b]'
+          ? 'relative flex h-full w-full min-h-0 flex-1 overflow-hidden bg-[#09090b] select-none'
+          : 'relative flex min-h-[600px] overflow-hidden rounded-2xl border border-zinc-800/80 bg-[#09090b] select-none'
       }
     >
-      {/* Left Rail — Drag Elements */}
-      <aside className="z-10 flex w-44 shrink-0 flex-col gap-2 border-r border-zinc-800/80 bg-[#0d0d10] p-2.5 sm:w-48 sm:p-3">
-        <p className="px-1 text-[10.5px] font-semibold uppercase tracking-wider text-zinc-500">
-          Arraste para o fluxo
-        </p>
-        <div className="space-y-1.5">
-          {RAIL_ITEMS.map((ri) => {
-            const Icon = ri.icon;
-            return (
-              <div
-                key={ri.kind}
-                onPointerDown={(e) => {
-                  if (e.button !== 0) return;
-                  e.preventDefault();
-                  setRailDrag({ kind: ri.kind, label: ri.label, x: e.clientX, y: e.clientY });
-                }}
-                className="flex cursor-grab touch-none select-none items-start gap-2.5 rounded-xl border border-zinc-800 bg-zinc-950/90 p-2.5 transition hover:border-emerald-500/40 active:cursor-grabbing"
-              >
-                <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${ri.accent}`} />
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold text-zinc-100">{ri.label}</p>
-                  <p className="text-[10px] leading-snug text-zinc-500">{ri.hint}</p>
-                </div>
-              </div>
-            );
-          })}
+      {/* SLIM ICONIC LEFT RAIL (exact match to prototype image_2.png) */}
+      <aside className="z-20 flex w-[82px] shrink-0 flex-col items-center justify-between border-r border-zinc-800/80 bg-[#0c0c0e] px-1.5 py-3 sm:w-[90px]">
+        <div className="flex w-full flex-col items-center space-y-2 overflow-y-auto">
+          <p className="text-center text-[9.5px] leading-tight text-zinc-500">
+            Arraste p/
+            <br />o fluxo
+          </p>
+
+          {/* ORIGEM */}
+          <div className="flex w-full flex-col items-center space-y-1">
+            <span className="text-[9px] uppercase tracking-wider text-zinc-600">Origem</span>
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                if (e.button !== 0) return;
+                e.preventDefault();
+                setRailDrag({ kind: 'campaign', label: 'Campanha', x: e.clientX, y: e.clientY });
+              }}
+              title="Campanha que recebe os grupos"
+              className="flex w-full cursor-grab touch-none flex-col items-center gap-1 rounded-lg py-1.5 transition hover:bg-zinc-900 active:cursor-grabbing"
+            >
+              <Link2 className="h-[17px] w-[17px] text-zinc-200" />
+              <span className="text-center text-[9.5px] leading-tight text-zinc-400">Campanha</span>
+            </button>
+          </div>
+
+          {/* AGENDA */}
+          <div className="flex w-full flex-col items-center space-y-1 border-t border-zinc-800/70 pt-1.5">
+            <span className="text-[9px] uppercase tracking-wider text-zinc-600">Agenda</span>
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                if (e.button !== 0) return;
+                e.preventDefault();
+                setRailDrag({ kind: 'timer', label: 'Horário', x: e.clientX, y: e.clientY });
+              }}
+              title="Define quando disparar"
+              className="flex w-full cursor-grab touch-none flex-col items-center gap-1 rounded-lg py-1.5 transition hover:bg-zinc-900 active:cursor-grabbing"
+            >
+              <AlarmClock className="h-[18px] w-[18px] text-sky-400" />
+              <span className="text-[9.5px] font-medium text-zinc-300">Horário</span>
+            </button>
+          </div>
+
+          {/* DISPAROS */}
+          <div className="flex w-full flex-col items-center space-y-1 border-t border-zinc-800/70 pt-1.5">
+            <span className="text-[9px] uppercase tracking-wider text-zinc-600">Disparos</span>
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                if (e.button !== 0) return;
+                e.preventDefault();
+                setRailDrag({ kind: 'update_meta', label: 'Editar grupos', x: e.clientX, y: e.clientY });
+              }}
+              className="flex w-full cursor-grab touch-none flex-col items-center gap-1 rounded-lg py-1.5 transition hover:bg-zinc-900 active:cursor-grabbing"
+            >
+              <Settings className="h-[17px] w-[17px] text-zinc-300" />
+              <span className="text-center text-[9.5px] leading-tight text-zinc-400">
+                Editar
+                <br />
+                grupos
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                if (e.button !== 0) return;
+                e.preventDefault();
+                setRailDrag({ kind: 'send_message', label: 'WhatsApp', x: e.clientX, y: e.clientY });
+              }}
+              className="flex w-full cursor-grab touch-none flex-col items-center gap-1 rounded-lg py-1.5 transition hover:bg-zinc-900 active:cursor-grabbing"
+            >
+              <MessageCircle className="h-[17px] w-[17px] text-emerald-400" />
+              <span className="text-[9.5px] text-zinc-400">WhatsApp</span>
+            </button>
+
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                if (e.button !== 0) return;
+                e.preventDefault();
+                setRailDrag({ kind: 'open_group', label: 'Abrir grupo', x: e.clientX, y: e.clientY });
+              }}
+              className="flex w-full cursor-grab touch-none flex-col items-center gap-0.5 rounded-lg py-1 transition hover:bg-zinc-900 active:cursor-grabbing"
+            >
+              <Unlock className="h-[15px] w-[15px] text-teal-400" />
+              <span className="text-[9.5px] text-zinc-400">Abrir</span>
+            </button>
+
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                if (e.button !== 0) return;
+                e.preventDefault();
+                setRailDrag({ kind: 'close_group', label: 'Fechar grupo', x: e.clientX, y: e.clientY });
+              }}
+              className="flex w-full cursor-grab touch-none flex-col items-center gap-0.5 rounded-lg py-1 transition hover:bg-zinc-900 active:cursor-grabbing"
+            >
+              <Lock className="h-[15px] w-[15px] text-amber-400" />
+              <span className="text-[9.5px] text-zinc-400">Fechar</span>
+            </button>
+          </div>
+
+          {/* EXTRAS */}
+          <div className="flex w-full flex-col items-center space-y-1 border-t border-zinc-800/70 pt-1.5">
+            <span className="text-[9px] uppercase tracking-wider text-zinc-600">Extras</span>
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                if (e.button !== 0) return;
+                e.preventDefault();
+                setRailDrag({ kind: 'note', label: 'Nota', x: e.clientX, y: e.clientY });
+              }}
+              className="flex w-full cursor-grab touch-none flex-col items-center gap-0.5 rounded-lg py-1 transition hover:bg-zinc-900 active:cursor-grabbing"
+            >
+              <Type className="h-4 w-4 text-zinc-300" />
+              <span className="text-[9.5px] text-zinc-400">Nota</span>
+            </button>
+          </div>
         </div>
 
-        <div className="mt-auto space-y-2.5 border-t border-zinc-800/80 pt-3">
+        {/* Fixed Green GERENCIAR GRUPOS */}
+        <div className="w-full space-y-1.5 border-t border-zinc-800/70 pt-2">
           {onOpenGroups && (
             <button
               type="button"
               onClick={onOpenGroups}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-3 py-2.5 text-xs font-semibold text-zinc-950 shadow-lg shadow-emerald-500/10 transition hover:bg-emerald-400"
+              className="flex w-full flex-col items-center gap-1 rounded-lg bg-emerald-500 px-1 py-2.5 text-zinc-950 transition hover:bg-emerald-400"
             >
-              <Users className="h-4 w-4" />
-              Grupos ({campaign.groups.length})
+              <MessageCircle className="h-[17px] w-[17px]" strokeWidth={2.2} />
+              <span className="text-center text-[9px] font-bold uppercase leading-tight tracking-tight">
+                Gerenciar
+                <br />
+                Grupos
+              </span>
             </button>
           )}
-          <div className="space-y-1 text-[10.5px] text-zinc-500">
-            <p>• Roda do mouse: mover</p>
-            <p>• Ctrl + roda: zoom</p>
-            <p>• Botão direito: opções</p>
-          </div>
+          <p className="hidden text-center text-[8.5px] leading-snug text-zinc-600 sm:block">
+            Arraste ○→○
+            <br />
+            Botão direito
+            <br />
+            desconecta
+          </p>
         </div>
       </aside>
 
-      {/* Canvas Viewport */}
+      {/* PURE CONTINUOUS DARK DOT CANVAS */}
       <div
         ref={viewportRef}
         onPointerDown={(e) => {
           if (e.button !== 0) return;
-          if ((e.target as HTMLElement).closest('[data-flow-node="true"]')) return;
-          setContextMenu(null);
+          if ((e.target as HTMLElement).closest('[data-flow-node="true"], [data-port-btn="true"]')) return;
+          setNodeMenu(null);
+          setEdgeMenu(null);
           setDayMenu(null);
+          setEditingNoteId(null);
           setPanning({
             startClientX: e.clientX,
             startClientY: e.clientY,
@@ -507,64 +881,66 @@ export function CampaignFlowCanvas({
         }}
         className="relative flex-1 cursor-grab overflow-hidden active:cursor-grabbing"
         style={{
-          backgroundImage: 'radial-gradient(rgba(113,113,122,0.18) 1px, transparent 1px)',
-          backgroundSize: '24px 24px',
+          backgroundColor: '#09090b',
+          backgroundImage: 'radial-gradient(#1f1f24 1px, transparent 1px)',
+          backgroundSize: '20px 20px',
         }}
       >
         {/* Empty canvas hint */}
         {dayGroups.length === 0 && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-14 z-10 flex justify-center px-4">
+          <div className="pointer-events-none absolute inset-x-0 bottom-12 z-10 flex justify-center px-4">
             <div className="rounded-full border border-zinc-800 bg-[#111114]/90 px-4 py-1.5 text-xs text-zinc-400 backdrop-blur-md">
-              Arraste um bloco da esquerda para começar a montar o lançamento.
+              Arraste um ícone da esquerda para começar a montar o lançamento.
             </div>
           </div>
         )}
 
-        {/* Top Floating Controls */}
-        <div className="absolute right-3 top-3 z-20 flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-[#111114]/95 px-2 py-1.5 shadow-xl backdrop-blur-md">
+        {/* Top-Right Compact Zoom Controls */}
+        <div className="absolute right-3 top-3 z-20 flex items-center gap-1 rounded-xl border border-zinc-800/90 bg-[#111114]/90 px-1.5 py-1 shadow-xl backdrop-blur-md">
           <button
             type="button"
             title="Afastar"
             onClick={() => setZoom((z) => Math.max(MIN_ZOOM, Number((z - 0.12).toFixed(2))))}
-            className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            className="rounded-md p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
           >
             <Minus className="h-3.5 w-3.5" />
           </button>
-          <span className="min-w-[44px] text-center font-mono text-[11px] tabular-nums text-zinc-200">
+          <span className="min-w-[40px] text-center font-mono text-[10.5px] tabular-nums text-zinc-200">
             {Math.round(zoom * 100)}%
           </span>
           <button
             type="button"
             title="Aproximar"
             onClick={() => setZoom((z) => Math.min(MAX_ZOOM, Number((z + 0.12).toFixed(2))))}
-            className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            className="rounded-md p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
-          <span className="mx-0.5 h-4 w-px bg-zinc-800" />
+          <span className="mx-0.5 h-3.5 w-px bg-zinc-800" />
           <button
             type="button"
             onClick={fitAll}
-            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800"
+            title="Ver tudo"
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[10.5px] text-zinc-300 hover:bg-zinc-800"
           >
             <Maximize2 className="h-3 w-3 text-emerald-400" />
-            Ver tudo
+            <span className="hidden sm:inline">Ver tudo</span>
           </button>
           <button
             type="button"
             onClick={resetLayout}
             title="Reorganizar"
-            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            className="rounded-md p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
           >
             <RotateCcw className="h-3 w-3" />
           </button>
           {onOpenFullScreen && (
             <>
-              <span className="mx-0.5 h-4 w-px bg-zinc-800" />
+              <span className="mx-0.5 h-3.5 w-px bg-zinc-800" />
               <button
                 type="button"
                 onClick={onOpenFullScreen}
-                className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/15 px-2 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/25"
+                className="rounded-md bg-emerald-500/15 px-2 py-1 text-[10.5px] font-medium text-emerald-300 hover:bg-emerald-500/25"
               >
                 Tela cheia
               </button>
@@ -577,85 +953,88 @@ export function CampaignFlowCanvas({
           style={{
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
             transformOrigin: '0 0',
-            width: stageBounds.w,
-            height: stageBounds.h,
+            width: Math.max(1800, stageBounds.w),
+            height: Math.max(980, stageBounds.h),
             position: 'relative',
           }}
         >
-          {/* Smooth Cubic Bézier Wires */}
+          {/* Smooth Cubic Bézier Wires (exact silver/zinc style from image_2.png) */}
           <svg
             style={{
               position: 'absolute',
               inset: 0,
-              width: stageBounds.w,
-              height: stageBounds.h,
+              width: Math.max(1800, stageBounds.w),
+              height: Math.max(980, stageBounds.h),
               overflow: 'visible',
               pointerEvents: 'none',
             }}
           >
-            {dayGroups.map((day) => {
-              const first = day.items[0];
-              if (!first) return null;
-              const firstTimer = getPos(`timer_${first.id}`);
-              const campWire = cubicPath(
-                campPos.x + CAMP_W,
-                campPos.y + CAMP_H / 2,
-                firstTimer.x,
-                firstTimer.y + TIMER_H / 2,
-              );
+            {visibleEdges.map((edge) => {
+              const pa = getPos(edge.from);
+              const pb = getPos(edge.to);
+              const x1 = pa.x + PORT_OFFSET_X;
+              const y1 = pa.y + PORT_OFFSET_Y;
+              const x2 = pb.x + (NODE_W - PORT_OFFSET_X);
+              const y2 = pb.y + PORT_OFFSET_Y;
+              const isCampEdge = edge.from === 'campaign';
+              const active = connectedNodeIds.has(edge.from);
+              const d = cubicWire(x1, y1, x2, y2, isCampEdge);
+
               return (
-                <g key={`wires_${day.dayKey}`}>
+                <g key={edge.id} className="group">
                   <path
-                    d={campWire}
+                    d={d}
                     fill="none"
-                    stroke="rgba(16,185,129,0.45)"
-                    strokeWidth={2}
+                    stroke="transparent"
+                    strokeWidth={18}
+                    style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setNodeMenu(null);
+                      setDayMenu(null);
+                      setEdgeMenu({
+                        edgeId: edge.id,
+                        isDefault: edge.isDefault,
+                        x: Math.min(e.clientX, window.innerWidth - 170),
+                        y: Math.min(e.clientY, window.innerHeight - 56),
+                      });
+                    }}
                   />
-                  {day.items.map((item, idx) => {
-                    const tp = getPos(`timer_${item.id}`);
-                    const ap = getPos(`action_${item.id}`);
-                    const pairWire = cubicPath(
-                      tp.x + TIMER_W,
-                      tp.y + TIMER_H / 2,
-                      ap.x,
-                      ap.y + ACTION_H / 2,
-                    );
-                    const next = day.items[idx + 1];
-                    const nextTimer = next ? getPos(`timer_${next.id}`) : null;
-                    const chainWire = nextTimer
-                      ? cubicPath(
-                          ap.x + ACTION_W,
-                          ap.y + ACTION_H / 2,
-                          nextTimer.x,
-                          nextTimer.y + TIMER_H / 2,
-                        )
-                      : null;
-                    return (
-                      <g key={`pair_${item.id}`}>
-                        <path
-                          d={pairWire}
-                          fill="none"
-                          stroke="rgba(161,161,170,0.55)"
-                          strokeWidth={2}
-                        />
-                        {chainWire && (
-                          <path
-                            d={chainWire}
-                            fill="none"
-                            stroke="rgba(113,113,122,0.5)"
-                            strokeWidth={2}
-                            strokeDasharray="6 4"
-                          />
-                        )}
-                      </g>
-                    );
-                  })}
+                  <path
+                    d={d}
+                    fill="none"
+                    stroke={active ? (isCampEdge ? '#d4d4d8' : '#e4e4e7') : '#52525b'}
+                    strokeOpacity={active ? (isCampEdge ? 0.58 : 0.72) : 0.45}
+                    strokeWidth={isFar ? 3.2 : isCampEdge ? 1.8 : 2}
+                    strokeDasharray={active ? undefined : '4 4'}
+                    style={{ pointerEvents: 'none' }}
+                    className="transition-colors group-hover:stroke-emerald-400 group-hover:stroke-opacity-100"
+                  />
                 </g>
               );
             })}
+
+            {/* Live emerald connecting wire while dragging port-to-port */}
+            {connectingFrom && (() => {
+              const pa = getPos(connectingFrom);
+              const x1 = pa.x + PORT_OFFSET_X;
+              const y1 = pa.y + PORT_OFFSET_Y;
+              const d = cubicWire(x1, y1, mouseCanvas.x, mouseCanvas.y, false);
+              return (
+                <path
+                  d={d}
+                  fill="none"
+                  stroke="#10b981"
+                  strokeWidth={2.2}
+                  strokeDasharray="5 4"
+                  style={{ pointerEvents: 'none' }}
+                />
+              );
+            })()}
           </svg>
 
-          {/* Day Pills */}
+          {/* DAY HEADER PILLS */}
           {dayGroups.map((day, rowIdx) => {
             const first = day.items[0];
             if (!first) return null;
@@ -664,37 +1043,93 @@ export function CampaignFlowCanvas({
               <div
                 key={`pill_${day.dayKey}`}
                 data-flow-node="true"
-                style={{ position: 'absolute', left: tp.x, top: tp.y - 36 }}
+                style={{ position: 'absolute', left: tp.x, top: tp.y - 38, width: 260 }}
                 onContextMenu={(e) => {
                   if (!onDuplicateDay) return;
                   e.preventDefault();
                   e.stopPropagation();
-                  setContextMenu(null);
-                  setDayMenu({ day, dayIndex: rowIdx, x: e.clientX, y: e.clientY });
+                  setNodeMenu(null);
+                  setEdgeMenu(null);
+                  setDayMenu({
+                    day,
+                    dayIndex: rowIdx,
+                    x: Math.min(e.clientX, window.innerWidth - 220),
+                    y: Math.min(e.clientY, window.innerHeight - 90),
+                  });
                 }}
                 title={onDuplicateDay ? 'Botão direito para duplicar este dia' : undefined}
-                className={`flex items-center gap-1.5 rounded-full border border-zinc-800 bg-[#111114] px-2.5 py-0.5 text-[10.5px] font-semibold text-zinc-300 ${
-                  onDuplicateDay ? 'cursor-pointer hover:border-emerald-500/45' : ''
+                className={`truncate rounded-md border border-zinc-800/90 bg-[#0d0d10]/90 px-3 py-1.5 text-center text-[10px] font-semibold tracking-wider text-zinc-300 transition ${
+                  onDuplicateDay ? 'cursor-pointer hover:border-zinc-600' : ''
                 }`}
               >
-                <span className="text-emerald-400">Dia {rowIdx + 1}</span>
-                <span className="text-zinc-500">· {day.label}</span>
+                {getDayShortLabel(day, rowIdx)}
               </div>
             );
           })}
 
-          {/* Campaign Root Node */}
+          {/* LOCAL NOTES */}
+          {notes.map((note) => (
+            <div
+              key={note.id}
+              data-flow-node="true"
+              style={{ position: 'absolute', left: note.x, top: note.y, width: 190 }}
+              onPointerDown={(e) => {
+                if (e.button !== 0 || editingNoteId === note.id) return;
+                e.stopPropagation();
+                setDraggingNode({
+                  id: note.id,
+                  isNote: true,
+                  startClientX: e.clientX,
+                  startClientY: e.clientY,
+                  origX: note.x,
+                  origY: note.y,
+                  moved: false,
+                  snapshot: snapshotNow(),
+                });
+              }}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                setEditingNoteId(note.id);
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setEdgeMenu(null);
+                setDayMenu(null);
+                setNodeMenu({
+                  nodeId: note.id,
+                  noteId: note.id,
+                  x: Math.min(e.clientX, window.innerWidth - 180),
+                  y: Math.min(e.clientY, window.innerHeight - 96),
+                });
+              }}
+              className="cursor-pointer rounded-lg border border-zinc-800/90 bg-[#0e0e12]/95 px-3 py-2.5 text-center text-[10.5px] leading-relaxed text-zinc-300 transition hover:border-zinc-600"
+            >
+              {editingNoteId === note.id ? (
+                <textarea
+                  autoFocus
+                  rows={3}
+                  value={note.text}
+                  onChange={(e) =>
+                    setNotes((prev) =>
+                      prev.map((n) => (n.id === note.id ? { ...n, text: e.target.value } : n)),
+                    )
+                  }
+                  onBlur={() => setEditingNoteId(null)}
+                  className="w-full resize-none bg-transparent text-center text-[10.5px] text-zinc-100 outline-none"
+                />
+              ) : (
+                <span className="whitespace-pre-line">{note.text}</span>
+              )}
+            </div>
+          ))}
+
+          {/* CAMPAIGN ORIGIN NODE (light rounded square with Link2 icon) */}
           <div
             data-flow-node="true"
-            style={{
-              position: 'absolute',
-              left: campPos.x,
-              top: campPos.y,
-              width: CAMP_W,
-              minHeight: CAMP_H,
-            }}
+            style={{ position: 'absolute', left: campPos.x, top: campPos.y, width: NODE_W }}
             onPointerDown={(e) => {
-              if (e.button !== 0) return;
+              if (e.button !== 0 || (e.target as HTMLElement).closest('[data-port-btn="true"]')) return;
               e.stopPropagation();
               setDraggingNode({
                 id: 'campaign',
@@ -703,63 +1138,107 @@ export function CampaignFlowCanvas({
                 origX: campPos.x,
                 origY: campPos.y,
                 moved: false,
+                snapshot: snapshotNow(),
               });
             }}
-            className="cursor-move select-none rounded-2xl border border-emerald-500/45 bg-[#111114] p-4 shadow-2xl"
+            onClick={() => {
+              if (!dragMovedRef.current) onOpenSettings?.();
+            }}
+            className="flex cursor-pointer flex-col items-center text-center"
           >
-            <div className="flex items-center gap-2 text-[10.5px] font-semibold uppercase tracking-wider text-emerald-400">
-              <Users className="h-3.5 w-3.5" />
-              Campanha
+            <div className="relative flex h-[54px] w-full items-center justify-center">
+              <div className="relative flex h-[54px] w-[54px] items-center justify-center rounded-xl border border-white/25 bg-zinc-100 text-zinc-900 shadow-lg">
+                <Link2 className="h-[23px] w-[23px]" strokeWidth={2} />
+              </div>
+              {!isFar && (
+                <button
+                  type="button"
+                  data-port-btn="true"
+                  title="Arraste para conectar a um horário"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    setConnectingFrom('campaign');
+                    setMouseCanvas({ x: campPos.x + PORT_OFFSET_X, y: campPos.y + PORT_OFFSET_Y });
+                  }}
+                  className="absolute right-[51px] z-10 h-3 w-3 cursor-crosshair rounded-full border-[1.5px] border-zinc-400 bg-[#09090b] transition hover:scale-125 hover:border-emerald-400 hover:bg-emerald-500"
+                />
+              )}
             </div>
-            <p className="mt-1.5 line-clamp-2 text-sm font-bold text-zinc-100">{campaign.name}</p>
-            {!isFar && (
-              <p className="mt-2 text-[11px] text-zinc-400">
-                {campaign.groups.length}{' '}
-                {campaign.groups.length === 1 ? 'grupo ativo' : 'grupos ativos'} ·{' '}
-                {schedules.length} {schedules.length === 1 ? 'ação' : 'ações'}
-              </p>
-            )}
+            <p className="mt-2 whitespace-nowrap text-[10.5px] font-medium leading-tight text-zinc-100">
+              Campanha
+            </p>
+            <p className="mt-0.5 max-w-[186px] truncate whitespace-nowrap font-mono text-[10px] leading-tight text-sky-400">
+              {campaign.name}
+            </p>
+            <p className="mt-0.5 max-w-[186px] truncate font-mono text-[9.5px] text-zinc-500">
+              {totalGroups} {totalGroups === 1 ? 'grupo ativo' : 'grupos ativos'}
+            </p>
           </div>
 
-          {/* Separated Horário + Action Nodes */}
+          {/* ICONIC TIMER + ACTION NODE PAIRS */}
           {dayGroups.flatMap((day) =>
             day.items.map((item) => {
-              const tp = getPos(`timer_${item.id}`);
-              const ap = getPos(`action_${item.id}`);
-              const d = new Date(item.scheduledFor);
-              const timeLabel = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-              const dateLabel = d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
-              const statusColor =
-                item.status === 'done'
-                  ? 'bg-emerald-400'
-                  : item.status === 'failed'
-                    ? 'bg-rose-400'
-                    : item.status === 'processing'
-                      ? 'bg-sky-400'
-                      : 'bg-amber-400';
+              const timerId = `timer_${item.id}`;
+              const actionId = `action_${item.id}`;
+              const tp = getPos(timerId);
+              const ap = getPos(actionId);
+              const targetCount = getActionGroupCount(item, totalGroups);
+              const timerConnected = connectedNodeIds.has(timerId);
+              const actionConnected = connectedNodeIds.has(actionId);
+              const timerGroups = timerConnected ? targetCount : 0;
+              const actionGroups = actionConnected ? targetCount : 0;
+              const timerSem = getSemaphoreCounts(item, targetCount, timerConnected);
+              const actionSem = getSemaphoreCounts(item, targetCount, actionConnected);
+              const isDimTimer = timerGroups === 0;
+              const isDimAction = actionGroups === 0;
+              const mention = isMentionAll(item);
+              const blockCount = getBlockCount(item);
+              const isPulsed = pulsedId === item.id;
+              const gLabel = `${actionGroups} ${actionGroups === 1 ? 'grupo' : 'grupos'}`;
+
+              const actionIconClass =
+                item.actionType === 'update_meta'
+                  ? isDimAction
+                    ? 'bg-[#17171b] text-zinc-500 border border-zinc-800'
+                    : 'bg-[#1c1c21] text-zinc-100 border border-zinc-700/80'
+                  : item.actionType === 'open_group'
+                    ? isDimAction
+                      ? 'bg-teal-950/50 text-teal-500/60 border border-teal-900/70'
+                      : 'bg-teal-500/20 text-teal-300 border border-teal-500/45'
+                    : item.actionType === 'close_group'
+                      ? isDimAction
+                        ? 'bg-amber-950/50 text-amber-500/60 border border-amber-900/70'
+                        : 'bg-amber-500/20 text-amber-300 border border-amber-500/45'
+                      : isDimAction
+                        ? 'bg-emerald-950/70 text-emerald-500/70 border border-emerald-900'
+                        : 'bg-emerald-500 text-zinc-950';
+
+              const actionTitle =
+                item.actionType === 'update_meta'
+                  ? `Editar grupos | ${gLabel}`
+                  : item.actionType === 'open_group'
+                    ? `Abrir grupo | ${gLabel}`
+                    : item.actionType === 'close_group'
+                      ? `Fechar grupo | ${gLabel}`
+                      : `WhatsApp | ${gLabel}`;
 
               return (
-                <div key={`grp_${item.id}`}>
-                  {/* Separate Horário Card */}
+                <div key={`pair_${item.id}`}>
+                  {/* HORÁRIO NODE */}
                   <div
                     data-flow-node="true"
-                    style={{
-                      position: 'absolute',
-                      left: tp.x,
-                      top: tp.y,
-                      width: TIMER_W,
-                      minHeight: TIMER_H,
-                    }}
+                    style={{ position: 'absolute', left: tp.x, top: tp.y, width: NODE_W }}
                     onPointerDown={(e) => {
-                      if (e.button !== 0) return;
+                      if (e.button !== 0 || (e.target as HTMLElement).closest('[data-port-btn="true"]')) return;
                       e.stopPropagation();
                       setDraggingNode({
-                        id: `timer_${item.id}`,
+                        id: timerId,
                         startClientX: e.clientX,
                         startClientY: e.clientY,
                         origX: tp.x,
                         origY: tp.y,
                         moved: false,
+                        snapshot: snapshotNow(),
                       });
                     }}
                     onClick={() => {
@@ -768,46 +1247,119 @@ export function CampaignFlowCanvas({
                     onContextMenu={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
+                      setEdgeMenu(null);
                       setDayMenu(null);
-                      setContextMenu({ item, x: e.clientX, y: e.clientY });
+                      setNodeMenu({
+                        nodeId: timerId,
+                        item,
+                        x: Math.min(e.clientX, window.innerWidth - 185),
+                        y: Math.min(e.clientY, window.innerHeight - 160),
+                      });
                     }}
-                    className="cursor-pointer select-none rounded-xl border border-zinc-700/80 bg-zinc-950 p-3 shadow-lg transition hover:border-emerald-500/50"
+                    className={`flex cursor-pointer flex-col items-center text-center transition ${
+                      isDimTimer ? 'opacity-45' : ''
+                    }`}
                   >
-                    <div className="flex items-center justify-between gap-1 text-[10px] font-medium text-zinc-400">
-                      <span className="inline-flex items-center gap-1">
-                        <Clock className="h-3 w-3 text-emerald-400" />
-                        Horário
-                      </span>
-                      <span className={`h-2 w-2 rounded-full ${statusColor}`} />
+                    <div className="relative flex h-[54px] w-full items-center justify-center">
+                      {!isFar && (
+                        <button
+                          type="button"
+                          data-port-btn="true"
+                          title="Solte uma conexão aqui"
+                          onPointerUp={(e) => {
+                            if (!connectingFrom) return;
+                            e.stopPropagation();
+                            handleConnect(connectingFrom, timerId);
+                            setConnectingFrom(null);
+                          }}
+                          className="absolute left-[51px] z-10 h-3 w-3 cursor-crosshair rounded-full border-[1.5px] border-zinc-400 bg-[#09090b] transition hover:scale-125 hover:border-emerald-400 hover:bg-emerald-500"
+                        />
+                      )}
+                      <div
+                        className={`relative flex h-[54px] w-[54px] items-center justify-center rounded-xl shadow-lg ${
+                          isDimTimer
+                            ? 'border border-zinc-800 bg-[#121216] text-zinc-500'
+                            : 'border border-zinc-700/90 bg-[#111115] text-zinc-100'
+                        }`}
+                      >
+                        <AlarmClock className="h-6 w-6" strokeWidth={1.9} />
+                        <span
+                          title="Grupos neste horário"
+                          className={`absolute -right-2 -top-2 flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1 font-mono text-[10px] font-bold shadow ${
+                            timerGroups > 0
+                              ? 'bg-sky-500 text-zinc-950'
+                              : 'bg-zinc-700 text-zinc-300'
+                          }`}
+                        >
+                          {timerGroups}
+                        </span>
+                      </div>
+                      {!isFar && (
+                        <button
+                          type="button"
+                          data-port-btn="true"
+                          title="Arraste para conectar à próxima etapa"
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            setConnectingFrom(timerId);
+                            setMouseCanvas({
+                              x: tp.x + PORT_OFFSET_X,
+                              y: tp.y + PORT_OFFSET_Y,
+                            });
+                          }}
+                          className="absolute right-[51px] z-10 h-3 w-3 cursor-crosshair rounded-full border-[1.5px] border-zinc-400 bg-[#09090b] transition hover:scale-125 hover:border-emerald-400 hover:bg-emerald-500"
+                        />
+                      )}
                     </div>
-                    <p className="mt-1.5 font-mono text-base font-bold tabular-nums text-zinc-100">
-                      {timeLabel}
+
+                    <p className="mt-2 whitespace-nowrap text-[10.5px] font-medium leading-tight text-zinc-100">
+                      Em {formatDateTimeFull(item.scheduledFor)}
                     </p>
+                    <p className="mt-0.5 max-w-[186px] truncate whitespace-nowrap font-mono text-[10px] leading-tight text-zinc-400">
+                      {formatRecurrenceLabel(item.recurrenceRule)}
+                    </p>
+                    {item.status === 'done' && (
+                      <p className="mt-0.5 text-[9px] text-zinc-500">Já enviado</p>
+                    )}
                     {!isFar && (
-                      <p className="text-[10.5px] tabular-nums text-zinc-500">{dateLabel}</p>
+                      <div
+                        className="mt-1.5 inline-flex items-center overflow-hidden rounded font-mono text-[10px] font-semibold"
+                        title="Na fila / Entregues / Falhas"
+                      >
+                        <span className="min-w-[20px] bg-amber-600/80 px-1.5 py-0.5 text-zinc-950">
+                          {timerSem.queued}
+                        </span>
+                        <span className="min-w-[20px] bg-emerald-600/90 px-1.5 py-0.5 text-zinc-950">
+                          {timerSem.ok}
+                        </span>
+                        <span
+                          className={`min-w-[20px] px-1.5 py-0.5 ${
+                            timerSem.fail > 0
+                              ? 'bg-rose-600 text-white'
+                              : 'bg-rose-950/90 text-rose-300/70'
+                          }`}
+                        >
+                          {timerSem.fail}
+                        </span>
+                      </div>
                     )}
                   </div>
 
-                  {/* Separate Action Card */}
+                  {/* ACTION NODE (WhatsApp / Abrir grupo / Fechar grupo / Editar grupos) */}
                   <div
                     data-flow-node="true"
-                    style={{
-                      position: 'absolute',
-                      left: ap.x,
-                      top: ap.y,
-                      width: ACTION_W,
-                      minHeight: ACTION_H,
-                    }}
+                    style={{ position: 'absolute', left: ap.x, top: ap.y, width: NODE_W }}
                     onPointerDown={(e) => {
-                      if (e.button !== 0) return;
+                      if (e.button !== 0 || (e.target as HTMLElement).closest('[data-port-btn="true"]')) return;
                       e.stopPropagation();
                       setDraggingNode({
-                        id: `action_${item.id}`,
+                        id: actionId,
                         startClientX: e.clientX,
                         startClientY: e.clientY,
                         origX: ap.x,
                         origY: ap.y,
                         moved: false,
+                        snapshot: snapshotNow(),
                       });
                     }}
                     onClick={() => {
@@ -816,42 +1368,111 @@ export function CampaignFlowCanvas({
                     onContextMenu={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
+                      setEdgeMenu(null);
                       setDayMenu(null);
-                      setContextMenu({ item, x: e.clientX, y: e.clientY });
+                      setNodeMenu({
+                        nodeId: actionId,
+                        item,
+                        x: Math.min(e.clientX, window.innerWidth - 185),
+                        y: Math.min(e.clientY, window.innerHeight - 160),
+                      });
                     }}
-                    className={`cursor-pointer select-none rounded-xl border bg-[#111114] p-3.5 shadow-xl transition hover:border-emerald-500/50 ${
-                      pulsedId === item.id
-                        ? 'border-emerald-400 ring-2 ring-emerald-400/60 ring-offset-2 ring-offset-[#09090b]'
-                        : 'border-zinc-800'
-                    }`}
+                    className={`flex cursor-pointer flex-col items-center text-center transition ${
+                      isDimAction ? 'opacity-45' : ''
+                    } ${isPulsed ? 'rounded-xl ring-2 ring-emerald-400/70 ring-offset-4 ring-offset-[#09090b]' : ''}`}
                   >
-                    <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                      {item.actionType === 'open_group' ? (
-                        <Unlock className="h-3 w-3 text-emerald-400" />
-                      ) : item.actionType === 'close_group' ? (
-                        <Lock className="h-3 w-3 text-amber-400" />
-                      ) : item.actionType === 'update_meta' ? (
-                        <Layers className="h-3 w-3 text-sky-400" />
-                      ) : (
-                        <Send className="h-3 w-3 text-emerald-400" />
+                    <div className="relative flex h-[54px] w-full items-center justify-center">
+                      {!isFar && (
+                        <button
+                          type="button"
+                          data-port-btn="true"
+                          title="Solte uma conexão aqui"
+                          onPointerUp={(e) => {
+                            if (!connectingFrom) return;
+                            e.stopPropagation();
+                            handleConnect(connectingFrom, actionId);
+                            setConnectingFrom(null);
+                          }}
+                          className="absolute left-[51px] z-10 h-3 w-3 cursor-crosshair rounded-full border-[1.5px] border-zinc-400 bg-[#09090b] transition hover:scale-125 hover:border-emerald-400 hover:bg-emerald-500"
+                        />
                       )}
-                      <span>
-                        {item.actionType === 'update_meta'
-                          ? 'Capa e nome'
-                          : item.actionType === 'open_group'
-                            ? 'Abrir grupo'
-                            : item.actionType === 'close_group'
-                              ? 'Fechar grupo'
-                              : 'Mensagem'}
-                      </span>
+                      <div
+                        className={`relative flex h-[54px] w-[54px] items-center justify-center rounded-xl shadow-lg ${actionIconClass}`}
+                      >
+                        {item.actionType === 'update_meta' ? (
+                          <Settings className="h-[23px] w-[23px]" strokeWidth={2} />
+                        ) : item.actionType === 'open_group' ? (
+                          <Unlock className="h-[22px] w-[22px]" strokeWidth={2} />
+                        ) : item.actionType === 'close_group' ? (
+                          <Lock className="h-[22px] w-[22px]" strokeWidth={2} />
+                        ) : (
+                          <MessageCircle className="h-[25px] w-[25px]" strokeWidth={2.1} />
+                        )}
+                        {mention && item.actionType === 'send_message' && (
+                          <span
+                            title="Marca @todos"
+                            className="absolute -right-1.5 -top-1.5 rounded-full border border-emerald-500/70 bg-[#09090b] px-1 text-[9px] font-bold text-emerald-400"
+                          >
+                            @
+                          </span>
+                        )}
+                        {blockCount > 1 && (
+                          <span className="absolute -bottom-1.5 -right-1.5 rounded-full border border-sky-500/70 bg-[#09090b] px-1.5 font-mono text-[9px] text-sky-400">
+                            {blockCount}b
+                          </span>
+                        )}
+                      </div>
+                      {!isFar && (
+                        <button
+                          type="button"
+                          data-port-btn="true"
+                          title="Arraste para conectar à próxima etapa"
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            setConnectingFrom(actionId);
+                            setMouseCanvas({
+                              x: ap.x + PORT_OFFSET_X,
+                              y: ap.y + PORT_OFFSET_Y,
+                            });
+                          }}
+                          className="absolute right-[51px] z-10 h-3 w-3 cursor-crosshair rounded-full border-[1.5px] border-zinc-400 bg-[#09090b] transition hover:scale-125 hover:border-emerald-400 hover:bg-emerald-500"
+                        />
+                      )}
                     </div>
-                    <p className="mt-1 line-clamp-1 text-xs font-semibold text-zinc-100">
-                      {getItemTitle(item)}
+
+                    <p className="mt-2 whitespace-nowrap text-[10.5px] font-medium leading-tight text-zinc-100">
+                      {actionTitle}
+                    </p>
+                    <p
+                      className={`mt-0.5 max-w-[186px] truncate whitespace-nowrap font-mono text-[10px] leading-tight ${
+                        isDimAction ? 'text-amber-400' : 'text-zinc-400'
+                      }`}
+                    >
+                      {isDimAction
+                        ? '⚠ Conecte a um horário'
+                        : `◷ ${formatDateTimeShort(item.scheduledFor)}`}
                     </p>
                     {!isFar && (
-                      <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-zinc-400">
-                        {getItemPreview(item)}
-                      </p>
+                      <div
+                        className="mt-1.5 inline-flex items-center overflow-hidden rounded font-mono text-[10px] font-semibold"
+                        title="Na fila / Entregues / Falhas"
+                      >
+                        <span className="min-w-[20px] bg-amber-600/80 px-1.5 py-0.5 text-zinc-950">
+                          {actionSem.queued}
+                        </span>
+                        <span className="min-w-[20px] bg-emerald-600/90 px-1.5 py-0.5 text-zinc-950">
+                          {actionSem.ok}
+                        </span>
+                        <span
+                          className={`min-w-[20px] px-1.5 py-0.5 ${
+                            actionSem.fail > 0
+                              ? 'bg-rose-600 text-white'
+                              : 'bg-rose-950/90 text-rose-300/70'
+                          }`}
+                        >
+                          {actionSem.fail}
+                        </span>
+                      </div>
                     )}
                   </div>
                 </div>
@@ -865,76 +1486,129 @@ export function CampaignFlowCanvas({
       {railDrag && (
         <div
           style={{ position: 'fixed', left: railDrag.x + 12, top: railDrag.y + 12 }}
-          className="pointer-events-none z-[90] rounded-xl border border-emerald-500/60 bg-[#111114]/95 px-3 py-2 text-xs font-semibold text-emerald-300 shadow-2xl"
+          className="pointer-events-none z-[90] rounded-lg border border-emerald-500/60 bg-[#111114]/95 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-300 shadow-2xl"
         >
           + {railDrag.label}
         </div>
       )}
 
-      {/* Right-Click Context Menu (Card) */}
-      {contextMenu && (
+      {/* Edge Context Menu (Desconectar) */}
+      {edgeMenu && (
         <div
-          style={{ position: 'fixed', left: contextMenu.x, top: contextMenu.y }}
+          style={{ position: 'fixed', left: edgeMenu.x, top: edgeMenu.y }}
           onClick={(e) => e.stopPropagation()}
-          className="z-[95] min-w-[175px] rounded-xl border border-zinc-700 bg-[#111114] p-1 shadow-2xl"
+          className="z-[95] min-w-[155px] rounded-lg border border-zinc-700 bg-[#111114] p-1 shadow-2xl"
         >
           <button
             type="button"
             onClick={() => {
-              onEdit(contextMenu.item);
-              setContextMenu(null);
+              handleDisconnect(edgeMenu.edgeId, edgeMenu.isDefault);
+              setEdgeMenu(null);
             }}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-zinc-200 hover:bg-zinc-800"
+            className="w-full rounded-md px-3 py-1.5 text-left text-xs font-medium text-rose-400 hover:bg-rose-500/15"
           >
-            <Pencil className="h-3.5 w-3.5 text-emerald-400" />
-            Editar
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              onDuplicate(contextMenu.item);
-              setContextMenu(null);
-            }}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-zinc-200 hover:bg-zinc-800"
-          >
-            <Copy className="h-3.5 w-3.5 text-sky-400" />
-            Duplicar (+1 dia)
-          </button>
-          {onRunNow && (contextMenu.item.status === 'pending' || contextMenu.item.status === 'failed') && (
-            <button
-              type="button"
-              onClick={() => {
-                onRunNow(contextMenu.item);
-                setContextMenu(null);
-              }}
-              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-amber-300 hover:bg-amber-500/15"
-            >
-              <Play className="h-3.5 w-3.5" />
-              Enviar agora
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => {
-              onDelete(contextMenu.item);
-              setContextMenu(null);
-            }}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-rose-300 hover:bg-rose-500/15"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            Excluir
+            Desconectar
           </button>
         </div>
       )}
 
-      {/* Right-Click Context Menu (Day Pill) */}
+      {/* Node Right-Click Context Menu */}
+      {nodeMenu && (
+        <div
+          style={{ position: 'fixed', left: nodeMenu.x, top: nodeMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+          className="z-[95] min-w-[175px] space-y-0.5 rounded-xl border border-zinc-700/90 bg-[#141418] p-1.5 shadow-2xl"
+        >
+          {nodeMenu.noteId ? (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingNoteId(nodeMenu.noteId!);
+                  setNodeMenu(null);
+                }}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-zinc-100 hover:bg-zinc-800/90"
+              >
+                <Pencil className="h-3.5 w-3.5 text-emerald-400" />
+                Editar nota
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  pushUndo();
+                  setNotes((prev) => prev.filter((n) => n.id !== nodeMenu.noteId));
+                  setNodeMenu(null);
+                }}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-rose-400 hover:bg-rose-500/15"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Excluir nota
+              </button>
+            </>
+          ) : (
+            nodeMenu.item && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onEdit(nodeMenu.item!);
+                    setNodeMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-zinc-100 hover:bg-zinc-800/90"
+                >
+                  <Pencil className="h-3.5 w-3.5 text-emerald-400" />
+                  Editar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDuplicate(nodeMenu.item!);
+                    setNodeMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-zinc-100 hover:bg-zinc-800/90"
+                >
+                  <Copy className="h-3.5 w-3.5 text-zinc-400" />
+                  Duplicar (+1 dia)
+                </button>
+                {onRunNow &&
+                  (nodeMenu.item.status === 'pending' || nodeMenu.item.status === 'failed') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onRunNow(nodeMenu.item!);
+                        setNodeMenu(null);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-amber-300 hover:bg-amber-500/15"
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                      Enviar agora
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDelete(nodeMenu.item!);
+                    setNodeMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-rose-400 hover:bg-rose-500/15"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Excluir
+                </button>
+              </>
+            )
+          )}
+        </div>
+      )}
+
+      {/* Day Pill Right-Click Context Menu */}
       {dayMenu && onDuplicateDay && (
         <div
           style={{ position: 'fixed', left: dayMenu.x, top: dayMenu.y }}
           onClick={(e) => e.stopPropagation()}
-          className="z-[95] min-w-[205px] rounded-xl border border-zinc-700 bg-[#111114] p-1 shadow-2xl"
+          className="z-[95] min-w-[205px] rounded-xl border border-zinc-700/90 bg-[#141418] p-1.5 shadow-2xl"
         >
-          <p className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+          <p className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
             Dia {dayMenu.dayIndex + 1} · {dayMenu.day.label} ({dayMenu.day.items.length})
           </p>
           <button
@@ -943,7 +1617,7 @@ export function CampaignFlowCanvas({
               onDuplicateDay(dayMenu.day.items, `Dia ${dayMenu.dayIndex + 1} (${dayMenu.day.label})`);
               setDayMenu(null);
             }}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-emerald-300 hover:bg-emerald-500/15"
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-emerald-300 hover:bg-emerald-500/15"
           >
             <Copy className="h-3.5 w-3.5" />
             Duplicar dia (+1 dia)

@@ -9,11 +9,11 @@ import {
   ChevronUp,
   Clock,
   Layers,
-  LayoutGrid,
   Lock,
   Search,
   Send,
   Settings,
+  Undo2,
   Unlock,
   Users,
   Wifi,
@@ -51,7 +51,7 @@ function getSearchableTitle(item: ScheduleItem): string {
   if (item.payload?.title?.trim()) return item.payload.title.trim();
   if (item.actionType === 'open_group') return 'Abrir grupos';
   if (item.actionType === 'close_group') return 'Fechar grupos';
-  if (item.actionType === 'update_meta') return 'Trocar capa e nome';
+  if (item.actionType === 'update_meta') return 'Editar grupos';
   const mt = item.payload?.blocks?.[0]?.type || item.payload?.messageType || 'text';
   if (mt === 'poll') return 'Enquete nos grupos';
   if (mt === 'ptt' || mt === 'audio') return 'Áudio nos grupos';
@@ -83,12 +83,15 @@ function CampaignCanvasInner() {
 
   const [phaseFilter, setPhaseFilter] = useState<string>('all');
   const [resetSignal, setResetSignal] = useState(0);
+  const [undoSignal, setUndoSignal] = useState(0);
+  const [canUndo, setCanUndo] = useState(false);
   const [shifting, setShifting] = useState(false);
 
   // Overlays / Drawers (ALL closed by default — NO-06)
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [surveyOpen, setSurveyOpen] = useState(false);
   const [groupsModalOpen, setGroupsModalOpen] = useState(false);
+  const [eventsOpen, setEventsOpen] = useState(false);
   const [identityOpen, setIdentityOpen] = useState(false);
   const [identityOpts, setIdentityOpts] = useState<{
     phaseTag?: string;
@@ -158,6 +161,7 @@ function CampaignCanvasInner() {
       } else if (e.key === 'Escape') {
         setSearchOpen(false);
         setGroupsModalOpen(false);
+        setEventsOpen(false);
         setHealthOpen(false);
       }
     };
@@ -225,14 +229,50 @@ function CampaignCanvasInner() {
       const ph = s.payload?.phaseTag || '';
       if (ph) byPhase[ph] = (byPhase[ph] || 0) + 1;
     }
-    return {
-      total: actions.length,
-      days: daySet.size,
-      pending,
-      done,
-      failed,
-      byPhase,
-    };
+    return { total: actions.length, days: daySet.size, pending, done, failed, byPhase };
+  }, [campaign]);
+
+  // Sanitized real automation events for the Eventos slide-over (NO secrets/phones — NO-10)
+  const automationEvents = useMemo(() => {
+    const actions = campaign?.scheduledActions || [];
+    return actions
+      .filter((s) => s.status === 'done' || s.status === 'failed' || s.status === 'processing')
+      .sort((a, b) => {
+        const ta = new Date(a.payload?.executionReport?.finishedAt || a.scheduledFor).getTime();
+        const tb = new Date(b.payload?.executionReport?.finishedAt || b.scheduledFor).getTime();
+        return tb - ta;
+      })
+      .slice(0, 40)
+      .map((s) => {
+        const rep = s.payload?.executionReport;
+        const when = new Date(rep?.finishedAt || s.scheduledFor);
+        const timeText = `${when.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })} ${when.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`;
+        const tone =
+          s.status === 'failed'
+            ? 'rose'
+            : s.status === 'processing'
+              ? 'amber'
+              : 'emerald';
+        const statusLabel =
+          s.status === 'failed'
+            ? rep?.expired
+              ? 'Expirado sem enviar'
+              : 'Falha no envio'
+            : s.status === 'processing'
+              ? 'Enviando agora'
+              : 'Enviado';
+        const summary = rep
+          ? `${rep.delivered}/${rep.total} grupo(s) entregue(s)${rep.failed > 0 ? ` · ${rep.failed} falha(s)` : ''}`
+          : getSearchableSnippet(s).slice(0, 80);
+        return {
+          id: s.id,
+          title: getSearchableTitle(s),
+          statusLabel,
+          timeText,
+          summary,
+          tone,
+        };
+      });
   }, [campaign]);
 
   const searchResults = useMemo(() => {
@@ -253,10 +293,8 @@ function CampaignCanvasInner() {
   // Active project chips relevant to this campaign (principal + explicit reservas — NO-04)
   const campaignChips = useMemo(() => {
     if (!campaign) return [];
-    const ids = new Set<string>([
-      campaign.instance.id,
-      ...(campaign.autoProvisionConfig?.backupInstanceIds || []),
-    ]);
+    const backupIds = campaign.autoProvisionConfig?.backupInstanceIds || [];
+    const ids = new Set<string>([campaign.instance.id, ...backupIds]);
     const matched = instances.filter((i) => ids.has(i.id));
     if (matched.length === 0) {
       return [
@@ -268,17 +306,13 @@ function CampaignCanvasInner() {
         },
       ];
     }
-    const backupIds = campaign.autoProvisionConfig?.backupInstanceIds || [];
     return matched.map((inst) => {
       const backupIdx = backupIds.indexOf(inst.id);
       return {
         id: inst.id,
         name: inst.name,
         status: inst.status,
-        role:
-          inst.id === campaign.instance.id
-            ? 'Principal'
-            : `${backupIdx + 1}º reserva`,
+        role: inst.id === campaign.instance.id ? 'Principal' : `${backupIdx + 1}º reserva`,
       };
     });
   }, [campaign, instances]);
@@ -312,7 +346,7 @@ function CampaignCanvasInner() {
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#09090b] text-zinc-100">
-      {/* Compact Topbar (mirroring /funnels/[id]) */}
+      {/* TOPBAR — exact match to prototype image_2.png */}
       <header className="z-30 flex h-12 shrink-0 items-center justify-between gap-2 border-b border-zinc-800/80 bg-[#0c0c0e] px-3">
         <div className="flex min-w-0 items-center gap-2">
           <Link
@@ -326,30 +360,13 @@ function CampaignCanvasInner() {
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
-            title="Configurações do lançamento"
-            aria-label="Configurações do lançamento"
+            title="Configurações da campanha"
+            aria-label="Configurações da campanha"
             className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-zinc-400 transition hover:bg-zinc-900 hover:text-zinc-100"
           >
             <Settings className="h-3.5 w-3.5" />
           </button>
-          <h1 className="truncate text-[13px] font-semibold text-zinc-100">
-            {campaign.name}
-          </h1>
-          <span
-            className={`hidden shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium sm:inline-flex ${
-              campaign.status === 'active'
-                ? 'bg-emerald-500/15 text-emerald-400'
-                : campaign.status === 'finished'
-                  ? 'bg-zinc-800 text-zinc-400'
-                  : 'bg-amber-500/15 text-amber-400'
-            }`}
-          >
-            {campaign.status === 'active'
-              ? 'Ativo'
-              : campaign.status === 'finished'
-                ? 'Encerrado'
-                : 'Rascunho'}
-          </span>
+          <h1 className="truncate text-[13px] font-medium text-zinc-100">{campaign.name}</h1>
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
@@ -361,6 +378,16 @@ function CampaignCanvasInner() {
           >
             <Search className="h-3 w-3 text-zinc-400" />
             <span className="hidden sm:inline">Buscar</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!canUndo}
+            onClick={() => setUndoSignal((n) => n + 1)}
+            title="Desfazer última ação visual (Ctrl+Z)"
+            className="inline-flex items-center justify-center rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 text-[11px] text-zinc-300 transition hover:bg-zinc-900 disabled:opacity-35"
+          >
+            <Undo2 className="h-3 w-3" />
           </button>
 
           {stats.pending > 0 && (
@@ -391,25 +418,38 @@ function CampaignCanvasInner() {
             onClick={() => setResetSignal((n) => n + 1)}
             className="hidden items-center gap-1 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition hover:bg-zinc-900 md:inline-flex"
           >
-            <LayoutGrid className="h-3 w-3 text-zinc-400" />
             Auto-organizar
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setEventsOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition hover:bg-zinc-900"
+          >
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+            <span>Eventos</span>
+            {automationEvents.length > 0 && (
+              <span className="rounded-full bg-emerald-500/20 px-1.5 font-mono text-[10px] text-emerald-300">
+                {automationEvents.length}
+              </span>
+            )}
           </button>
 
           <Link
             href={`/campaigns/${campaign.id}`}
-            className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-100 transition hover:bg-zinc-800"
+            title="Abrir painel completo (leads, links e analytics)"
+            className="hidden rounded-md px-2 py-1 text-[11px] text-zinc-400 transition hover:bg-zinc-900 hover:text-zinc-100 lg:inline-flex"
           >
             Painel
           </Link>
         </div>
       </header>
 
-      {/* Phase Navigation Bar */}
-      <nav className="z-20 flex h-10 shrink-0 items-center justify-between gap-3 overflow-x-auto border-b border-zinc-800/80 bg-[#0b0b0e] px-3">
+      {/* PHASE BAR — exact match to prototype image_2.png */}
+      <nav className="z-20 flex h-10 shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-zinc-800/80 bg-[#0b0b0e] px-3">
         <div className="inline-flex shrink-0 items-center gap-1">
           {PHASE_FILTERS.map((phase) => {
-            const count =
-              phase.key === 'all' ? stats.total : stats.byPhase[phase.key] || 0;
+            const count = phase.key === 'all' ? stats.total : stats.byPhase[phase.key] || 0;
             const active = phaseFilter === phase.key;
             if (phase.key !== 'all' && count === 0 && !active) return null;
             return (
@@ -423,8 +463,19 @@ function CampaignCanvasInner() {
                     : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'
                 }`}
               >
-                {phase.label}
-                <span className="font-mono text-[10px] opacity-75">{count}</span>
+                {phase.key === 'all' ? (
+                  <>
+                    <span>Todos</span>
+                    <span className="font-mono text-[10px] opacity-80">
+                      {stats.days} dias · {stats.total}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span>{phase.label}</span>
+                    <span className="font-mono text-[10px] opacity-70">{count}</span>
+                  </>
+                )}
               </button>
             );
           })}
@@ -444,9 +495,12 @@ function CampaignCanvasInner() {
           campaign={campaign}
           externalPhaseFilter={phaseFilter}
           canvasResetSignal={resetSignal}
+          canvasUndoSignal={undoSignal}
+          onCanvasUndoAvailableChange={setCanUndo}
           focusScheduleId={focusScheduleId}
           onFocusHandled={() => setFocusScheduleId(null)}
           onOpenGroups={() => setGroupsModalOpen(true)}
+          onOpenSettings={() => setSettingsOpen(true)}
           onUpdated={loadCampaign}
           onFeedback={showFeedback}
           onOpenIdentityDrawer={(opts) => {
@@ -460,9 +514,9 @@ function CampaignCanvasInner() {
         />
       </main>
 
-      {/* Compact Telemetry Footer */}
+      {/* Bottom Telemetry Bar */}
       <footer className="relative z-20 flex h-9 shrink-0 items-center justify-between gap-3 border-t border-zinc-800/80 bg-[#0c0c0e] px-3 text-[11px] text-zinc-400">
-        <div className="flex items-center gap-3 overflow-x-auto">
+        <div className="flex items-center gap-2.5 overflow-x-auto">
           <button
             type="button"
             onClick={() => setHealthOpen((v) => !v)}
@@ -473,10 +527,12 @@ function CampaignCanvasInner() {
             ) : (
               <Wifi className="h-3.5 w-3.5 text-emerald-400" />
             )}
-            <span className="font-mono tabular-nums">
-              {onlineChipsCount}/{campaignChips.length}
+            <span
+              className={`font-medium ${onlineChipsCount > 0 ? 'text-emerald-400' : 'text-rose-400'}`}
+            >
+              {onlineChipsCount}{' '}
+              {onlineChipsCount === 1 ? 'número conectado' : 'números conectados'}
             </span>
-            <span className="hidden sm:inline">números online</span>
             {healthOpen ? (
               <ChevronDown className="h-3 w-3 text-zinc-500" />
             ) : (
@@ -484,18 +540,10 @@ function CampaignCanvasInner() {
             )}
           </button>
 
-          <span className="hidden text-zinc-700 sm:inline">•</span>
-          <span className="hidden shrink-0 items-center gap-1 font-mono tabular-nums text-amber-400 sm:inline-flex">
-            {stats.pending} na fila
+          <span className="hidden text-zinc-600 sm:inline">
+            · {stats.pending} envios na fila
+            {stats.failed > 0 ? ` · ${stats.failed} falha(s)` : ''}
           </span>
-          <span className="hidden shrink-0 items-center gap-1 font-mono tabular-nums text-emerald-400 sm:inline-flex">
-            {stats.done} enviados
-          </span>
-          {stats.failed > 0 && (
-            <span className="hidden shrink-0 items-center gap-1 font-mono tabular-nums text-rose-400 sm:inline-flex">
-              {stats.failed} falhas
-            </span>
-          )}
         </div>
 
         <button
@@ -508,16 +556,26 @@ function CampaignCanvasInner() {
         </button>
 
         {healthOpen && (
-          <div className="fixed bottom-11 left-3 z-40 w-72 space-y-2.5 rounded-2xl border border-zinc-800 bg-[#141417]/95 p-3.5 text-xs shadow-2xl backdrop-blur-md">
+          <div className="fixed bottom-11 left-3 z-40 w-80 space-y-3 rounded-2xl border border-zinc-800 bg-[#141417]/95 p-4 text-xs shadow-2xl backdrop-blur-md">
             <div className="flex items-center justify-between">
               <span className="font-semibold text-zinc-100">Saúde dos números</span>
               <button
                 type="button"
                 onClick={() => setHealthOpen(false)}
-                className="rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+                className="flex h-6 w-6 items-center justify-center rounded text-zinc-400 hover:bg-zinc-800"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-center">
+              <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-2">
+                <p className="font-mono text-sm font-semibold text-amber-400">{stats.pending}</p>
+                <p className="text-[10px] text-zinc-500">Na fila</p>
+              </div>
+              <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-2">
+                <p className="font-mono text-sm font-semibold text-rose-400">{stats.failed}</p>
+                <p className="text-[10px] text-zinc-500">Falhas</p>
+              </div>
             </div>
             <div className="space-y-1.5">
               {campaignChips.map((chip) => {
@@ -525,17 +583,25 @@ function CampaignCanvasInner() {
                 return (
                   <div
                     key={chip.id}
-                    className="flex items-center justify-between rounded-lg border border-zinc-800/80 bg-zinc-950 px-2.5 py-2"
+                    className={`flex items-center justify-between rounded-lg border px-3 py-1.5 text-[11px] ${
+                      online
+                        ? 'border-emerald-500/25 bg-emerald-500/10'
+                        : 'border-rose-500/25 bg-rose-500/10'
+                    }`}
                   >
                     <div className="min-w-0">
-                      <p className="truncate font-medium text-zinc-100">{chip.name}</p>
-                      <p className="text-[10px] text-zinc-500">{chip.role}</p>
+                      <span
+                        className={`block truncate font-medium ${
+                          online ? 'text-emerald-300' : 'text-rose-300'
+                        }`}
+                      >
+                        {chip.name}
+                      </span>
+                      <span className="text-[10px] text-zinc-500">{chip.role}</span>
                     </div>
                     <span
-                      className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                        online
-                          ? 'bg-emerald-500/15 text-emerald-400'
-                          : 'bg-rose-500/15 text-rose-300'
+                      className={`shrink-0 text-[10px] ${
+                        online ? 'text-emerald-400' : 'text-rose-400'
                       }`}
                     >
                       {online ? 'Online' : 'Offline'}
@@ -544,9 +610,6 @@ function CampaignCanvasInner() {
                 );
               })}
             </div>
-            <p className="text-[10.5px] leading-snug text-zinc-500">
-              Apenas o número principal e reservas selecionados explicitamente para este lançamento.
-            </p>
           </div>
         )}
       </footer>
@@ -554,27 +617,90 @@ function CampaignCanvasInner() {
       {/* Toast Feedback */}
       {feedback && (
         <div
-          className={`fixed right-4 top-14 z-[70] flex max-w-sm items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs shadow-2xl backdrop-blur-md ${
+          className={`fixed left-1/2 top-14 z-[70] flex max-w-md -translate-x-1/2 items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-medium shadow-2xl backdrop-blur-md ${
             feedback.type === 'ok'
-              ? 'border-emerald-500/40 bg-zinc-950/95 text-emerald-300'
-              : 'border-rose-500/40 bg-zinc-950/95 text-rose-300'
+              ? 'border-emerald-500/30 bg-[#111114]/95 text-emerald-400'
+              : 'border-rose-500/40 bg-[#111114]/95 text-rose-300'
           }`}
         >
           <span>{feedback.text}</span>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            className="shrink-0 opacity-70 hover:opacity-100"
-          >
-            <X className="h-3.5 w-3.5" />
+          <button type="button" onClick={() => setFeedback(null)} className="opacity-70 hover:opacity-100">
+            <X className="h-3 w-3" />
           </button>
+        </div>
+      )}
+
+      {/* Eventos Slide-Over (backdrop blur, sanitized real logs — NO-10) */}
+      {eventsOpen && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-sm"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setEventsOpen(false);
+          }}
+        >
+          <div className="flex h-full w-full max-w-sm flex-col border-l border-zinc-800 bg-[#111114] shadow-2xl">
+            <div className="flex items-center justify-between border-b border-zinc-800 px-4 py-3.5">
+              <div>
+                <h3 className="text-sm font-semibold text-zinc-100">Eventos da automação</h3>
+                <p className="text-[11px] text-zinc-500">Últimas ações executadas na campanha</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEventsOpen(false)}
+                className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-800"
+                aria-label="Fechar eventos"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex-1 space-y-2.5 overflow-y-auto p-4 text-xs">
+              {automationEvents.length === 0 ? (
+                <p className="py-10 text-center text-xs text-zinc-500">
+                  Nenhum envio concluído ainda nesta campanha.
+                </p>
+              ) : (
+                automationEvents.map((ev) => (
+                  <div
+                    key={ev.id}
+                    className="rounded-xl border border-zinc-800/80 bg-zinc-950 p-3 space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`inline-flex items-center gap-1.5 text-[11px] font-semibold ${
+                          ev.tone === 'rose'
+                            ? 'text-rose-400'
+                            : ev.tone === 'amber'
+                              ? 'text-amber-300'
+                              : 'text-emerald-400'
+                        }`}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            ev.tone === 'rose'
+                              ? 'bg-rose-400'
+                              : ev.tone === 'amber'
+                                ? 'bg-amber-400'
+                                : 'bg-emerald-400'
+                          }`}
+                        />
+                        {ev.statusLabel}
+                      </span>
+                      <span className="font-mono text-[10px] text-zinc-500">{ev.timeText}</span>
+                    </div>
+                    <p className="font-medium text-zinc-200">{ev.title}</p>
+                    {ev.summary && <p className="text-[11px] text-zinc-400">{ev.summary}</p>}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
         </div>
       )}
 
       {/* Quick Search Modal (Ctrl+K) */}
       {searchOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-start justify-center bg-black/65 px-4 pt-20 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-start justify-center bg-black/65 px-4 pt-20 backdrop-blur-sm"
           onClick={(e) => {
             if (e.target === e.currentTarget) setSearchOpen(false);
           }}
@@ -620,7 +746,7 @@ function CampaignCanvasInner() {
                     >
                       <div className="flex min-w-0 items-start gap-2.5">
                         {item.actionType === 'open_group' ? (
-                          <Unlock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                          <Unlock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal-400" />
                         ) : item.actionType === 'close_group' ? (
                           <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
                         ) : item.actionType === 'update_meta' ? (
@@ -655,23 +781,23 @@ function CampaignCanvasInner() {
       {/* Groups Management Modal with Backdrop Blur */}
       {groupsModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-md"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-md"
           onClick={(e) => {
             if (e.target === e.currentTarget) setGroupsModalOpen(false);
           }}
         >
-          <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#0d0d10] shadow-2xl">
-            <div className="flex shrink-0 items-center justify-between border-b border-zinc-800 bg-[#111114] px-5 py-3.5">
+          <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#141417] shadow-2xl">
+            <div className="flex shrink-0 items-center justify-between border-b border-zinc-800 px-5 py-3.5">
               <div>
                 <h2 className="text-sm font-semibold text-zinc-100">Gerenciar Grupos</h2>
                 <p className="text-[11px] text-zinc-500">
-                  Acompanhe ocupação, ordem e números reservas deste lançamento.
+                  Defina quem envia primeiro e quem assume se algum número cair.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setGroupsModalOpen(false)}
-                className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
                 aria-label="Fechar grupos"
               >
                 <X className="h-4 w-4" />
