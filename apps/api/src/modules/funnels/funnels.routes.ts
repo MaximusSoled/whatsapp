@@ -169,6 +169,8 @@ export async function funnelsRoutes(app: FastifyInstance) {
                 quietHoursEnabled: true,
                 quietStartHour: 8,
                 quietEndHour: 21,
+                excludeBuyers: true,
+                excludeTags: ['comprador'],
               },
             },
             {

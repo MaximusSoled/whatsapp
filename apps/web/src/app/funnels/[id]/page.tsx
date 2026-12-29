@@ -1074,6 +1074,17 @@ export default function FunnelEditorPage() {
                           ? selectedNode.data.quietEndHour
                           : 21
                       }
+                      excludeBuyers={Boolean(selectedNode.data.excludeBuyers)}
+                      excludeTags={
+                        Array.isArray(selectedNode.data.excludeTags)
+                          ? selectedNode.data.excludeTags.map(String)
+                          : typeof selectedNode.data.excludeTags === 'string'
+                            ? selectedNode.data.excludeTags
+                                .split(',')
+                                .map((t) => t.trim())
+                                .filter(Boolean)
+                            : []
+                      }
                       onChangeTriggerType={(next) => {
                         setTriggerType(next);
                         syncStartNodeData({
@@ -1098,6 +1109,7 @@ export default function FunnelEditorPage() {
                         syncStartNodeData({ campaignId: next || undefined });
                       }}
                       onChangeQuietHours={(patch) => syncStartNodeData(patch)}
+                      onChangeExclusions={(patch) => syncStartNodeData(patch)}
                     />
                   ) : (
                     <FunnelBlockInspector

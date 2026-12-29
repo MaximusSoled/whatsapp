@@ -78,6 +78,8 @@ export interface CustomNodeData extends Record<string, unknown> {
   triggerKey?: string;
   triggerTargetLabel?: string;
   productFilter?: string;
+  excludeBuyers?: boolean;
+  excludeTags?: string[] | string;
   checkoutConnected?: boolean;
   expectedReply?: string;
   tag?: string;
@@ -266,6 +268,26 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
               Produto: <span className="text-zinc-200">{nodeData.productFilter}</span>
             </p>
           )}
+          {(() => {
+            const blocked: string[] = [];
+            if (nodeData.excludeBuyers) blocked.push('comprador');
+            const rawTags = Array.isArray(nodeData.excludeTags)
+              ? nodeData.excludeTags.map((t) => String(t || '').trim()).filter(Boolean)
+              : typeof nodeData.excludeTags === 'string'
+                ? nodeData.excludeTags.split(',').map((t: string) => t.trim()).filter(Boolean)
+                : [];
+            for (const t of rawTags) {
+              if (!blocked.some((b) => b.toLowerCase() === t.toLowerCase())) {
+                blocked.push(t);
+              }
+            }
+            if (blocked.length === 0) return null;
+            return (
+              <div className="truncate rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px] font-medium text-amber-300">
+                Bloqueia: {blocked.join(', ')}
+              </div>
+            );
+          })()}
           {tMeta?.requiresIntegration && (
             <div
               className={`flex items-center gap-1.5 rounded-md border px-2 py-1 text-[10px] font-medium ${
@@ -601,8 +623,8 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
                 <div className="space-y-0.5 font-mono text-[10.5px]">
                   {actionsList.slice(0, 3).map((op, i) => (
                     <div key={i} className="truncate">
-                      {op.type === 'add_tag' && `+ tag: ${op.value || '...'}`}
-                      {op.type === 'remove_tag' && `- tag: ${op.value || '...'}`}
+                      {op.type === 'add_tag' && `+ etiqueta: ${op.value || '...'}`}
+                      {op.type === 'remove_tag' && `- etiqueta: ${op.value || '...'}`}
                       {op.type === 'set_stage' && `→ etapa: ${op.value || '...'}`}
                       {op.type === 'add_lead_score' && `★ score: ${Number(op.value || 0) >= 0 ? `+${op.value || 0}` : op.value}`}
                       {op.type === 'set_temperature' && `● temp: ${op.value || '...'}`}

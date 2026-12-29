@@ -1572,7 +1572,7 @@ export function FunnelBlockInspector({
                 )}
 
                 {(op.type === 'add_tag' || op.type === 'remove_tag' || op.type === 'set_field') && (
-                  <div>
+                  <div className="space-y-1.5">
                     <input
                       type="text"
                       value={op.value || ''}
@@ -1588,6 +1588,28 @@ export function FunnelBlockInspector({
                       }
                       className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
                     />
+                    {(op.type === 'add_tag' || op.type === 'remove_tag') && (
+                      <div className="flex flex-wrap gap-1">
+                        {['comprador', 'vip', 'reembolso', 'interessado'].map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => {
+                              const next = [...actions];
+                              next[idx] = { ...op, value: preset };
+                              updateActions(next);
+                            }}
+                            className={`rounded-md border px-1.5 py-0.5 text-[10px] transition ${
+                              (op.value || '').trim().toLowerCase() === preset
+                                ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                                : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                            }`}
+                          >
+                            {preset}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     {op.type === 'set_field' && (
                       <VariablePicker
                         compact

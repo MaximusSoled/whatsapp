@@ -36,6 +36,8 @@ interface FunnelStartInspectorProps {
   quietHoursEnabled?: boolean;
   quietStartHour?: number;
   quietEndHour?: number;
+  excludeBuyers?: boolean;
+  excludeTags?: string[];
   onChangeTriggerType: (nextType: string) => void;
   onChangeTriggerKey: (nextKey: string, targetLabel?: string) => void;
   onChangePriority: (nextPriority: number) => void;
@@ -45,6 +47,10 @@ interface FunnelStartInspectorProps {
     quietHoursEnabled?: boolean;
     quietStartHour?: number;
     quietEndHour?: number;
+  }) => void;
+  onChangeExclusions?: (patch: {
+    excludeBuyers?: boolean;
+    excludeTags?: string[];
   }) => void;
 }
 
@@ -61,12 +67,15 @@ export function FunnelStartInspector({
   quietHoursEnabled = false,
   quietStartHour = 8,
   quietEndHour = 21,
+  excludeBuyers = false,
+  excludeTags = [],
   onChangeTriggerType,
   onChangeTriggerKey,
   onChangePriority,
   onChangeProductFilter,
   onChangeCampaignId,
   onChangeQuietHours,
+  onChangeExclusions,
 }: FunnelStartInspectorProps) {
   const activeMeta = TRIGGER_MAP.get(triggerType) || TRIGGER_CATALOG[0];
   const [activeCategory, setActiveCategory] = useState<TriggerCategory>(activeMeta.category);
@@ -447,6 +456,86 @@ export function FunnelStartInspector({
           </div>
         )}
       </div>
+
+      {/* Who MUST NOT enter this flow (buyer / blocked labels — NO-13) */}
+      {onChangeExclusions && (
+        <div className="space-y-2.5 rounded-xl border border-amber-500/25 bg-[#09090b] p-3">
+          <div>
+            <p className="text-[11px] font-semibold text-amber-300">
+              Quem NÃO entra neste fluxo
+            </p>
+            <p className="text-[10px] leading-snug text-zinc-500">
+              Bloqueia na entrada e também interrompe se a pessoa comprar durante o fluxo.
+            </p>
+          </div>
+
+          <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-2 text-[11px] font-medium text-zinc-200">
+            <span>Bloquear quem já comprou</span>
+            <input
+              type="checkbox"
+              checked={excludeBuyers}
+              onChange={(e) =>
+                onChangeExclusions({
+                  excludeBuyers: e.target.checked,
+                  excludeTags,
+                })
+              }
+              className="h-4 w-4 accent-amber-500"
+            />
+          </label>
+
+          <div className="space-y-1.5">
+            <label className="text-[10.5px] font-medium text-zinc-400">
+              Bloquear etiquetas (separadas por vírgula)
+            </label>
+            <input
+              type="text"
+              value={excludeTags.join(', ')}
+              onChange={(e) => {
+                const next = e.target.value
+                  .split(',')
+                  .map((t) => t.trim())
+                  .filter(Boolean);
+                onChangeExclusions({
+                  excludeBuyers,
+                  excludeTags: Array.from(new Set(next)),
+                });
+              }}
+              placeholder="comprador, reembolso, vip"
+              className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-amber-500/60 focus:outline-none"
+            />
+            <div className="flex flex-wrap gap-1">
+              {['comprador', 'reembolso', 'assinatura-cancelada', 'vip'].map((preset) => {
+                const active = excludeTags.some(
+                  (t) => t.trim().toLowerCase() === preset,
+                );
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => {
+                      const next = active
+                        ? excludeTags.filter((t) => t.trim().toLowerCase() !== preset)
+                        : [...excludeTags, preset];
+                      onChangeExclusions({
+                        excludeBuyers: preset === 'comprador' && !active ? true : excludeBuyers,
+                        excludeTags: Array.from(new Set(next)),
+                      });
+                    }}
+                    className={`rounded-md border px-1.5 py-0.5 text-[10px] transition ${
+                      active
+                        ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+                        : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                    }`}
+                  >
+                    {active ? `✓ ${preset}` : `+ ${preset}`}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Optional Allowed Sending Hours (quietHours) */}
       {onChangeQuietHours && (

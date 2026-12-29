@@ -402,6 +402,62 @@ async function completeFunnelExecution(execution: {
   }
 }
 
+export function normalizeExclusionTags(raw: unknown): string[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'string'
+      ? raw.split(',')
+      : [];
+  const unique = new Set<string>();
+  for (const item of list) {
+    const clean = String(item || '').trim().toLowerCase();
+    if (clean) unique.add(clean);
+  }
+  return Array.from(unique);
+}
+
+/**
+ * Pure guard deciding whether a contact MUST be blocked from entering or continuing
+ * a funnel based on the start node's `excludeBuyers` and `excludeTags` settings.
+ */
+export function shouldExcludeContactFromFunnel(
+  contactTags: string[] | null | undefined,
+  contactCrmStage: string | null | undefined,
+  startNodeData: Record<string, unknown> | null | undefined,
+): { excluded: boolean; reason?: string; matchedTag?: string } {
+  if (!startNodeData) return { excluded: false };
+
+  const normalizedTags = new Set(
+    (Array.isArray(contactTags) ? contactTags : [])
+      .map((t) => String(t || '').trim().toLowerCase())
+      .filter(Boolean),
+  );
+  const stageLow = String(contactCrmStage || '').trim().toLowerCase();
+
+  if (startNodeData.excludeBuyers === true) {
+    if (normalizedTags.has('comprador') || stageLow === 'buyer') {
+      return {
+        excluded: true,
+        reason: 'Bloqueado: contato já é comprador',
+        matchedTag: 'comprador',
+      };
+    }
+  }
+
+  const blockedTags = normalizeExclusionTags(startNodeData.excludeTags);
+  for (const blocked of blockedTags) {
+    if (normalizedTags.has(blocked)) {
+      return {
+        excluded: true,
+        reason: `Bloqueado pela etiqueta "${blocked}"`,
+        matchedTag: blocked,
+      };
+    }
+  }
+
+  return { excluded: false };
+}
+
 export async function startFunnelExecution(
   funnelId: string,
   contactId: string,
@@ -415,6 +471,41 @@ export async function startFunnelExecution(
   if (!funnel || !funnel.active || funnel.nodes.length === 0) return null;
 
   const startNode = funnel.nodes.find((n) => n.type === 'start') || funnel.nodes[0];
+  const startData = asRecord(startNode.data);
+
+  // Enforce buyer / blocked-tag exclusions before creating execution
+  if (startData.excludeBuyers === true || normalizeExclusionTags(startData.excludeTags).length > 0) {
+    const contact = await prisma.contact.findUnique({
+      where: { id: contactId },
+      select: { tags: true, customFields: true },
+    });
+    const cf = asRecord(contact?.customFields);
+    const check = shouldExcludeContactFromFunnel(
+      contact?.tags,
+      typeof cf.crmStage === 'string' ? cf.crmStage : null,
+      startData,
+    );
+    if (check.excluded) {
+      await prisma.leadEvent
+        .create({
+          data: {
+            contactId,
+            eventType: 'funnel_skipped',
+            title: `Fluxo ignorado: ${funnel.name}`,
+            source: 'funnel_engine',
+            metadata: {
+              funnelId,
+              reason: check.reason,
+              matchedTag: check.matchedTag,
+              stage: 'entry',
+            },
+          },
+        })
+        .catch(() => {});
+      return null;
+    }
+  }
+
   const resolvedInstanceId = instanceId || funnel.instanceId || undefined;
 
   const execution = await prisma.funnelExecution.create({
@@ -850,13 +941,55 @@ export async function stepFunnelExecution(
     return;
   }
 
-  // Optional quiet hours configured on the funnel's `start` node (disabled by default)
+  // Enforce buyer / blocked-tag exclusions with a fresh DB read AND optional quiet hours on outbound steps
   const OUTBOUND_NODE_TYPES = new Set(['content', 'message', 'audio', 'menu', 'group_action']);
   if (OUTBOUND_NODE_TYPES.has(currentNode.type)) {
     const startNode = nodes.find((n) => n.type === 'start');
-    if (startNode?.data?.quietHoursEnabled) {
-      const qStart = Number(startNode.data.quietStartHour ?? 8);
-      const qEnd = Number(startNode.data.quietEndHour ?? 21);
+    const startData = asRecord(startNode?.data);
+    if (
+      startData.excludeBuyers === true ||
+      normalizeExclusionTags(startData.excludeTags).length > 0
+    ) {
+      const freshContact = await prisma.contact.findUnique({
+        where: { id: execution.contactId },
+        select: { tags: true, customFields: true },
+      });
+      const freshCf = asRecord(freshContact?.customFields);
+      const exclCheck = shouldExcludeContactFromFunnel(
+        freshContact?.tags,
+        typeof freshCf.crmStage === 'string' ? freshCf.crmStage : null,
+        startData,
+      );
+      if (exclCheck.excluded) {
+        await prisma.funnelExecution.update({
+          where: { id: execution.id },
+          data: { status: 'canceled' },
+        });
+        await cancelFunnelExecutionJobs(execution.id);
+        await prisma.leadEvent
+          .create({
+            data: {
+              contactId: execution.contactId,
+              eventType: 'funnel_skipped',
+              title: `Fluxo interrompido: ${execution.funnel.name}`,
+              source: 'funnel_engine',
+              metadata: {
+                funnelId: execution.funnelId,
+                executionId: execution.id,
+                reason: exclCheck.reason,
+                matchedTag: exclCheck.matchedTag,
+                stage: 'before_send',
+              },
+            },
+          })
+          .catch(() => {});
+        return;
+      }
+    }
+
+    if (startData.quietHoursEnabled) {
+      const qStart = Number(startData.quietStartHour ?? 8);
+      const qEnd = Number(startData.quietEndHour ?? 21);
       const deferMs = computeQuietHoursDelayMs(qStart, qEnd, new Date(), -3);
       if (deferMs > 0) {
         await prisma.funnelExecution.update({

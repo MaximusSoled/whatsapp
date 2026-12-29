@@ -5,8 +5,10 @@ import {
   computeSmartDelayMs,
   evaluateConditionNode,
   formatMenuFallbackText,
+  normalizeExclusionTags,
   pickRandomizerHandle,
   resolveNextNodeId,
+  shouldExcludeContactFromFunnel,
 } from './funnel-engine.js';
 import {
   formatPixMessages,
@@ -280,6 +282,40 @@ describe('FunnelEngine', () => {
     assert.equal(
       computeQuietHoursDelayMs(8, 21, new Date('2026-12-28T09:30:00Z'), -3),
       90 * 60 * 1000,
+    );
+  });
+
+  it('excludes buyers and contacts with blocked tags cleanly (case-insensitive)', () => {
+    assert.deepEqual(normalizeExclusionTags(' Comprador , vip, , VIP '), ['comprador', 'vip']);
+    assert.deepEqual(normalizeExclusionTags(['Reembolso', '  ', 'VIP']), ['reembolso', 'vip']);
+
+    // excludeBuyers blocks tag "comprador" (any case) and crmStage "buyer"
+    assert.equal(
+      shouldExcludeContactFromFunnel(['Lead-Quente', 'COMPRADOR'], 'lead', { excludeBuyers: true }).excluded,
+      true,
+    );
+    assert.equal(
+      shouldExcludeContactFromFunnel(['lead-quente'], 'buyer', { excludeBuyers: true }).excluded,
+      true,
+    );
+    assert.equal(
+      shouldExcludeContactFromFunnel(['lead-quente'], 'pending_pay', { excludeBuyers: true }).excluded,
+      false,
+    );
+
+    // excludeTags blocks matching tags and lets clean contacts pass
+    assert.equal(
+      shouldExcludeContactFromFunnel(['vip', 'interessado'], 'new', {
+        excludeTags: 'reembolso, VIP',
+      }).matchedTag,
+      'vip',
+    );
+    assert.equal(
+      shouldExcludeContactFromFunnel(['interessado'], 'new', {
+        excludeBuyers: false,
+        excludeTags: ['comprador', 'reembolso'],
+      }).excluded,
+      false,
     );
   });
 });
