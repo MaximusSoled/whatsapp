@@ -697,7 +697,10 @@ export const blastWorker = new Worker(
           type: forcedBlastType,
           fileUrl: resolved.source,
           mimeType: resolved.mimeType,
-          docName: resolved.fileName,
+          docName:
+            typeof payload.fileName === 'string' && payload.fileName.trim()
+              ? payload.fileName.trim()
+              : resolved.fileName,
           caption: rawText,
         });
       }

@@ -28,6 +28,7 @@ const createBroadcastSchema = z.object({
     funnelId: z.string().uuid().optional(),
     text: z.string().optional(),
     fileUrl: z.string().optional(),
+    fileName: z.string().max(180).optional(),
     choices: z.array(z.string()).optional(),
     buttonMode: z.enum(['native_buttons', 'poll', 'text_menu']).default('poll'),
     objective: z

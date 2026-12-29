@@ -27,6 +27,7 @@ import { CampaignSchedulerTab } from '@/components/campaigns/CampaignSchedulerTa
 import { CampaignSettingsDrawer } from '@/components/campaigns/CampaignSettingsDrawer';
 import { GroupIdentityDrawer } from '@/components/campaigns/GroupIdentityDrawer';
 import { SurveyBuilderDrawer } from '@/components/campaigns/SurveyBuilderDrawer';
+import { ConfirmModal } from '@/components/ui/ConfirmModal';
 import type {
   CampaignDetail,
   FunnelOption,
@@ -86,6 +87,7 @@ function CampaignCanvasInner() {
   const [undoSignal, setUndoSignal] = useState(0);
   const [canUndo, setCanUndo] = useState(false);
   const [shifting, setShifting] = useState(false);
+  const [pendingShiftDays, setPendingShiftDays] = useState<number | null>(null);
 
   // Overlays / Drawers (ALL closed by default — NO-06)
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -177,16 +179,15 @@ function CampaignCanvasInner() {
     }
   }, [searchOpen]);
 
-  async function handleShiftPending(offsetDays: number) {
+  function handleShiftPending(offsetDays: number) {
     if (!campaign) return;
+    setPendingShiftDays(offsetDays);
+  }
+
+  async function confirmShiftPending() {
+    if (!campaign || pendingShiftDays === null) return;
+    const offsetDays = pendingShiftDays;
     const label = offsetDays > 0 ? `+${offsetDays} dia(s)` : `${offsetDays} dia(s)`;
-    if (
-      !window.confirm(
-        `Deslocar TODOS os agendamentos pendentes de "${campaign.name}" em ${label}?`,
-      )
-    ) {
-      return;
-    }
     setShifting(true);
     try {
       const res = await apiFetch<{ shifted: number }>(
@@ -200,6 +201,7 @@ function CampaignCanvasInner() {
         type: 'ok',
         text: `${res.shifted} agendamento(s) deslocado(s) em ${label}.`,
       });
+      setPendingShiftDays(null);
       await loadCampaign();
     } catch (err) {
       setFeedback({
@@ -854,6 +856,21 @@ function CampaignCanvasInner() {
         onClose={() => setSurveyOpen(false)}
         onSaved={loadCampaign}
         onFeedback={showFeedback}
+      />
+
+      <ConfirmModal
+        open={pendingShiftDays !== null}
+        title="Deslocar agendamentos pendentes?"
+        description={`Todos os agendamentos pendentes de "${campaign.name}" serão movidos em ${
+          pendingShiftDays !== null && pendingShiftDays > 0
+            ? `+${pendingShiftDays} dia(s)`
+            : `${pendingShiftDays ?? 0} dia(s)`
+        }.`}
+        confirmLabel="Deslocar agora"
+        variant="warning"
+        loading={shifting}
+        onConfirm={() => void confirmShiftPending()}
+        onCancel={() => setPendingShiftDays(null)}
       />
     </div>
   );

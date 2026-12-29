@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
+import { ObsidianSelect } from '@/components/ui/ObsidianSelect';
 
 interface FunnelSummary {
   id: string;
@@ -699,44 +700,25 @@ export default function FunnelsDirectoryPage() {
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
-                <label className="text-xs font-medium text-zinc-400">Pasta / Campanha</label>
-                <select
+                <label className="mb-1 block text-xs font-medium text-zinc-400">Pasta / Campanha</label>
+                <ObsidianSelect
+                  ariaLabel="Pasta ou campanha"
                   value={newFolder}
-                  onChange={(e) => setNewFolder(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100"
-                >
-                  {customFolders.map((f) => (
-                    <option key={f} value={f}>
-                      {f}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setNewFolder}
+                  options={customFolders.map((f) => ({ value: f, label: f }))}
+                />
               </div>
               <div>
-                <label className="text-xs font-medium text-zinc-400">Gatilho</label>
-                <select
+                <label className="mb-1 block text-xs font-medium text-zinc-400">Gatilho</label>
+                <ObsidianSelect
+                  ariaLabel="Gatilho do fluxo"
                   value={newTrigger}
-                  onChange={(e) => setNewTrigger(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100"
-                >
-                  <option value="keyword">Palavra-chave</option>
-                  <option value="welcome">Boas-vindas (1ª msg)</option>
-                  <option value="media_fallback">Mídia (áudio/foto/PDF)</option>
-                  <option value="default_fallback">Resposta Padrão</option>
-                  <option value="group_join">Entrou no Grupo</option>
-                  <option value="group_leave">Saiu do Grupo</option>
-                  <option value="checkout_pix">PIX Pendente</option>
-                  <option value="checkout_abandoned">Carrinho Abandonado</option>
-                  <option value="checkout_boleto">Boleto Gerado</option>
-                  <option value="checkout_approved">Compra Aprovada</option>
-                  <option value="checkout_refunded">Reembolso / Chargeback</option>
-                  <option value="checkout_subscription_canceled">Assinatura Cancelada</option>
-                  <option value="survey_completed">Respondeu Pesquisa</option>
-                  <option value="lead_score_threshold">Lead Score atingido</option>
-                  <option value="tag_added">Tag Adicionada</option>
-                  <option value="stage_changed">Etapa CRM Alterada</option>
-                  <option value="manual">Manual / API</option>
-                </select>
+                  onChange={setNewTrigger}
+                  options={Object.entries(TRIGGER_LABELS).map(([k, v]) => ({
+                    value: k,
+                    label: v.label,
+                  }))}
+                />
               </div>
             </div>
 

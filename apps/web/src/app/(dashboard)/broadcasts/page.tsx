@@ -29,6 +29,9 @@ import {
 } from 'lucide-react';
 import { apiFetch, getApiBaseUrl } from '@/lib/api';
 import { formatBroadcastStatus, formatExecutionStatus } from '@/lib/labels';
+import { MediaUploadField } from '@/components/campaigns/MediaUploadField';
+import { ObsidianSelect } from '@/components/ui/ObsidianSelect';
+import { ConfirmModal } from '@/components/ui/ConfirmModal';
 
 type BroadcastObjective =
   | 'reativacao'
@@ -170,6 +173,9 @@ export default function BroadcastsPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [infoMsg, setInfoMsg] = useState('');
+  const [confirmLaunchOpen, setConfirmLaunchOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
+  const [deletingBroadcast, setDeletingBroadcast] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailData, setDetailData] = useState<BroadcastDetail | null>(null);
@@ -451,8 +457,12 @@ export default function BroadcastsPage() {
     }
   }
 
-  async function handleCreate(e: React.FormEvent, autoStart = false) {
-    e.preventDefault();
+  async function handleCreate(
+    e: React.FormEvent | null,
+    autoStart = false,
+    confirmedImmediate = false,
+  ) {
+    e?.preventDefault();
     setError('');
     setInfoMsg('');
 
@@ -471,11 +481,9 @@ export default function BroadcastsPage() {
       return;
     }
 
-    if (autoStart && !scheduledFor) {
-      const ok = window.confirm(
-        `Iniciar disparo imediato para ${contacts.length} contato(s) usando ${selectedInstances.length} chip(s)?`,
-      );
-      if (!ok) return;
+    if (autoStart && !scheduledFor && !confirmedImmediate) {
+      setConfirmLaunchOpen(true);
+      return;
     }
 
     const audienceLabel = (() => {
@@ -513,6 +521,7 @@ export default function BroadcastsPage() {
             funnelId: msgType === 'funnel' ? selectedFunnelId : undefined,
             text,
             fileUrl: fileUrl || undefined,
+            fileName: fileName || undefined,
             choices: choices ? choices.split('\n').map((s) => s.trim()).filter(Boolean) : undefined,
             buttonMode,
             objective: msgType === 'funnel' ? 'funil' : objective,
@@ -543,6 +552,7 @@ export default function BroadcastsPage() {
       setName('');
       setGoalNote('');
       setSelectedPhones({});
+      setConfirmLaunchOpen(false);
       await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao criar disparo');
@@ -610,16 +620,22 @@ export default function BroadcastsPage() {
     }
   }
 
-  async function handleDeleteBroadcast(id: string, broadcastName: string) {
-    if (!window.confirm(`Tem certeza que deseja excluir o disparo "${broadcastName}"?`)) {
-      return;
-    }
+  function handleDeleteBroadcast(id: string, broadcastName: string) {
+    setDeleteTarget({ id, name: broadcastName });
+  }
+
+  async function confirmDeleteBroadcast() {
+    if (!deleteTarget) return;
+    setDeletingBroadcast(true);
     setError('');
     try {
-      await apiFetch(`/api/broadcasts/${id}`, { method: 'DELETE' });
+      await apiFetch(`/api/broadcasts/${deleteTarget.id}`, { method: 'DELETE' });
+      setDeleteTarget(null);
       await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao excluir disparo.');
+    } finally {
+      setDeletingBroadcast(false);
     }
   }
 
@@ -682,18 +698,16 @@ export default function BroadcastsPage() {
                 <label className="mb-1.5 block text-xs font-medium text-zinc-400">
                   Objetivo do Disparo
                 </label>
-                <select
+                <ObsidianSelect
+                  ariaLabel="Objetivo do Disparo"
                   value={msgType === 'funnel' ? 'funil' : objective}
                   disabled={msgType === 'funnel'}
-                  onChange={(e) => setObjective(e.target.value as BroadcastObjective)}
-                  className="w-full rounded-xl border border-zinc-800 bg-[#09090b] px-3.5 py-2.5 text-xs text-zinc-100 outline-none transition focus:border-emerald-500 disabled:opacity-60"
-                >
-                  {(Object.keys(OBJECTIVE_LABELS) as BroadcastObjective[]).map((k) => (
-                    <option key={k} value={k}>
-                      {OBJECTIVE_LABELS[k]}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(v) => setObjective(v as BroadcastObjective)}
+                  options={(Object.keys(OBJECTIVE_LABELS) as BroadcastObjective[]).map((k) => ({
+                    value: k,
+                    label: OBJECTIVE_LABELS[k],
+                  }))}
+                />
               </div>
 
               <div className="md:col-span-2">
@@ -796,18 +810,17 @@ export default function BroadcastsPage() {
 
             {audienceTab === 'group' && (
               <div className="mb-3">
-                <select
+                <ObsidianSelect
+                  ariaLabel="Grupo do WhatsApp"
                   value={selectedGroupJid}
-                  onChange={(e) => loadGroupParticipants(e.target.value)}
-                  className="w-full rounded-xl border border-zinc-800 bg-[#09090b] px-3.5 py-2.5 text-xs text-zinc-100 outline-none focus:border-emerald-500"
-                >
-                  <option value="">Escolha um grupo do seu WhatsApp para listar os membros...</option>
-                  {groups.map((g) => (
-                    <option key={g.groupJid} value={g.groupJid}>
-                      {g.name} ({g.memberCount} membros)
-                    </option>
-                  ))}
-                </select>
+                  onChange={(v) => loadGroupParticipants(v)}
+                  placeholder="Escolha um grupo do seu WhatsApp para listar os membros..."
+                  emptyText="Nenhum grupo encontrado"
+                  options={groups.map((g) => ({
+                    value: g.groupJid,
+                    label: `${g.name} (${g.memberCount} membros)`,
+                  }))}
+                />
               </div>
             )}
 
@@ -991,46 +1004,36 @@ export default function BroadcastsPage() {
                 <label className="text-xs font-medium text-emerald-300">
                   Qual Funil 1x1 iniciar para cada contato?
                 </label>
-                <select
-                  value={selectedFunnelId}
-                  onChange={(e) => setSelectedFunnelId(e.target.value)}
-                  className="mt-1.5 w-full rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500"
-                >
-                  <option value="">Selecione um funil...</option>
-                  {funnels.map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.active ? '● ' : '○ '}
-                      {f.name}
-                    </option>
-                  ))}
-                </select>
+                <div className="mt-1.5">
+                  <ObsidianSelect
+                    ariaLabel="Funil 1x1"
+                    value={selectedFunnelId}
+                    onChange={setSelectedFunnelId}
+                    placeholder="Selecione um fluxo..."
+                    emptyText="Nenhum fluxo disponível"
+                    options={funnels.map((f) => ({
+                      value: f.id,
+                      label: `${f.active ? "● " : "○ "}${f.name}`,
+                    }))}
+                  />
+                </div>
                 <p className="mt-1 text-[10px] text-zinc-500">
-                  O funil será iniciado individualmente para cada lead selecionado respeitando a ritmo de envio.
+                  O fluxo será iniciado individualmente para cada lead selecionado respeitando o ritmo de envio.
                 </p>
               </div>
             )}
 
             {['image', 'video', 'audio', 'ptt', 'document'].includes(msgType) && (
-              <div className="mb-3 flex items-center gap-2 rounded-xl border border-dashed border-zinc-700 bg-[#09090b] p-3">
-                <input
-                  type="text"
+              <div className="mb-3">
+                <MediaUploadField
+                  kind={(msgType === 'audio' ? 'ptt' : msgType) as 'image' | 'video' | 'ptt' | 'document'}
                   value={fileUrl}
-                  onChange={(e) => setFileUrl(e.target.value)}
-                  placeholder="Cole uma URL ou clique em Anexar arquivo..."
-                  className="flex-1 bg-transparent text-xs text-zinc-100 outline-none"
+                  fileName={fileName}
+                  onChange={(url, nextName) => {
+                    setFileUrl(url);
+                    setFileName(nextName || '');
+                  }}
                 />
-                <label className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700">
-                  <Upload className="h-3.5 w-3.5" />
-                  {uploading ? 'Enviando...' : fileName ? 'Trocar' : 'Anexar'}
-                  <input
-                    type="file"
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) handleFileUpload(f);
-                    }}
-                  />
-                </label>
               </div>
             )}
 
@@ -1082,15 +1085,16 @@ export default function BroadcastsPage() {
                   placeholder="Opções (uma por linha)"
                   className="w-full rounded-xl border border-zinc-800 bg-[#09090b] px-3 py-2 text-xs text-zinc-100"
                 />
-                <select
+                <ObsidianSelect
+                  ariaLabel="Formato das opções"
                   value={buttonMode}
-                  onChange={(e) => setButtonMode(e.target.value as typeof buttonMode)}
-                  className="h-fit rounded-xl border border-zinc-800 bg-[#09090b] px-3 py-2.5 text-xs text-zinc-100"
-                >
-                  <option value="poll">Enquete (100% iOS/Android)</option>
-                  <option value="text_menu">Menu Numerado 1/2/3</option>
-                  <option value="native_buttons">Botões Nativos</option>
-                </select>
+                  onChange={(v) => setButtonMode(v as typeof buttonMode)}
+                  options={[
+                    { value: "poll", label: "Enquete (iOS e Android)" },
+                    { value: "text_menu", label: "Menu Numerado 1/2/3" },
+                    { value: "native_buttons", label: "Botões Nativos" },
+                  ]}
+                />
               </div>
             )}
 
@@ -1217,7 +1221,7 @@ export default function BroadcastsPage() {
                         {funnels.find((f) => f.id === selectedFunnelId)?.name || 'Selecione um funil'}
                       </p>
                       <p className="text-[10px] text-emerald-200/70">
-                        As mensagens do fluxo serão disparadas automaticamente na ritmo de envio.
+                        As mensagens do fluxo serão disparadas automaticamente no ritmo de envio.
                       </p>
                     </div>
                   ) : (
@@ -1247,9 +1251,10 @@ export default function BroadcastsPage() {
                       )}
                       {msgType === 'ptt' && (
                         <div className="mb-1.5 flex items-center gap-2 rounded-lg bg-black/20 px-2.5 py-2">
-                          <Play className="h-4 w-4 text-emerald-300" />
-                          <div className="h-1.5 flex-1 rounded-full bg-emerald-300/30" />
-                          <span className="text-[10px] text-emerald-200">0:18</span>
+                          <Mic className="h-4 w-4 shrink-0 text-emerald-300" />
+                          <span className="truncate text-[10px] text-emerald-100">
+                            {fileUrl ? (fileName || 'Áudio de voz pronto para envio') : 'Grave ou anexe um áudio'}
+                          </span>
                         </div>
                       )}
                       {msgType === 'document' && (
@@ -1652,6 +1657,27 @@ export default function BroadcastsPage() {
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        open={confirmLaunchOpen}
+        title="Iniciar disparo imediato?"
+        description={`Você está prestes a iniciar o envio imediato para ${Object.keys(selectedPhones).length} contato(s) usando ${selectedInstances.length} chip(s).` }
+        confirmLabel="Disparar agora"
+        variant="warning"
+        loading={submitting}
+        onConfirm={() => void handleCreate(null, true, true)}
+        onCancel={() => setConfirmLaunchOpen(false)}
+      />
+
+      <ConfirmModal
+        open={Boolean(deleteTarget)}
+        title={`Excluir disparo "${deleteTarget?.name || ''}"?`}
+        description="O histórico e a fila deste disparo serão removidos permanentemente."
+        confirmLabel="Excluir disparo"
+        loading={deletingBroadcast}
+        onConfirm={() => void confirmDeleteBroadcast()}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
   );
 }

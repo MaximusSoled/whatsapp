@@ -23,6 +23,7 @@ import { apiFetch } from '@/lib/api';
 import { copyToClipboard } from '@/lib/format';
 import { getActiveRedirectGroup } from './types';
 import type { CampaignDetail, DuplicateLead, FunnelOption, InstanceOption } from './types';
+import { ConfirmModal } from '@/components/ui/ConfirmModal';
 
 interface CampaignSettingsDrawerProps {
   open: boolean;
@@ -172,6 +173,7 @@ export function CampaignSettingsDrawer({
 
   // Guardian & 1x1 bridge
   const [antiSpam, setAntiSpam] = useState(campaign.antiSpamEnabled);
+  const [confirmRemoveAllOpen, setConfirmRemoveAllOpen] = useState(false);
   const [welcomeMessage, setWelcomeMessage] = useState(campaign.welcomeMessage || '');
   const [goodbyeMessage, setGoodbyeMessage] = useState(campaign.goodbyeMessage || '');
   const [whitelist, setWhitelist] = useState<string[]>(campaign.whitelistPhones || []);
@@ -315,8 +317,11 @@ export function CampaignSettingsDrawer({
     }
   }
 
-  async function handleRemoveAllDuplicates() {
-    if (!window.confirm('Remover todas as entradas duplicadas mantendo cada pessoa no primeiro grupo?')) return;
+  function handleRemoveAllDuplicates() {
+    setConfirmRemoveAllOpen(true);
+  }
+
+  async function confirmRemoveAllDuplicates() {
     setRemovingAll(true);
     try {
       const res = await apiFetch<{ removed: number; failed: number }>(
@@ -327,6 +332,7 @@ export function CampaignSettingsDrawer({
         type: 'ok',
         text: `Limpeza concluída: ${res.removed} duplicado(s) removido(s)${res.failed > 0 ? `, ${res.failed} falha(s)` : ''}.`,
       });
+      setConfirmRemoveAllOpen(false);
       await handleScanDuplicates();
     } catch (err) {
       onFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Erro na limpeza.' });
@@ -1031,6 +1037,17 @@ export function CampaignSettingsDrawer({
           </button>
         </div>
       </div>
+
+      <ConfirmModal
+        open={confirmRemoveAllOpen}
+        title="Remover entradas duplicadas?"
+        description="Cada pessoa duplicada será mantida apenas no primeiro grupo em que entrou."
+        confirmLabel="Limpar duplicados"
+        variant="warning"
+        loading={removingAll}
+        onConfirm={() => void confirmRemoveAllDuplicates()}
+        onCancel={() => setConfirmRemoveAllOpen(false)}
+      />
     </div>
   );
 }

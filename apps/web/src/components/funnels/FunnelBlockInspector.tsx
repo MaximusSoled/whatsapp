@@ -1146,11 +1146,12 @@ export function FunnelBlockInspector({
                     )}
                   </div>
 
-                  <select
+                  <ObsidianSelect
+                    compact
+                    ariaLabel="Campo da condição"
                     value={r.field.startsWith('customFields.') ? 'custom' : r.field}
-                    onChange={(e) => {
+                    onChange={(f) => {
                       const next = [...rules];
-                      const f = e.target.value;
                       const defaultOp =
                         f === 'tag'
                           ? 'has'
@@ -1179,35 +1180,27 @@ export function FunnelBlockInspector({
                       };
                       updateRules(next);
                     }}
-                    className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1.5 text-xs text-zinc-100"
-                  >
-                    <optgroup label="Resposta & Lead">
-                      <option value="last_reply">Última Resposta</option>
-                      <option value="replied_ever">Já respondeu alguma vez?</option>
-                      <option value="clicked_link">Clicou no link</option>
-                      <option value="name">Nome do Lead</option>
-                      <option value="email">E-mail do Lead</option>
-                      <option value="tag">Etiqueta</option>
-                      <option value="custom">Campo Personalizado...</option>
-                    </optgroup>
-                    <optgroup label="Pesquisa & Lead Score">
-                      <option value="lead_score">Lead Score (pontos)</option>
-                      <option value="lead_temperature">Temperatura (Quente/Morno/Frio)</option>
-                      <option value="survey_completed">Respondeu Pesquisa?</option>
-                    </optgroup>
-                    <optgroup label="Compras & Pagamentos">
-                      <option value="is_buyer">Já é Comprador?</option>
-                      <option value="ltv_reais">LTV Total (R$)</option>
-                      <option value="produto">Último Produto</option>
-                      <option value="plataforma">Plataforma (Hotmart/Kiwify...)</option>
-                    </optgroup>
-                    <optgroup label="CRM & Tempo">
-                      <option value="crm_stage">Etapa no Kanban CRM</option>
-                      <option value="utm_source">Origem (utm_source)</option>
-                      <option value="business_hours">Horário Comercial</option>
-                      <option value="day_of_week">Dia da Semana</option>
-                    </optgroup>
-                  </select>
+                    options={[
+                      { group: 'Resposta & Lead', value: 'last_reply', label: 'Última Resposta' },
+                      { group: 'Resposta & Lead', value: 'replied_ever', label: 'Já respondeu alguma vez?' },
+                      { group: 'Resposta & Lead', value: 'clicked_link', label: 'Clicou no link' },
+                      { group: 'Resposta & Lead', value: 'name', label: 'Nome do Lead' },
+                      { group: 'Resposta & Lead', value: 'email', label: 'E-mail do Lead' },
+                      { group: 'Resposta & Lead', value: 'tag', label: 'Etiqueta' },
+                      { group: 'Resposta & Lead', value: 'custom', label: 'Campo Personalizado...' },
+                      { group: 'Pesquisa & Pontuação', value: 'lead_score', label: 'Pontuação do Lead' },
+                      { group: 'Pesquisa & Pontuação', value: 'lead_temperature', label: 'Temperatura (Quente/Morno/Frio)' },
+                      { group: 'Pesquisa & Pontuação', value: 'survey_completed', label: 'Respondeu Pesquisa?' },
+                      { group: 'Compras & Pagamentos', value: 'is_buyer', label: 'Já é Comprador?' },
+                      { group: 'Compras & Pagamentos', value: 'ltv_reais', label: 'Valor Total Comprado (R$)' },
+                      { group: 'Compras & Pagamentos', value: 'produto', label: 'Último Produto' },
+                      { group: 'Compras & Pagamentos', value: 'plataforma', label: 'Plataforma (Hotmart/Kiwify...)' },
+                      { group: 'CRM & Tempo', value: 'crm_stage', label: 'Etapa no CRM' },
+                      { group: 'CRM & Tempo', value: 'utm_source', label: 'Origem da campanha' },
+                      { group: 'CRM & Tempo', value: 'business_hours', label: 'Horário Comercial' },
+                      { group: 'CRM & Tempo', value: 'day_of_week', label: 'Dia da Semana' },
+                    ]}
+                  />
 
                   {r.field.startsWith('customFields.') && (
                     <input
