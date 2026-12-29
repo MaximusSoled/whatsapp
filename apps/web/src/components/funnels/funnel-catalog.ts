@@ -148,7 +148,7 @@ export const TRIGGER_CATALOG: readonly TriggerCatalogItem[] = [
   },
   {
     id: 'tag_added',
-    label: 'Tag Adicionada',
+    label: 'Etiqueta Adicionada',
     shortDesc: 'Dispara quando o lead recebe uma etiqueta no CRM ou funil.',
     category: 'crm',
     badgeClass: 'border-teal-500/30 bg-teal-500/15 text-teal-300',
@@ -191,7 +191,7 @@ export const BLOCK_CATALOG: readonly BlockCatalogItem[] = [
     type: 'content',
     category: 'communication',
     label: 'Bloco WhatsApp',
-    desc: 'Texto, áudio PTT, imagem, vídeo, PDF, pausas e botões no mesmo card',
+    desc: 'Texto, áudio, imagem, vídeo, PDF, pausas e botões no mesmo card',
     accentClass: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/25',
   },
   {
@@ -219,7 +219,7 @@ export const BLOCK_CATALOG: readonly BlockCatalogItem[] = [
     type: 'condition',
     category: 'logic',
     label: 'Condição (Se / Senão)',
-    desc: 'Desvia por score, pesquisa, compra, LTV, tag, etapa CRM ou resposta',
+    desc: 'Desvia por pontuação, pesquisa, compra, etiqueta, etapa ou resposta',
     accentClass: 'bg-sky-500/15 text-sky-400 border-sky-500/25',
   },
   {
@@ -239,8 +239,8 @@ export const BLOCK_CATALOG: readonly BlockCatalogItem[] = [
   {
     type: 'tag',
     category: 'crm',
-    label: 'Ações CRM',
-    desc: 'Tag, score, temperatura, etapa Kanban, campo, remover de grupo',
+    label: 'Etiquetas & Ações CRM',
+    desc: 'Adicionar ou remover etiqueta, pontuação, temperatura e etapa',
     accentClass: 'bg-teal-500/15 text-teal-400 border-teal-500/25',
   },
   {
