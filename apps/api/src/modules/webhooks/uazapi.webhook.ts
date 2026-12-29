@@ -174,10 +174,18 @@ export async function uazapiWebhookRoutes(app: FastifyInstance) {
               link_pesquisa: dbGroup.campaign.surveySlug ? `${webOrigin}/p/${dbGroup.campaign.surveySlug}` : '',
               ...getBrazilDateVars(),
             };
+            const existingLeaveContact = isLeave ? await findContactByBrPhone(phone) : null;
+            const isBuyerLeave = Boolean(
+              existingLeaveContact &&
+                ((Array.isArray(existingLeaveContact.tags) &&
+                  existingLeaveContact.tags.some((t) => String(t).trim().toLowerCase() === 'comprador')) ||
+                  (typeof existingLeaveContact.ltvCents === 'number' && existingLeaveContact.ltvCents > 0)),
+            );
+
             if (!hasLinkedFunnel && isJoin && dbGroup.campaign.welcomeMessage) {
               const text = renderMessageTemplate(dbGroup.campaign.welcomeMessage, msgVars);
               await uazapi.sendText(token, { to: phone, text, delayMs: 2500 }).catch(() => {});
-            } else if (!hasLinkedFunnel && isLeave && dbGroup.campaign.goodbyeMessage) {
+            } else if (!hasLinkedFunnel && isLeave && dbGroup.campaign.goodbyeMessage && !isBuyerLeave) {
               const text = renderMessageTemplate(dbGroup.campaign.goodbyeMessage, msgVars);
               await uazapi.sendText(token, { to: phone, text, delayMs: 2500 }).catch(() => {});
             }

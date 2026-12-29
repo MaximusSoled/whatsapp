@@ -289,7 +289,7 @@ describe('FunnelEngine', () => {
     assert.deepEqual(normalizeExclusionTags(' Comprador , vip, , VIP '), ['comprador', 'vip']);
     assert.deepEqual(normalizeExclusionTags(['Reembolso', '  ', 'VIP']), ['reembolso', 'vip']);
 
-    // excludeBuyers blocks tag "comprador" (any case) and crmStage "buyer"
+    // excludeBuyers blocks tag "comprador" (any case), crmStage "buyer", and ltvCents > 0
     assert.equal(
       shouldExcludeContactFromFunnel(['Lead-Quente', 'COMPRADOR'], 'lead', { excludeBuyers: true }).excluded,
       true,
@@ -297,6 +297,14 @@ describe('FunnelEngine', () => {
     assert.equal(
       shouldExcludeContactFromFunnel(['lead-quente'], 'buyer', { excludeBuyers: true }).excluded,
       true,
+    );
+    assert.equal(
+      shouldExcludeContactFromFunnel(['lead-quente'], 'pending_pay', { excludeBuyers: true }, 19700).excluded,
+      true,
+    );
+    assert.equal(
+      shouldExcludeContactFromFunnel(['lead-quente'], 'pending_pay', { excludeBuyers: true }, 0).excluded,
+      false,
     );
     assert.equal(
       shouldExcludeContactFromFunnel(['lead-quente'], 'pending_pay', { excludeBuyers: true }).excluded,

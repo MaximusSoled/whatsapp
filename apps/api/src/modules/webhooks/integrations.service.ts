@@ -126,11 +126,14 @@ export async function getIntegrationSecret(
 export async function listIntegrations(
   apiBaseUrl: string,
   storage: IntegrationStorage = defaultStorage,
+  projectId?: string | null,
 ): Promise<{
   platforms: IntegrationView[];
   summary: { connectedCount: number; totalEvents: number; lastEventAt: string | null };
 }> {
   const cleanBase = apiBaseUrl.replace(/\/+$/, '');
+  const cleanProjectId = typeof projectId === 'string' && projectId.trim() ? projectId.trim() : null;
+  const querySuffix = cleanProjectId ? `?projectId=${encodeURIComponent(cleanProjectId)}` : '';
   const rawConfig = await getIntegrationRawConfig(storage);
 
   let connectedCount = 0;
@@ -154,7 +157,7 @@ export async function listIntegrations(
       enabled: cfg.enabled !== false,
       hasSecret,
       secretHint: maskSecret(cfg.secret),
-      webhookUrl: `${cleanBase}/api/webhooks/checkout/${meta.id}`,
+      webhookUrl: `${cleanBase}/api/webhooks/checkout/${meta.id}${querySuffix}`,
       eventsCount,
       lastEventAt: cfg.lastEventAt,
       lastEventType: cfg.lastEventType,

@@ -1,4 +1,5 @@
 import { createHash } from 'crypto';
+import { z } from 'zod';
 import { fetchWithTimeout } from '../../lib/http.js';
 import { metaGraphGet, metaGraphPost } from '../../lib/meta-graph.client.js';
 import { prisma } from '../../lib/prisma.js';
@@ -95,6 +96,59 @@ interface PlannedAction {
     userContext?: string;
     userQuestion?: string;
   };
+}
+
+const plannedActionSchema = z.object({
+  action: z.enum([
+    'check_aza_groups',
+    'meta_list_accounts',
+    'meta_list_campaigns',
+    'meta_analyze_account',
+    'meta_get_creative_links',
+    'send_whatsapp_message',
+    'create_followup',
+    'meta_pause_campaign',
+    'meta_activate_campaign',
+    'meta_update_budget',
+    'chat_reply',
+  ]),
+  requiresApproval: z.boolean(),
+  summary: z.string(),
+  replyText: z.string().optional(),
+  params: z
+    .object({
+      groupNameMatch: z.string().optional(),
+      to: z.string().optional(),
+      text: z.string().optional(),
+      mentionAll: z.boolean().optional(),
+      contactName: z.string().optional(),
+      topic: z.string().optional(),
+      intervalMinutes: z.number().optional(),
+      accountId: z.string().optional(),
+      campaignId: z.string().optional(),
+      campaignName: z.string().optional(),
+      dailyBudgetCents: z.number().optional(),
+      datePreset: z
+        .enum(['today', 'yesterday', 'last_7d', 'last_14d', 'last_30d', 'this_month'])
+        .optional(),
+      userContext: z.string().optional(),
+      userQuestion: z.string().optional(),
+    })
+    .optional(),
+});
+
+function isAllowedAzaCommandSender(senderPhone?: string, fromMe?: boolean): boolean {
+  const raw = (process.env.AZA_COMMAND_ALLOWED_PHONES || '').trim();
+  if (!raw) return true;
+  if (fromMe) return true;
+  const digits = String(senderPhone || '').replace(/\D/g, '');
+  if (!digits) return false;
+  const allowed = raw
+    .split(',')
+    .map((p) => p.replace(/\D/g, ''))
+    .filter(Boolean);
+  if (allowed.length === 0) return true;
+  return allowed.some((a) => digits === a || digits.endsWith(a.slice(-11)) || a.endsWith(digits.slice(-11)));
 }
 
 function normalize(val: string): string {
@@ -1408,12 +1462,16 @@ export async function handleAutomationGroupCommand(input: {
   groupJid: string;
   messageId: string;
   fromMe: boolean;
+  senderPhone?: string;
   text: string;
   hasAudio: boolean;
   recentContext?: string;
 }): Promise<boolean> {
-  const { instanceToken, replyInstanceToken, groupJid, messageId, fromMe, text, hasAudio, recentContext } = input;
+  const { instanceToken, replyInstanceToken, groupJid, messageId, fromMe, senderPhone, text, hasAudio, recentContext } = input;
   if (groupJid !== AUTOMATION_GROUP_JID) return false;
+  if (!isAllowedAzaCommandSender(senderPhone, fromMe)) {
+    return false;
+  }
 
   let replyToken = replyInstanceToken;
   if (!replyToken) {
@@ -1513,7 +1571,19 @@ export async function handleAutomationGroupCommand(input: {
 
     if (isApprove) {
       await redis.del(pendingKey);
-      const pendingPlan = JSON.parse(pendingRaw) as PlannedAction;
+      let rawParsed: unknown;
+      try {
+        rawParsed = JSON.parse(pendingRaw);
+      } catch {
+        await replyInGroup(replyToken, groupJid, '❌ Ação pendente inválida ou corrompida. Solicite novamente.');
+        return true;
+      }
+      const validated = plannedActionSchema.safeParse(rawParsed);
+      if (!validated.success) {
+        await replyInGroup(replyToken, groupJid, '❌ Ação pendente com formato inválido. Solicite novamente.');
+        return true;
+      }
+      const pendingPlan = validated.data as PlannedAction;
       try {
         const resultMsg = await executePlannedAction(pendingPlan, replyToken);
         await replyInGroup(replyToken, groupJid, resultMsg);

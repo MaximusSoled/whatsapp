@@ -6,6 +6,7 @@ import {
   resolvePlatformId,
 } from './checkout-platforms.js';
 import { processCheckoutEvent } from './checkout.webhook.js';
+import { resolveRequestProject } from '../projects/project-context.js';
 import {
   listIntegrations,
   listWebhookLogs,
@@ -46,9 +47,11 @@ function resolveApiBaseUrl(request: { protocol: string; host: string; headers: R
 export async function integrationsRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate);
 
-  app.get('/api/integrations', async (request) => {
+  app.get('/api/integrations', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
     const apiBaseUrl = resolveApiBaseUrl(request);
-    const data = await listIntegrations(apiBaseUrl);
+    const data = await listIntegrations(apiBaseUrl, undefined, project.isDefault ? null : project.id);
     return { ...data, apiBaseUrl };
   });
 
@@ -61,6 +64,8 @@ export async function integrationsRoutes(app: FastifyInstance) {
   });
 
   app.patch('/api/integrations/:provider', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
     const { provider } = request.params as { provider: string };
     const parsed = updateIntegrationSchema.safeParse(request.body || {});
     if (!parsed.success) {
@@ -71,7 +76,7 @@ export async function integrationsRoutes(app: FastifyInstance) {
     await updateIntegrationConfig(providerId, parsed.data);
 
     const apiBaseUrl = resolveApiBaseUrl(request);
-    const { platforms } = await listIntegrations(apiBaseUrl);
+    const { platforms } = await listIntegrations(apiBaseUrl, undefined, project.isDefault ? null : project.id);
     const updated = platforms.find((p) => p.id === providerId);
     return { platform: updated };
   });

@@ -427,6 +427,7 @@ export function shouldExcludeContactFromFunnel(
   contactTags: string[] | null | undefined,
   contactCrmStage: string | null | undefined,
   startNodeData: Record<string, unknown> | null | undefined,
+  contactLtvCents?: number | null,
 ): { excluded: boolean; reason?: string; matchedTag?: string } {
   if (!startNodeData) return { excluded: false };
 
@@ -436,9 +437,11 @@ export function shouldExcludeContactFromFunnel(
       .filter(Boolean),
   );
   const stageLow = String(contactCrmStage || '').trim().toLowerCase();
+  const hasPositiveLtv =
+    typeof contactLtvCents === 'number' && Number.isFinite(contactLtvCents) && contactLtvCents > 0;
 
   if (startNodeData.excludeBuyers === true) {
-    if (normalizedTags.has('comprador') || stageLow === 'buyer') {
+    if (normalizedTags.has('comprador') || stageLow === 'buyer' || hasPositiveLtv) {
       return {
         excluded: true,
         reason: 'Bloqueado: contato já é comprador',
@@ -480,13 +483,14 @@ export async function startFunnelExecution(
   if (startData.excludeBuyers === true || normalizeExclusionTags(startData.excludeTags).length > 0) {
     const contact = await prisma.contact.findUnique({
       where: { id: contactId },
-      select: { tags: true, customFields: true },
+      select: { tags: true, customFields: true, ltvCents: true },
     });
     const cf = asRecord(contact?.customFields);
     const check = shouldExcludeContactFromFunnel(
       contact?.tags,
       typeof cf.crmStage === 'string' ? cf.crmStage : null,
       startData,
+      contact?.ltvCents,
     );
     if (check.excluded) {
       await prisma.leadEvent
@@ -965,13 +969,14 @@ export async function stepFunnelExecution(
     ) {
       const freshContact = await prisma.contact.findUnique({
         where: { id: execution.contactId },
-        select: { tags: true, customFields: true },
+        select: { tags: true, customFields: true, ltvCents: true },
       });
       const freshCf = asRecord(freshContact?.customFields);
       const exclCheck = shouldExcludeContactFromFunnel(
         freshContact?.tags,
         typeof freshCf.crmStage === 'string' ? freshCf.crmStage : null,
         startData,
+        freshContact?.ltvCents,
       );
       if (exclCheck.excluded) {
         await prisma.funnelExecution.update({
@@ -1005,11 +1010,13 @@ export async function stepFunnelExecution(
       const qEnd = Number(startData.quietEndHour ?? 21);
       const deferMs = computeQuietHoursDelayMs(qStart, qEnd, new Date(), -3);
       if (deferMs > 0) {
-        await prisma.funnelExecution.update({
-          where: { id: execution.id },
+        const updated = await prisma.funnelExecution.updateMany({
+          where: { id: execution.id, status: { notIn: ['canceled', 'paused', 'completed'] } },
           data: { status: 'waiting_delay', currentNodeId: currentNode.id },
         });
-        await funnelQueue.add('step-funnel', { executionId: execution.id }, { delay: deferMs });
+        if (updated.count > 0) {
+          await funnelQueue.add('step-funnel', { executionId: execution.id }, { delay: deferMs });
+        }
         return;
       }
     }
@@ -1021,7 +1028,17 @@ export async function stepFunnelExecution(
     const items = Array.isArray(currentNode.data.items)
       ? (currentNode.data.items as Array<Record<string, unknown>>)
       : [];
-    for (const item of items) {
+    for (let itemIdx = 0; itemIdx < items.length; itemIdx++) {
+      if (itemIdx > 0) {
+        const freshExec = await prisma.funnelExecution.findUnique({
+          where: { id: execution.id },
+          select: { status: true },
+        });
+        if (!freshExec || ['canceled', 'paused', 'completed'].includes(freshExec.status)) {
+          return;
+        }
+      }
+      const item = items[itemIdx];
       const kind = String(item.kind || 'text');
       if (kind === 'text') {
         const text = renderMessageTemplate(String(item.text || ''), templateVars);
@@ -1130,19 +1147,21 @@ export async function stepFunnelExecution(
     }
     if (currentNode.data.waitForReply || choices.length > 0) {
       const timeoutSeconds = Number(currentNode.data.timeoutSeconds || 7200);
-      await prisma.funnelExecution.update({
-        where: { id: execution.id },
+      const updated = await prisma.funnelExecution.updateMany({
+        where: { id: execution.id, status: { notIn: ['canceled', 'paused', 'completed'] } },
         data: {
           status: 'waiting_reply',
           currentNodeId: currentNode.id,
           ...(lastPoll ? { context: { ...ctx, lastPoll } as object } : {}),
         },
       });
-      await funnelQueue.add(
-        'step-funnel',
-        { executionId: execution.id, timeoutCheckNodeId: currentNode.id },
-        { delay: timeoutSeconds * 1000 },
-      );
+      if (updated.count > 0) {
+        await funnelQueue.add(
+          'step-funnel',
+          { executionId: execution.id, timeoutCheckNodeId: currentNode.id },
+          { delay: timeoutSeconds * 1000 },
+        );
+      }
       return;
     }
   } else if (currentNode.type === 'message' && instance) {
@@ -1152,15 +1171,17 @@ export async function stepFunnelExecution(
     await provider.sendText(instance.apiToken, { to: execution.contact.phone, text });
     if (currentNode.data.waitForReply) {
       const timeoutSeconds = Number(currentNode.data.timeoutSeconds || 7200);
-      await prisma.funnelExecution.update({
-        where: { id: execution.id },
+      const updated = await prisma.funnelExecution.updateMany({
+        where: { id: execution.id, status: { notIn: ['canceled', 'paused', 'completed'] } },
         data: { status: 'waiting_reply', currentNodeId: currentNode.id },
       });
-      await funnelQueue.add(
-        'step-funnel',
-        { executionId: execution.id, timeoutCheckNodeId: currentNode.id },
-        { delay: timeoutSeconds * 1000 },
-      );
+      if (updated.count > 0) {
+        await funnelQueue.add(
+          'step-funnel',
+          { executionId: execution.id, timeoutCheckNodeId: currentNode.id },
+          { delay: timeoutSeconds * 1000 },
+        );
+      }
       return;
     }
   } else if (currentNode.type === 'audio' && instance) {
@@ -1210,32 +1231,36 @@ export async function stepFunnelExecution(
 
     if (currentNode.data.waitForReply || choices.length > 0) {
       const timeoutSeconds = Number(currentNode.data.timeoutSeconds || 7200);
-      await prisma.funnelExecution.update({
-        where: { id: execution.id },
+      const updated = await prisma.funnelExecution.updateMany({
+        where: { id: execution.id, status: { notIn: ['canceled', 'paused', 'completed'] } },
         data: {
           status: 'waiting_reply',
           currentNodeId: currentNode.id,
           ...(lastPoll ? { context: { ...ctx, lastPoll } as object } : {}),
         },
       });
+      if (updated.count > 0) {
+        await funnelQueue.add(
+          'step-funnel',
+          { executionId: execution.id, timeoutCheckNodeId: currentNode.id },
+          { delay: timeoutSeconds * 1000 },
+        );
+      }
+      return;
+    }
+  } else if (currentNode.type === 'wait_reply') {
+    const timeoutSeconds = Number(currentNode.data.timeoutSeconds || 7200);
+    const updated = await prisma.funnelExecution.updateMany({
+      where: { id: execution.id, status: { notIn: ['canceled', 'paused', 'completed'] } },
+      data: { status: 'waiting_reply', currentNodeId: currentNode.id },
+    });
+    if (updated.count > 0) {
       await funnelQueue.add(
         'step-funnel',
         { executionId: execution.id, timeoutCheckNodeId: currentNode.id },
         { delay: timeoutSeconds * 1000 },
       );
-      return;
     }
-  } else if (currentNode.type === 'wait_reply') {
-    const timeoutSeconds = Number(currentNode.data.timeoutSeconds || 7200);
-    await prisma.funnelExecution.update({
-      where: { id: execution.id },
-      data: { status: 'waiting_reply', currentNodeId: currentNode.id },
-    });
-    await funnelQueue.add(
-      'step-funnel',
-      { executionId: execution.id, timeoutCheckNodeId: currentNode.id },
-      { delay: timeoutSeconds * 1000 },
-    );
     return;
   } else if (currentNode.type === 'delay') {
     const delaySeconds = Number(currentNode.data.seconds || 60);
@@ -1256,11 +1281,13 @@ export async function stepFunnelExecution(
     }
 
     const delayMs = computeSmartDelayMs(delaySeconds, winStart, winEnd, new Date(), -3, skipWeekends);
-    await prisma.funnelExecution.update({
-      where: { id: execution.id },
+    const updated = await prisma.funnelExecution.updateMany({
+      where: { id: execution.id, status: { notIn: ['canceled', 'paused', 'completed'] } },
       data: { status: 'waiting_delay', currentNodeId: nextNodeId },
     });
-    await funnelQueue.add('step-funnel', { executionId: execution.id }, { delay: delayMs });
+    if (updated.count > 0) {
+      await funnelQueue.add('step-funnel', { executionId: execution.id }, { delay: delayMs });
+    }
     return;
   } else if (currentNode.type === 'tag') {
     const actionsList = Array.isArray(currentNode.data.actions)
@@ -1587,10 +1614,12 @@ export async function stepFunnelExecution(
     return;
   }
 
-  await prisma.funnelExecution.update({
-    where: { id: execution.id },
+  const updated = await prisma.funnelExecution.updateMany({
+    where: { id: execution.id, status: { notIn: ['canceled', 'paused', 'completed'] } },
     data: { status: 'running', currentNodeId: nextNodeId },
   });
 
-  await funnelQueue.add('step-funnel', { executionId: execution.id }, { delay: 1000 });
+  if (updated.count > 0) {
+    await funnelQueue.add('step-funnel', { executionId: execution.id }, { delay: 1000 });
+  }
 }

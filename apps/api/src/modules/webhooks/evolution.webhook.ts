@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { prisma } from '../../lib/prisma.js';
 import { renderMessageTemplate } from '../../lib/text-utils.js';
@@ -17,6 +18,25 @@ import {
   toByteBuffer,
   type StoredPollContext,
 } from './poll-crypto.js';
+
+/**
+ * Builds a Redis deduplication key combining event name, messageId, and payload hash
+ * so distinct event types (e.g. messages.upsert vs messages.update / poll votes)
+ * sharing the same messageId are never dropped.
+ */
+export function buildEvolutionDedupeKey(
+  event: string,
+  messageId: string,
+  payload: unknown,
+): string {
+  const cleanEvent = String(event || '').trim().toLowerCase() || 'unknown';
+  const cleanId = String(messageId || '').trim();
+  const payloadHash = createHash('sha256')
+    .update(JSON.stringify(payload ?? {}))
+    .digest('hex')
+    .slice(0, 16);
+  return `evo:dedupe:${cleanEvent}:${cleanId}:${payloadHash}`;
+}
 
 interface RawPollUpdate {
   name?: string;
@@ -766,186 +786,205 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
     }
 
     // 3. Messages Upsert (Automation Group Commands + Group Anti-Spam + 1x1 Funnel Engine)
-    if (event.includes('messages.upsert') && data.key) {
-      const remoteJid = data.key.remoteJid || '';
-      const isGroup = remoteJid.endsWith('@g.us');
-      const msgAny = data.message as Record<string, unknown> | undefined;
-      const upsertPollUpdates = Array.isArray(data.pollUpdates) ? data.pollUpdates : [];
-      const pollUpdate = (msgAny?.pollUpdateMessage ||
-        data.message?.pollUpdateMessage ||
-        (upsertPollUpdates.length > 0 ? upsertPollUpdates[upsertPollUpdates.length - 1] : undefined)) as
-        | RawPollUpdate
-        | undefined;
-      const pollResolved = pollUpdate
-        ? await resolvePollVoteFromItem(data, pollUpdate, event)
-        : { choice: '' };
-      const pollChoice = pollResolved.choice;
-      if (pollUpdate && !data.key.fromMe && !isGroup && pollChoice && pollResolved.executionId && pollResolved.contactId) {
-        await trackLeadEvent({
-          contactId: pollResolved.contactId,
-          eventType: 'message_received',
-          title: `Votou na enquete: "${pollChoice.slice(0, 80)}"`,
-          origin: 'whatsapp_poll',
-          metadata: { text: pollChoice, sourceEvent: event },
-        }).catch(() => {});
-        await stepFunnelExecution(pollResolved.executionId, pollChoice);
-        return reply.code(200).send({ received: true, pollHandled: true });
-      }
-      const hasAudio = Boolean(msgAny?.audioMessage);
-      const hasMedia = Boolean(
-        msgAny?.imageMessage ||
-          msgAny?.audioMessage ||
-          msgAny?.videoMessage ||
-          msgAny?.documentMessage ||
-          msgAny?.stickerMessage,
-      );
-      const text = (
-        data.message?.conversation ||
-        data.message?.extendedTextMessage?.text ||
-        data.message?.imageMessage?.caption ||
-        data.message?.videoMessage?.caption ||
-        pollChoice ||
-        ''
-      ).trim();
+    if (event.includes('messages.upsert') && dataItems.length > 0) {
+      const { redis } = await import('../../lib/redis.js');
+      for (const item of dataItems) {
+        if (!item.key) continue;
 
-      if (remoteJid === AUTOMATION_GROUP_JID && instanceName && (text || hasAudio)) {
-        await handleAutomationGroupCommand({
-          instanceToken: instanceName,
-          groupJid: remoteJid,
-          messageId: data.key.id || '',
-          fromMe: Boolean(data.key.fromMe),
-          text,
-          hasAudio,
-        }).catch((err) => app.log.error({ err }, 'Automation group command failed'));
-      }
-
-      if (!data.key.fromMe && isGroup && instanceName) {
-        const senderPhone = normalizeBrPhone(data.key.participant || '');
-        if (senderPhone) {
-          const dbGroup = await prisma.whatsappGroup.findFirst({
-            where: { groupJid: remoteJid },
-            include: {
-              campaign: { include: { instance: { select: { id: true, phoneNumber: true } } } },
-            },
-          });
-          if (dbGroup && dbGroup.campaign.antiSpamEnabled) {
-            const adminPhones = await collectAllCampaignAdminPhones(dbGroup.campaign);
-            const whitelistSet = new Set([
-              ...dbGroup.campaign.whitelistPhones.map((p) => normalizeBrPhone(p)),
-              ...adminPhones,
-            ]);
-            const isWhitelisted = whitelistSet.has(senderPhone);
-            const isBlacklisted = dbGroup.campaign.blacklistPhones
-              .map((p) => normalizeBrPhone(p))
-              .includes(senderPhone);
-            const hasLink = URL_REGEX.test(text);
-            if (!isWhitelisted && (isBlacklisted || hasLink || dbGroup.isClosed)) {
-              await evolution.removeGroupParticipant(instanceName, remoteJid, senderPhone).catch(() => {});
-              await trackLeadEvent({
-                phone: senderPhone,
-                eventType: 'spam_removed',
-                title: `Removido pela Guardiã de ${dbGroup.name}`,
-                origin: 'guardian_anti_spam',
-                metadata: {
-                  groupJid: remoteJid,
-                  campaignId: dbGroup.campaignId,
-                  reason: isBlacklisted ? 'blacklist' : hasLink ? 'spam_link' : 'closed_group',
-                },
-              }).catch(() => {});
-            }
+        if (item.key.id) {
+          const dedupeKey = buildEvolutionDedupeKey(event, item.key.id, item);
+          try {
+            const acquired = await redis.set(dedupeKey, '1', 'EX', 300, 'NX');
+            if (!acquired) continue;
+          } catch {
+            // Skip dedupe if Redis is temporarily unavailable to avoid dropping legit messages
           }
         }
-      } else if (!data.key.fromMe && !isGroup && (text || hasMedia)) {
-        const phone = normalizeBrPhone(
-          data.key.remoteJidAlt || data.key.participantAlt || data.key.senderPn || remoteJid,
-        );
-        if (phone) {
-          const existingContact = await findContactByBrPhone(phone);
-          const isNewContact = !existingContact;
-          const msgTracking = text ? extractTrackingFromMessage(text) : {};
-          const contact = existingContact
-            ? await prisma.contact.update({
-                where: { id: existingContact.id },
-                data: {
-                  ...(data.pushName && !existingContact.name ? { name: data.pushName } : {}),
-                  lastEventAt: new Date(),
-                  ...(msgTracking.utmSource && !existingContact.utmSource ? { utmSource: msgTracking.utmSource } : {}),
-                  ...(msgTracking.utmMedium && !existingContact.utmMedium ? { utmMedium: msgTracking.utmMedium } : {}),
-                  ...(msgTracking.utmCampaign && !existingContact.utmCampaign ? { utmCampaign: msgTracking.utmCampaign } : {}),
-                },
-              })
-            : await prisma.contact.create({
-                data: {
-                  projectId: registeredInstance.projectId ?? undefined,
-                  phone,
-                  name: data.pushName,
-                  origin: msgTracking.utmSource ? 'whatsapp_utm_msg' : 'whatsapp_direct',
-                  utmSource: msgTracking.utmSource,
-                  utmMedium: msgTracking.utmMedium,
-                  utmCampaign: msgTracking.utmCampaign,
-                  lastEventAt: new Date(),
-                },
-              });
 
-          const eventPreview = text || '[mídia recebida]';
+        const remoteJid = item.key.remoteJid || '';
+        const isGroup = remoteJid.endsWith('@g.us');
+        const msgAny = item.message as Record<string, unknown> | undefined;
+        const upsertPollUpdates = Array.isArray(item.pollUpdates) ? item.pollUpdates : [];
+        const pollUpdate = (msgAny?.pollUpdateMessage ||
+          item.message?.pollUpdateMessage ||
+          (upsertPollUpdates.length > 0 ? upsertPollUpdates[upsertPollUpdates.length - 1] : undefined)) as
+          | RawPollUpdate
+          | undefined;
+        const pollResolved = pollUpdate
+          ? await resolvePollVoteFromItem(item, pollUpdate, event)
+          : { choice: '' };
+        const pollChoice = pollResolved.choice;
+        if (pollUpdate && !item.key.fromMe && !isGroup && pollChoice && pollResolved.executionId && pollResolved.contactId) {
           await trackLeadEvent({
-            contactId: contact.id,
+            contactId: pollResolved.contactId,
             eventType: 'message_received',
-            title: `Mensagem recebida: "${eventPreview.slice(0, 80)}${eventPreview.length > 80 ? '...' : ''}"`,
-            origin: msgTracking.utmSource ? 'whatsapp_utm_msg' : 'whatsapp_direct',
-            tracking: msgTracking,
-            metadata: { text, hasMedia },
+            title: `Votou na enquete: "${pollChoice.slice(0, 80)}"`,
+            origin: 'whatsapp_poll',
+            metadata: { text: pollChoice, sourceEvent: event },
           }).catch(() => {});
+          await stepFunnelExecution(pollResolved.executionId, pollChoice);
+          continue;
+        }
+        const hasAudio = Boolean(msgAny?.audioMessage);
+        const hasMedia = Boolean(
+          msgAny?.imageMessage ||
+            msgAny?.audioMessage ||
+            msgAny?.videoMessage ||
+            msgAny?.documentMessage ||
+            msgAny?.stickerMessage,
+        );
+        const text = (
+          item.message?.conversation ||
+          item.message?.extendedTextMessage?.text ||
+          item.message?.imageMessage?.caption ||
+          item.message?.videoMessage?.caption ||
+          pollChoice ||
+          ''
+        ).trim();
 
-          const waitingExecution = await prisma.funnelExecution.findFirst({
-            where: {
-              contactId: contact.id,
-              status: 'waiting_reply',
-              ...(registeredInstance.projectId
-                ? { funnel: { projectId: registeredInstance.projectId } }
-                : {}),
-            },
-            orderBy: { updatedAt: 'desc' },
-          });
+        if (remoteJid === AUTOMATION_GROUP_JID && instanceName && (text || hasAudio)) {
+          const senderPhone = normalizeBrPhone(
+            item.key.participantAlt || item.key.senderPn || item.key.participant || '',
+          );
+          await handleAutomationGroupCommand({
+            instanceToken: instanceName,
+            groupJid: remoteJid,
+            messageId: item.key.id || '',
+            fromMe: Boolean(item.key.fromMe),
+            senderPhone: senderPhone || undefined,
+            text,
+            hasAudio,
+          }).catch((err) => app.log.error({ err }, 'Automation group command failed'));
+        }
 
-          if (waitingExecution) {
-            await stepFunnelExecution(waitingExecution.id, eventPreview);
-          } else {
-            const candidateFunnels = await prisma.funnel.findMany({
-              where: {
-                active: true,
-                triggerType: { in: ['keyword', 'welcome', 'media_fallback', 'default_fallback'] },
-                ...(registeredInstance.projectId ? { projectId: registeredInstance.projectId } : {}),
+        if (!item.key.fromMe && isGroup && instanceName) {
+          const senderPhone = normalizeBrPhone(item.key.participant || '');
+          if (senderPhone) {
+            const dbGroup = await prisma.whatsappGroup.findFirst({
+              where: { groupJid: remoteJid },
+              include: {
+                campaign: { include: { instance: { select: { id: true, phoneNumber: true } } } },
               },
-              orderBy: [{ priority: 'asc' }, { updatedAt: 'desc' }],
+            });
+            if (dbGroup && dbGroup.campaign.antiSpamEnabled) {
+              const adminPhones = await collectAllCampaignAdminPhones(dbGroup.campaign);
+              const whitelistSet = new Set([
+                ...dbGroup.campaign.whitelistPhones.map((p) => normalizeBrPhone(p)),
+                ...adminPhones,
+              ]);
+              const isWhitelisted = whitelistSet.has(senderPhone);
+              const isBlacklisted = dbGroup.campaign.blacklistPhones
+                .map((p) => normalizeBrPhone(p))
+                .includes(senderPhone);
+              const hasLink = URL_REGEX.test(text);
+              if (!isWhitelisted && (isBlacklisted || hasLink || dbGroup.isClosed)) {
+                await evolution.removeGroupParticipant(instanceName, remoteJid, senderPhone).catch(() => {});
+                await trackLeadEvent({
+                  phone: senderPhone,
+                  eventType: 'spam_removed',
+                  title: `Removido pela Guardiã de ${dbGroup.name}`,
+                  origin: 'guardian_anti_spam',
+                  metadata: {
+                    groupJid: remoteJid,
+                    campaignId: dbGroup.campaignId,
+                    reason: isBlacklisted ? 'blacklist' : hasLink ? 'spam_link' : 'closed_group',
+                  },
+                }).catch(() => {});
+              }
+            }
+          }
+        } else if (!item.key.fromMe && !isGroup && (text || hasMedia)) {
+          const phone = normalizeBrPhone(
+            item.key.remoteJidAlt || item.key.participantAlt || item.key.senderPn || remoteJid,
+          );
+          if (phone) {
+            const existingContact = await findContactByBrPhone(phone);
+            const isNewContact = !existingContact;
+            const msgTracking = text ? extractTrackingFromMessage(text) : {};
+            const contact = existingContact
+              ? await prisma.contact.update({
+                  where: { id: existingContact.id },
+                  data: {
+                    ...(item.pushName && !existingContact.name ? { name: item.pushName } : {}),
+                    lastEventAt: new Date(),
+                    ...(msgTracking.utmSource && !existingContact.utmSource ? { utmSource: msgTracking.utmSource } : {}),
+                    ...(msgTracking.utmMedium && !existingContact.utmMedium ? { utmMedium: msgTracking.utmMedium } : {}),
+                    ...(msgTracking.utmCampaign && !existingContact.utmCampaign ? { utmCampaign: msgTracking.utmCampaign } : {}),
+                  },
+                })
+              : await prisma.contact.create({
+                  data: {
+                    projectId: registeredInstance.projectId ?? undefined,
+                    phone,
+                    name: item.pushName,
+                    origin: msgTracking.utmSource ? 'whatsapp_utm_msg' : 'whatsapp_direct',
+                    utmSource: msgTracking.utmSource,
+                    utmMedium: msgTracking.utmMedium,
+                    utmCampaign: msgTracking.utmCampaign,
+                    lastEventAt: new Date(),
+                  },
+                });
+
+            const eventPreview = text || '[mídia recebida]';
+            await trackLeadEvent({
+              contactId: contact.id,
+              eventType: 'message_received',
+              title: `Mensagem recebida: "${eventPreview.slice(0, 80)}${eventPreview.length > 80 ? '...' : ''}"`,
+              origin: msgTracking.utmSource ? 'whatsapp_utm_msg' : 'whatsapp_direct',
+              tracking: msgTracking,
+              metadata: { text, hasMedia },
+            }).catch(() => {});
+
+            const waitingExecution = await prisma.funnelExecution.findFirst({
+              where: {
+                contactId: contact.id,
+                status: 'waiting_reply',
+                ...(registeredInstance.projectId
+                  ? { funnel: { projectId: registeredInstance.projectId } }
+                  : {}),
+              },
+              orderBy: { updatedAt: 'desc' },
             });
 
-            // Hierarquia estrita: 1) Palavra-chave (suporta lista separada por vírgula) -> 2) Boas-vindas -> 3) Mídia -> 4) Resposta padrão
-            let matched = text
-              ? candidateFunnels.find(
-                  (f) => f.triggerType === 'keyword' && matchesKeywordList(text, f.triggerKey),
-                )
-              : undefined;
+            if (waitingExecution) {
+              await stepFunnelExecution(waitingExecution.id, eventPreview);
+            } else {
+              const candidateFunnels = await prisma.funnel.findMany({
+                where: {
+                  active: true,
+                  triggerType: { in: ['keyword', 'welcome', 'media_fallback', 'default_fallback'] },
+                  ...(registeredInstance.projectId ? { projectId: registeredInstance.projectId } : {}),
+                },
+                orderBy: [{ priority: 'asc' }, { updatedAt: 'desc' }],
+              });
 
-            if (!matched && isNewContact) {
-              matched = candidateFunnels.find((f) => f.triggerType === 'welcome');
-            }
-            if (!matched && hasMedia && !text) {
-              matched = candidateFunnels.find((f) => f.triggerType === 'media_fallback');
-            }
-            if (!matched) {
-              matched = candidateFunnels.find(
-                (f) =>
-                  f.triggerType === 'default_fallback' ||
-                  (f.triggerType === 'keyword' && !f.triggerKey?.trim()),
-              );
-            }
+              // Hierarquia estrita: 1) Palavra-chave (suporta lista separada por vírgula) -> 2) Boas-vindas -> 3) Mídia -> 4) Resposta padrão
+              let matched = text
+                ? candidateFunnels.find(
+                    (f) => f.triggerType === 'keyword' && matchesKeywordList(text, f.triggerKey),
+                  )
+                : undefined;
 
-            if (matched) {
-              const inst = instanceName
-                ? await prisma.instance.findFirst({ where: { apiToken: instanceName } })
-                : null;
-              await startFunnelExecution(matched.id, contact.id, inst?.id);
+              if (!matched && isNewContact) {
+                matched = candidateFunnels.find((f) => f.triggerType === 'welcome');
+              }
+              if (!matched && hasMedia && !text) {
+                matched = candidateFunnels.find((f) => f.triggerType === 'media_fallback');
+              }
+              if (!matched) {
+                matched = candidateFunnels.find(
+                  (f) =>
+                    f.triggerType === 'default_fallback' ||
+                    (f.triggerType === 'keyword' && !f.triggerKey?.trim()),
+                );
+              }
+
+              if (matched) {
+                const inst = instanceName
+                  ? await prisma.instance.findFirst({ where: { apiToken: instanceName } })
+                  : null;
+                await startFunnelExecution(matched.id, contact.id, inst?.id);
+              }
             }
           }
         }

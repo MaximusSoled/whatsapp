@@ -47,14 +47,23 @@ interface PurchaseRecord {
 
 const MAX_PURCHASES_HISTORY = 50;
 
-const CHECKOUT_ENV_SECRETS = [
-  'CHECKOUT_WEBHOOK_SECRET',
-  'HOTMART_HOTTOK',
-  'KIWIFY_WEBHOOK_SECRET',
-  'TICTO_WEBHOOK_SECRET',
-  'EDUZZ_WEBHOOK_SECRET',
-  'HUBLA_WEBHOOK_SECRET',
-];
+const CHECKOUT_PROVIDER_ENV_MAP: Record<string, string> = {
+  hotmart: 'HOTMART_HOTTOK',
+  kiwify: 'KIWIFY_WEBHOOK_SECRET',
+  ticto: 'TICTO_WEBHOOK_SECRET',
+  eduzz: 'EDUZZ_WEBHOOK_SECRET',
+  hubla: 'HUBLA_WEBHOOK_SECRET',
+  greenn: 'GREENN_WEBHOOK_SECRET',
+  kirvano: 'KIRVANO_WEBHOOK_SECRET',
+  cakto: 'CAKTO_WEBHOOK_SECRET',
+  braip: 'BRAIP_WEBHOOK_SECRET',
+};
+
+export function getExpectedEnvSecretNames(providerId: string): string[] {
+  const key = String(providerId || '').trim().toLowerCase();
+  const specific = CHECKOUT_PROVIDER_ENV_MAP[key];
+  return specific ? [specific, 'CHECKOUT_WEBHOOK_SECRET'] : ['CHECKOUT_WEBHOOK_SECRET'];
+}
 
 const warnedProviders = new Set<string>();
 
@@ -633,7 +642,26 @@ export async function processCheckoutEvent(options: {
               include: { redirectLinks: { take: 1 } },
             });
             const slug = studentCampaign?.redirectLinks[0]?.slug;
-            if (studentCampaign && slug && sourceCampaign.instance.status === 'connected') {
+            let inviteInst =
+              sourceCampaign.instance.status === 'connected' ? sourceCampaign.instance : null;
+            if (!inviteInst && Array.isArray(cfg.backupInstanceIds) && cfg.backupInstanceIds.length > 0) {
+              const explicitBackupIds = cfg.backupInstanceIds
+                .map((id) => (typeof id === 'string' ? id.trim() : ''))
+                .filter(Boolean);
+              if (explicitBackupIds.length > 0) {
+                const backups = await prisma.instance.findMany({
+                  where: {
+                    id: { in: explicitBackupIds },
+                    projectId: resolvedProjectId,
+                    status: 'connected',
+                  },
+                });
+                inviteInst =
+                  explicitBackupIds.map((id) => backups.find((b) => b.id === id)).find(Boolean) ||
+                  null;
+              }
+            }
+            if (studentCampaign && slug && inviteInst) {
               const { getProvider } = await import('../../providers/provider.factory.js');
               const { renderMessageTemplate } = await import('../../lib/text-utils.js');
               const webOrigin = (process.env.WEB_URL || 'https://zap.fluxohub.tech').replace(/\/+$/, '');
@@ -649,9 +677,9 @@ export async function processCheckoutEvent(options: {
                 campanha: studentCampaign.name,
                 produto: normalized.productName || '',
               });
-              const prov = getProvider(sourceCampaign.instance.provider);
+              const prov = getProvider(inviteInst.provider);
               await prov
-                .sendText(sourceCampaign.instance.apiToken, { to: effectivePhone, text })
+                .sendText(inviteInst.apiToken, { to: effectivePhone, text })
                 .catch(() => {});
             }
           }
@@ -722,7 +750,7 @@ export async function checkoutWebhookRoutes(app: FastifyInstance) {
     if (perPlatformSecret) {
       configuredSecrets.push(perPlatformSecret);
     }
-    for (const envName of CHECKOUT_ENV_SECRETS) {
+    for (const envName of getExpectedEnvSecretNames(providerId)) {
       const val = (process.env[envName] || '').trim();
       if (val) configuredSecrets.push(val);
     }
@@ -747,11 +775,24 @@ export async function checkoutWebhookRoutes(app: FastifyInstance) {
         });
         return reply.code(401).send({ error: 'Token de webhook inválido' });
       }
+    } else if (process.env.STRICT_WEBHOOK_AUTH === 'true') {
+      request.log.error(
+        { provider: providerId },
+        'Rejected checkout webhook because STRICT_WEBHOOK_AUTH=true and no secret is configured',
+      );
+      await recordIntegrationEvent({
+        provider: providerId,
+        eventType: 'unknown',
+        status: 'unauthorized',
+        funnelsTriggered: 0,
+        reason: 'missing_secret_strict',
+      });
+      return reply.code(401).send({ error: 'Token de webhook não configurado' });
     } else if (!warnedProviders.has(providerId)) {
       warnedProviders.add(providerId);
       request.log.warn(
         { provider: providerId },
-        'Checkout webhook secret not configured; configure it in /integrations or env var to enforce authentication',
+        'Checkout webhook secret not configured; configure it in /integrations or env var to enforce authentication (or set STRICT_WEBHOOK_AUTH=true to fail closed)',
       );
     }
 

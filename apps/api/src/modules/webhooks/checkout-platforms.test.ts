@@ -13,7 +13,8 @@ import {
   updateIntegrationConfig,
   type IntegrationStorage,
 } from './integrations.service.js';
-import { shouldCancelFunnelOnCheckoutEvent } from './checkout.webhook.js';
+import { getExpectedEnvSecretNames, shouldCancelFunnelOnCheckoutEvent } from './checkout.webhook.js';
+import { buildEvolutionDedupeKey } from './evolution.webhook.js';
 
 function createMemoryStorage(): IntegrationStorage {
   const map = new Map<string, string>();
@@ -319,5 +320,58 @@ describe('shouldCancelFunnelOnCheckoutEvent', () => {
       }),
       false,
     );
+  });
+});
+
+describe('getExpectedEnvSecretNames & webhookUrl projectId', () => {
+  it('maps each checkout provider strictly to its own env var plus global fallback', () => {
+    assert.deepEqual(getExpectedEnvSecretNames('hotmart'), [
+      'HOTMART_HOTTOK',
+      'CHECKOUT_WEBHOOK_SECRET',
+    ]);
+    assert.deepEqual(getExpectedEnvSecretNames('kiwify'), [
+      'KIWIFY_WEBHOOK_SECRET',
+      'CHECKOUT_WEBHOOK_SECRET',
+    ]);
+    assert.equal(getExpectedEnvSecretNames('kiwify').includes('HOTMART_HOTTOK'), false);
+    assert.deepEqual(getExpectedEnvSecretNames('generic'), ['CHECKOUT_WEBHOOK_SECRET']);
+  });
+
+  it('appends ?projectId= only when explicitly provided to listIntegrations', async () => {
+    const storage = createMemoryStorage();
+    const globalView = await listIntegrations('https://api.fluxohub.tech', storage);
+    assert.equal(
+      globalView.platforms.find((p) => p.id === 'hotmart')!.webhookUrl,
+      'https://api.fluxohub.tech/api/webhooks/checkout/hotmart',
+    );
+    const scopedView = await listIntegrations('https://api.fluxohub.tech', storage, 'proj-123');
+    assert.equal(
+      scopedView.platforms.find((p) => p.id === 'hotmart')!.webhookUrl,
+      'https://api.fluxohub.tech/api/webhooks/checkout/hotmart?projectId=proj-123',
+    );
+  });
+});
+
+describe('buildEvolutionDedupeKey', () => {
+  it('distinguishes messages.upsert vs messages.update and distinct payloads for the same messageId (ad5ce0e)', () => {
+    const upsertKey = buildEvolutionDedupeKey('messages.upsert', 'MSG_123', {
+      message: { conversation: 'oi' },
+    });
+    const updateKey = buildEvolutionDedupeKey('messages.update', 'MSG_123', {
+      message: { conversation: 'oi' },
+    });
+    const pollVoteA = buildEvolutionDedupeKey('messages.update', 'MSG_123', {
+      update: { pollUpdates: [{ vote: { selectedOptions: ['Opção A'] } }] },
+    });
+    const pollVoteB = buildEvolutionDedupeKey('messages.update', 'MSG_123', {
+      update: { pollUpdates: [{ vote: { selectedOptions: ['Opção B'] } }] },
+    });
+    const dupUpsert = buildEvolutionDedupeKey('MESSAGES.UPSERT', 'MSG_123', {
+      message: { conversation: 'oi' },
+    });
+
+    assert.notEqual(upsertKey, updateKey);
+    assert.notEqual(pollVoteA, pollVoteB);
+    assert.equal(upsertKey, dupUpsert);
   });
 });

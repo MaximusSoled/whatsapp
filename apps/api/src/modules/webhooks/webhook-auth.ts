@@ -20,12 +20,20 @@ export function verifyWebhookSecret(
     .filter(Boolean);
 
   if (configuredSecrets.length === 0) {
+    if (process.env.STRICT_WEBHOOK_AUTH === 'true') {
+      request.log.error(
+        { envVarNames },
+        'Rejected webhook request because STRICT_WEBHOOK_AUTH=true and secret env var is not configured',
+      );
+      void reply.code(401).send({ error: 'Webhook authentication secret not configured' });
+      return false;
+    }
     const warnKey = envVarNames.join(',');
     if (!warnedKeys.has(warnKey)) {
       warnedKeys.add(warnKey);
       request.log.warn(
         { envVarNames },
-        'Webhook secret env var not configured; configure it to enforce strict webhook authentication',
+        'Webhook secret env var not configured; configure it to enforce strict webhook authentication (or set STRICT_WEBHOOK_AUTH=true to fail closed)',
       );
     }
     return true;
@@ -58,7 +66,10 @@ export function verifyWebhookSecret(
   );
 
   if (!matched) {
-    request.log.warn({ url: request.url }, 'Rejected webhook request with invalid secret');
+    request.log.warn(
+      { route: request.routeOptions?.url || request.url.split('?')[0] },
+      'Rejected webhook request with invalid secret',
+    );
     void reply.code(401).send({ error: 'Invalid webhook secret' });
     return false;
   }
