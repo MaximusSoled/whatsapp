@@ -13,6 +13,7 @@ import {
   updateIntegrationConfig,
   type IntegrationStorage,
 } from './integrations.service.js';
+import { shouldCancelFunnelOnCheckoutEvent } from './checkout.webhook.js';
 
 function createMemoryStorage(): IntegrationStorage {
   const map = new Map<string, string>();
@@ -240,5 +241,51 @@ describe('IntegrationsService', () => {
     const logs = await listWebhookLogs('hotmart', 100, storage);
     assert.equal(logs.length, 60);
     assert.equal(logs[0].productName, 'Produto 64');
+  });
+});
+
+describe('shouldCancelFunnelOnCheckoutEvent', () => {
+  it('never cancels executions belonging to another project', () => {
+    assert.equal(
+      shouldCancelFunnelOnCheckoutEvent({
+        funnelProjectId: 'proj-b',
+        funnelTriggerType: 'checkout_abandoned',
+        eventProjectId: 'proj-a',
+        eventProductName: 'Produto A',
+      }),
+      false,
+    );
+  });
+
+  it('cancels only recovery flows matching project and optional productFilter', () => {
+    assert.equal(
+      shouldCancelFunnelOnCheckoutEvent({
+        funnelProjectId: 'proj-a',
+        funnelTriggerType: 'checkout_abandoned',
+        funnelProductFilter: 'Desafio 21',
+        eventProjectId: 'proj-a',
+        eventProductName: 'Desafio 21 Dias Emagrecimento',
+      }),
+      true,
+    );
+    assert.equal(
+      shouldCancelFunnelOnCheckoutEvent({
+        funnelProjectId: 'proj-a',
+        funnelTriggerType: 'checkout_pix',
+        funnelProductFilter: 'Mentoria',
+        eventProjectId: 'proj-a',
+        eventProductName: 'Desafio 21 Dias Emagrecimento',
+      }),
+      false,
+    );
+    assert.equal(
+      shouldCancelFunnelOnCheckoutEvent({
+        funnelProjectId: 'proj-a',
+        funnelTriggerType: 'group_join',
+        eventProjectId: 'proj-a',
+        eventProductName: 'Desafio 21 Dias',
+      }),
+      false,
+    );
   });
 });

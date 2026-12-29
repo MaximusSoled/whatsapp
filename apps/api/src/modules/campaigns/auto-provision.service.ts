@@ -22,6 +22,10 @@ export const autoProvisionConfigSchema = z.object({
   backupInstanceIds: z.array(z.string().uuid()).max(20).default([]),
   /** Extra human/team admin WhatsApp numbers explicitly selected for this campaign */
   adminPhones: z.array(z.string().max(32)).max(30).default([]),
+  /** Optional campaign (same project) to invite buyers into after purchase_approved */
+  postPurchaseInviteCampaignId: z.string().uuid().nullable().optional(),
+  /** Optional custom invite text when sending buyer to the students/VIP group */
+  postPurchaseInviteText: z.string().max(1200).nullable().optional(),
 });
 
 export type AutoProvisionConfig = z.infer<typeof autoProvisionConfigSchema>;

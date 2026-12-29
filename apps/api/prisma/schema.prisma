@@ -370,6 +370,7 @@ model ShortLink {
   executionId String?   @map("execution_id")
   clickCount  Int       @default(0) @map("click_count")
   lastClickAt DateTime? @map("last_click_at")
+  metadata    Json?
   createdAt   DateTime  @default(now()) @map("created_at")
 
   project Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)

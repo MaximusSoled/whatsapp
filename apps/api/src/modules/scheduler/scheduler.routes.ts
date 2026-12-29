@@ -14,7 +14,9 @@ const mediaRefSchema = z
 
 const scheduleBlockSchema = z
   .object({
-    type: z.enum(['text', 'image', 'video', 'audio', 'ptt', 'document', 'poll']),
+    type: z
+      .enum(['text', 'image', 'video', 'audio', 'ptt', 'document', 'poll'])
+      .transform((t) => (t === 'audio' ? 'ptt' : t)),
     text: z.string().max(4000).optional(),
     fileUrl: mediaRefSchema.optional(),
     fileName: z.string().max(180).optional(),
@@ -47,6 +49,7 @@ const schedulePayloadSchema = z.object({
   phaseTag: z.string().max(60).optional(),
   messageType: z
     .enum(['text', 'image', 'video', 'audio', 'ptt', 'document', 'poll'])
+    .transform((t) => (t === 'audio' ? 'ptt' : t))
     .optional(),
   text: z.string().max(4000).optional(),
   fileUrl: mediaRefSchema.optional(),
@@ -64,6 +67,8 @@ const schedulePayloadSchema = z.object({
   targetGroupIds: z.array(z.string().uuid()).max(200).optional(),
   mentionAll: z.boolean().optional(),
   speed: z.enum(['safe', 'normal', 'fast']).optional(),
+  autoTrackLinks: z.boolean().optional(),
+  requirePhoneConfirm: z.boolean().optional(),
 });
 
 const createScheduleSchema = z.object({

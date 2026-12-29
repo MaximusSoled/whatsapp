@@ -166,11 +166,64 @@ export interface ProcessCheckoutResult {
   normalized?: NormalizedCheckoutEvent;
 }
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const CHECKOUT_RECOVERY_TRIGGERS = new Set([
+  'checkout_abandoned',
+  'checkout_pix',
+  'checkout_boleto',
+  'link_clicked',
+]);
+
+/**
+ * Pure decision function determining whether a terminal checkout event
+ * (`purchase_approved`, `purchase_refunded`, `subscription_canceled`) should
+ * cancel an active funnel execution — prevents cross-project and cross-product kills.
+ */
+export function shouldCancelFunnelOnCheckoutEvent(params: {
+  funnelProjectId?: string | null;
+  funnelTriggerType: string;
+  funnelProductFilter?: string | null;
+  eventProjectId?: string | null;
+  eventProductName?: string | null;
+}): boolean {
+  const {
+    funnelProjectId,
+    funnelTriggerType,
+    funnelProductFilter,
+    eventProjectId,
+    eventProductName,
+  } = params;
+
+  // Never cancel executions belonging to a different client/project
+  if (eventProjectId && funnelProjectId && funnelProjectId !== eventProjectId) {
+    return false;
+  }
+
+  // Only auto-cancel checkout/link recovery flows (not unrelated post-sale or group onboarding flows)
+  if (!CHECKOUT_RECOVERY_TRIGGERS.has(funnelTriggerType)) {
+    return false;
+  }
+
+  // If the recovery funnel targets a specific product, only cancel when the event matches it
+  const cleanFilter = (funnelProductFilter || '').trim().toLowerCase();
+  if (cleanFilter) {
+    const cleanEventProduct = (eventProductName || '').trim().toLowerCase();
+    if (!cleanEventProduct || !cleanEventProduct.includes(cleanFilter)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 export async function processCheckoutEvent(options: {
   provider: string;
   body: Record<string, unknown>;
   triggerFunnels?: boolean;
   isSimulation?: boolean;
+  projectId?: string | null;
+  projectSlug?: string | null;
 }): Promise<ProcessCheckoutResult> {
   const providerId = resolvePlatformId(options.provider);
   const triggerFunnels = options.triggerFunnels !== false;
@@ -178,7 +231,42 @@ export async function processCheckoutEvent(options: {
 
   const normalized = normalizeCheckoutPayload(providerId, options.body);
 
-  if (!normalized.phone) {
+  // Resolve explicit projectId/slug (never crashes on invalid UUID — 56dff81)
+  let explicitProjectId: string | null = null;
+  if (options.projectId && UUID_REGEX.test(options.projectId.trim())) {
+    const found = await prisma.project.findUnique({
+      where: { id: options.projectId.trim() },
+      select: { id: true },
+    });
+    if (found) explicitProjectId = found.id;
+  } else if (options.projectSlug?.trim()) {
+    const found = await prisma.project.findUnique({
+      where: { slug: options.projectSlug.trim().toLowerCase() },
+      select: { id: true },
+    });
+    if (found) explicitProjectId = found.id;
+  }
+
+  // Find existing contact by phone first, or fall back to email strictly within the same project
+  let existingContact = normalized.phone
+    ? await findContactByBrPhone(normalized.phone)
+    : null;
+
+  if (!existingContact && normalized.email) {
+    const emailCandidate = await prisma.contact.findFirst({
+      where: {
+        email: { equals: normalized.email.trim(), mode: 'insensitive' },
+        ...(explicitProjectId ? { projectId: explicitProjectId } : {}),
+      },
+      orderBy: { updatedAt: 'desc' },
+    });
+    if (emailCandidate) {
+      existingContact = emailCandidate;
+    }
+  }
+
+  const effectivePhone = normalized.phone || existingContact?.phone || '';
+  if (!effectivePhone) {
     await recordIntegrationEvent({
       provider: providerId,
       eventType: normalized.eventType,
@@ -202,7 +290,44 @@ export async function processCheckoutEvent(options: {
     };
   }
 
-  const existingContact = await findContactByBrPhone(normalized.phone);
+  // Prevent cross-project writes when Contact.phone matches a different project
+  if (
+    explicitProjectId &&
+    existingContact?.projectId &&
+    existingContact.projectId !== explicitProjectId
+  ) {
+    await recordIntegrationEvent({
+      provider: providerId,
+      eventType: normalized.eventType,
+      status: 'ignored',
+      productName: normalized.productName,
+      amountCents: normalized.amountCents,
+      amountFormatted: normalized.amountFormatted,
+      transactionId: normalized.transactionId,
+      funnelsTriggered: 0,
+      isSimulation,
+      reason: 'cross_project_contact',
+    });
+    return {
+      received: false,
+      ignored: true,
+      reason: 'cross_project_contact',
+      provider: providerId,
+      providerLabel: normalized.providerLabel,
+      eventType: normalized.eventType,
+      funnelsTriggered: 0,
+    };
+  }
+
+  let resolvedProjectId = explicitProjectId ?? existingContact?.projectId ?? null;
+  if (!resolvedProjectId) {
+    const defaultProj = await prisma.project.findFirst({
+      where: { isDefault: true },
+      select: { id: true },
+      orderBy: { createdAt: 'asc' },
+    });
+    resolvedProjectId = defaultProj?.id ?? null;
+  }
 
   const existingMeta = asRecord(existingContact?.metadata);
   const existingCustom = asRecord(existingContact?.customFields);
@@ -326,7 +451,8 @@ export async function processCheckoutEvent(options: {
       })
     : await prisma.contact.create({
         data: {
-          phone: normalized.phone,
+          projectId: resolvedProjectId,
+          phone: effectivePhone,
           name: normalized.name,
           email: normalized.email,
           origin: `checkout_${providerId}`,
@@ -356,7 +482,7 @@ export async function processCheckoutEvent(options: {
 
   await trackLeadEvent({
     contactId: contact.id,
-    phone: normalized.phone,
+    phone: effectivePhone,
     name: normalized.name,
     email: normalized.email,
     origin: `checkout_${providerId}`,
@@ -383,7 +509,7 @@ export async function processCheckoutEvent(options: {
     },
   });
 
-  // Stop active recovery/onboarding funnels on terminal lifecycle events
+  // Stop ONLY matching recovery funnels in the same project/product on terminal lifecycle events
   if (
     triggerFunnels &&
     (normalized.eventType === 'purchase_approved' ||
@@ -395,14 +521,32 @@ export async function processCheckoutEvent(options: {
         contactId: contact.id,
         status: { in: ['running', 'waiting_delay', 'waiting_reply', 'paused'] },
       },
-      select: { id: true },
+      select: {
+        id: true,
+        funnel: {
+          select: {
+            projectId: true,
+            triggerType: true,
+            productFilter: true,
+          },
+        },
+      },
     });
-    if (activeExecs.length > 0) {
+    const toCancel = activeExecs.filter((ex) =>
+      shouldCancelFunnelOnCheckoutEvent({
+        funnelProjectId: ex.funnel.projectId,
+        funnelTriggerType: ex.funnel.triggerType,
+        funnelProductFilter: ex.funnel.productFilter,
+        eventProjectId: resolvedProjectId,
+        eventProductName: normalized.productName,
+      }),
+    );
+    if (toCancel.length > 0) {
       await prisma.funnelExecution.updateMany({
-        where: { id: { in: activeExecs.map((e) => e.id) } },
+        where: { id: { in: toCancel.map((e) => e.id) } },
         data: { status: 'canceled' },
       });
-      await Promise.all(activeExecs.map((e) => cancelFunnelExecutionJobs(e.id)));
+      await Promise.all(toCancel.map((e) => cancelFunnelExecutionJobs(e.id)));
     }
   }
 
@@ -421,7 +565,11 @@ export async function processCheckoutEvent(options: {
     const triggerType = triggerMap[normalized.eventType];
     if (triggerType) {
       const funnels = await prisma.funnel.findMany({
-        where: { active: true, triggerType },
+        where: {
+          active: true,
+          triggerType,
+          ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
+        },
       });
       for (const funnel of funnels) {
         if (
@@ -435,13 +583,74 @@ export async function processCheckoutEvent(options: {
       }
     }
 
-    // Trigger CRM stage/tag automation funnels if stage changed or tags added
+    // Trigger CRM stage/tag automation funnels strictly within the same project
     const { triggerFunnelsByEvent } = await import('../funnels/funnel-engine.js');
     if (nextStage && nextStage !== currentStage) {
-      funnelsTriggered += await triggerFunnelsByEvent('stage_changed', contact.id, nextStage, 1);
+      funnelsTriggered += await triggerFunnelsByEvent('stage_changed', contact.id, nextStage, 1, {
+        projectId: resolvedProjectId,
+      });
     }
     for (const tag of addedTags) {
-      funnelsTriggered += await triggerFunnelsByEvent('tag_added', contact.id, tag, 1);
+      funnelsTriggered += await triggerFunnelsByEvent('tag_added', contact.id, tag, 1, {
+        projectId: resolvedProjectId,
+      });
+    }
+
+    // Optional post-purchase invite to the explicitly configured Students/VIP campaign (same project only, NO-04/MUST-16)
+    if (normalized.eventType === 'purchase_approved' && resolvedProjectId && !isSimulation) {
+      try {
+        const recentCampaignEvent = await prisma.leadEvent.findFirst({
+          where: {
+            contactId: contact.id,
+            eventType: { in: ['group_join', 'link_click', 'survey_completed'] },
+          },
+          orderBy: { createdAt: 'desc' },
+          select: { metadata: true },
+        });
+        const evMeta = asRecord(recentCampaignEvent?.metadata);
+        const sourceCampaignId = typeof evMeta.campaignId === 'string' ? evMeta.campaignId : null;
+        if (sourceCampaignId) {
+          const sourceCampaign = await prisma.campaign.findFirst({
+            where: { id: sourceCampaignId, projectId: resolvedProjectId },
+            include: { instance: true },
+          });
+          const cfg = asRecord(sourceCampaign?.autoProvisionConfig);
+          const studentCampaignId =
+            typeof cfg.postPurchaseInviteCampaignId === 'string'
+              ? cfg.postPurchaseInviteCampaignId.trim()
+              : '';
+          if (sourceCampaign && studentCampaignId && studentCampaignId !== sourceCampaign.id) {
+            const studentCampaign = await prisma.campaign.findFirst({
+              where: { id: studentCampaignId, projectId: resolvedProjectId },
+              include: { redirectLinks: { take: 1 } },
+            });
+            const slug = studentCampaign?.redirectLinks[0]?.slug;
+            if (studentCampaign && slug && sourceCampaign.instance.status === 'connected') {
+              const { getProvider } = await import('../../providers/provider.factory.js');
+              const { renderMessageTemplate } = await import('../../lib/text-utils.js');
+              const webOrigin = (process.env.WEB_URL || 'https://zap.fluxohub.tech').replace(/\/+$/, '');
+              const inviteUrl = `${webOrigin}/g/${slug}`;
+              const rawTpl =
+                typeof cfg.postPurchaseInviteText === 'string' && cfg.postPurchaseInviteText.trim()
+                  ? cfg.postPurchaseInviteText.trim()
+                  : '🎉 Parabéns pela sua inscrição, {{primeiro_nome}}!\n\nEntre agora no grupo exclusivo de alunas:\n{{link_grupo}}';
+              const text = renderMessageTemplate(rawTpl, {
+                nome: contact.name || 'aluna',
+                primeiro_nome: (contact.name || 'aluna').split(/\s+/)[0],
+                link_grupo: inviteUrl,
+                campanha: studentCampaign.name,
+                produto: normalized.productName || '',
+              });
+              const prov = getProvider(sourceCampaign.instance.provider);
+              await prov
+                .sendText(sourceCampaign.instance.apiToken, { to: effectivePhone, text })
+                .catch(() => {});
+            }
+          }
+        }
+      } catch {
+        // Non-blocking post-purchase invite
+      }
     }
   }
 
@@ -449,7 +658,7 @@ export async function processCheckoutEvent(options: {
     provider: providerId,
     eventType: normalized.eventType,
     status: isDuplicate ? 'duplicate' : 'processed',
-    phone: normalized.phone,
+    phone: effectivePhone,
     contactId: contact.id,
     contactName: contact.name || normalized.name,
     productName: normalized.productName,
@@ -491,6 +700,13 @@ export async function checkoutWebhookRoutes(app: FastifyInstance) {
       });
       return reply.code(200).send({ ignored: true, reason: 'integration_disabled' });
     }
+
+    // Validate optional ?projectId= strictly as UUID (56dff81)
+    const rawProjectId = typeof query.projectId === 'string' ? query.projectId.trim() : '';
+    if (rawProjectId && !UUID_REGEX.test(rawProjectId)) {
+      return reply.code(400).send({ error: 'Identificador de projeto inválido.' });
+    }
+    const rawProjectSlug = typeof query.project === 'string' ? query.project.trim() : '';
 
     // Collect configured secret (Redis per-platform override OR env vars)
     const configuredSecrets: string[] = [];
@@ -536,6 +752,8 @@ export async function checkoutWebhookRoutes(app: FastifyInstance) {
       body,
       triggerFunnels: true,
       isSimulation: false,
+      projectId: rawProjectId || null,
+      projectSlug: rawProjectSlug || null,
     });
 
     if (result.ignored) {
@@ -567,6 +785,16 @@ export async function checkoutWebhookRoutes(app: FastifyInstance) {
     }
 
     const existingContact = await findContactByBrPhone(rawPhone);
+    if (
+      existingContact &&
+      funnel.projectId &&
+      existingContact.projectId &&
+      existingContact.projectId !== funnel.projectId
+    ) {
+      return reply.code(409).send({
+        error: 'Este telefone já pertence a outro cliente/projeto.',
+      });
+    }
 
     const nextMetadata = mergeMetadata(existingContact?.metadata, {
       lastProvider: 'funnel_webhook',
@@ -597,6 +825,7 @@ export async function checkoutWebhookRoutes(app: FastifyInstance) {
         })
       : await prisma.contact.create({
           data: {
+            projectId: funnel.projectId ?? undefined,
             phone: rawPhone,
             name: normalized.name,
             email: normalized.email,

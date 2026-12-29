@@ -43,6 +43,29 @@ export interface AutoProvisionConfig {
   announceOnlyAdmins: boolean;
   backupInstanceIds: string[];
   adminPhones: string[];
+  postPurchaseInviteCampaignId?: string | null;
+  postPurchaseInviteText?: string | null;
+}
+
+export interface TrackedCheckoutLinkItem {
+  code: string;
+  shortUrl: string;
+  url: string;
+  label: string;
+  clickCount: number;
+  identifiedClicks: number;
+  lastClickAt: string | null;
+  createdAt: string;
+  groupId: string | null;
+  groupName: string | null;
+  requirePhoneConfirm: boolean;
+}
+
+export interface CampaignTrackedLinksResponse {
+  links: TrackedCheckoutLinkItem[];
+  totalClicks: number;
+  identifiedLeads: number;
+  byGroup: Array<{ groupId: string; groupName: string; clicks: number; links: number }>;
 }
 
 export type ScheduleBlockMessageType =
@@ -115,6 +138,8 @@ export interface SchedulePayload {
   mentionAll?: boolean;
   speed?: 'safe' | 'normal' | 'fast';
   expiresAt?: string | null;
+  autoTrackLinks?: boolean;
+  requirePhoneConfirm?: boolean;
   blocks?: ScheduleBlock[];
   executionReport?: ExecutionReport;
 }

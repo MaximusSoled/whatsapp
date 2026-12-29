@@ -44,6 +44,7 @@ export default function CampaignDetailPage() {
   const [linkedFunnels, setLinkedFunnels] = useState<FunnelOption[]>([]);
   const [availableFunnels, setAvailableFunnels] = useState<FunnelOption[]>([]);
   const [analytics, setAnalytics] = useState<CampaignAnalytics | null>(null);
+  const [allCampaigns, setAllCampaigns] = useState<Array<{ id: string; name: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -65,7 +66,7 @@ export default function CampaignDetailPage() {
 
   const loadCampaign = useCallback(async () => {
     try {
-      const [res, aRes, iRes] = await Promise.all([
+      const [res, aRes, iRes, cRes] = await Promise.all([
         apiFetch<{
           campaign: CampaignDetail;
           linkedFunnels: FunnelOption[];
@@ -73,11 +74,15 @@ export default function CampaignDetailPage() {
         }>(`/api/campaigns/${id}`),
         apiFetch<CampaignAnalytics>(`/api/campaigns/${id}/analytics`).catch(() => null),
         apiFetch<{ instances: InstanceOption[] }>('/api/instances').catch(() => ({ instances: [] })),
+        apiFetch<{ campaigns: Array<{ id: string; name: string }> }>('/api/campaigns').catch(() => ({
+          campaigns: [],
+        })),
       ]);
       setCampaign(res.campaign);
       setLinkedFunnels(res.linkedFunnels || []);
       setAvailableFunnels(res.availableFunnels || []);
       setInstances(iRes.instances || []);
+      setAllCampaigns((cRes.campaigns || []).map((c) => ({ id: c.id, name: c.name })));
       if (aRes) setAnalytics(aRes);
     } catch (err) {
       setFeedback({
@@ -427,6 +432,7 @@ export default function CampaignDetailPage() {
         open={settingsOpen}
         campaign={campaign}
         instances={instances}
+        availableCampaigns={allCampaigns}
         linkedFunnels={linkedFunnels}
         availableFunnels={availableFunnels}
         onClose={() => setSettingsOpen(false)}

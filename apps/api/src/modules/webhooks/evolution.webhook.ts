@@ -208,22 +208,40 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
 
           deltaMembers += isJoin ? 1 : -1;
 
+          const existingContactForEvent = await findContactByBrPhone(normPhone);
+          const existingCf =
+            existingContactForEvent?.customFields &&
+            typeof existingContactForEvent.customFields === 'object' &&
+            !Array.isArray(existingContactForEvent.customFields)
+              ? (existingContactForEvent.customFields as Record<string, unknown>)
+              : {};
+          const isBuyerLeaving =
+            isLeave &&
+            Boolean(
+              existingContactForEvent?.tags?.some((t) => t.toLowerCase() === 'comprador') ||
+                existingCf.crmStage === 'buyer',
+            );
+
           if (dbGroup) {
             await trackLeadEvent({
               phone: normPhone,
+              contactId: existingContactForEvent?.id,
               eventType: targetTrigger,
               title: isJoin
                 ? `Entrou no grupo ${dbGroup.name}`
-                : `Saiu do grupo ${dbGroup.name}`,
+                : isBuyerLeaving
+                  ? `Aluna/compradora saiu do grupo ${dbGroup.name}`
+                  : `Saiu do grupo ${dbGroup.name}`,
               origin: 'whatsapp_group',
               metadata: {
                 groupJid,
                 groupName: dbGroup.name,
                 campaignId: dbGroup.campaignId,
+                ...(isBuyerLeaving ? { isBuyer: true } : {}),
               },
             }).catch(() => {});
 
-            // Suppress plain welcome/goodbye message when a 1x1 funnel is already linked to avoid double-send
+            // Suppress plain welcome/goodbye message when a 1x1 funnel is already linked OR when a buyer leaves
             const hasLinkedFunnel = matchingFunnels.length > 0;
             const webOrigin = (process.env.WEB_URL || 'https://zap.fluxohub.tech').replace(/\/+$/, '');
             const { getBrazilDateVars } = await import('../../lib/text-utils.js');
@@ -237,16 +255,15 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
             if (!hasLinkedFunnel && isJoin && dbGroup.campaign.welcomeMessage) {
               const text = renderMessageTemplate(dbGroup.campaign.welcomeMessage, msgVars);
               await evolution.sendText(instanceName, { to: normPhone, text, delayMs: 2500 }).catch(() => {});
-            } else if (!hasLinkedFunnel && isLeave && dbGroup.campaign.goodbyeMessage) {
+            } else if (!hasLinkedFunnel && isLeave && !isBuyerLeaving && dbGroup.campaign.goodbyeMessage) {
               const text = renderMessageTemplate(dbGroup.campaign.goodbyeMessage, msgVars);
               await evolution.sendText(instanceName, { to: normPhone, text, delayMs: 2500 }).catch(() => {});
             }
           }
 
-          if (matchingFunnels.length > 0) {
-            const existing = await findContactByBrPhone(normPhone);
+          if (matchingFunnels.length > 0 && !isBuyerLeaving) {
             const contact =
-              existing ||
+              existingContactForEvent ||
               (await prisma.contact.create({
                 data: {
                   phone: normPhone,
@@ -540,7 +557,164 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
       };
     };
 
-    // 2b. Messages Update (Evolution API v2 poll vote updates — supports array data & fromMe poll key)
+    const handleGroupPollVote = async (
+      item: EvolutionDataItem,
+      pollUpdate: RawPollUpdate | undefined,
+      sourceEvent: string,
+    ): Promise<boolean> => {
+      if (!pollUpdate || item.key?.fromMe) return false;
+      const pollMsgId =
+        pollUpdate.pollCreationMessageKey?.id || item.keyId || item.key?.id || '';
+      if (!pollMsgId) return false;
+
+      let ctxRaw: string | null = null;
+      try {
+        const { redis } = await import('../../lib/redis.js');
+        ctxRaw = await redis.get(`poll_ctx:${pollMsgId}`);
+      } catch {
+        ctxRaw = null;
+      }
+      if (!ctxRaw) return false;
+
+      let pollCtx: {
+        messageId?: string;
+        messageSecret?: string;
+        creatorJid?: string;
+        choices?: string[];
+        campaignId?: string;
+        groupId?: string;
+        groupName?: string;
+        question?: string;
+        projectId?: string | null;
+      };
+      try {
+        pollCtx = JSON.parse(ctxRaw) as typeof pollCtx;
+      } catch {
+        return false;
+      }
+      const choices = Array.isArray(pollCtx.choices)
+        ? pollCtx.choices.map((c) => String(c || '').trim()).filter(Boolean)
+        : [];
+      if (choices.length === 0) return false;
+
+      // Resolve voter strictly from participant fields (never the group JID itself)
+      const voterRaw =
+        item.key?.participantAlt ||
+        item.key?.senderPn ||
+        item.key?.participant ||
+        item.sender ||
+        '';
+      const voterPhone = normalizeBrPhone(voterRaw);
+      if (!voterPhone || voterPhone.length < 10) return false;
+
+      // Strictly match plain text (`string[]` or `{ name }`) against valid choices — never accept hashes/base64 (NO-07 / ad5ce0e)
+      const rawSelOpts = pollUpdate.vote?.selectedOptions as unknown;
+      const firstSel = Array.isArray(rawSelOpts) ? rawSelOpts[0] : undefined;
+      const candidatePlain =
+        (firstSel && typeof firstSel === 'object' && 'name' in firstSel
+          ? String((firstSel as { name?: unknown }).name || '').trim()
+          : typeof firstSel === 'string'
+            ? firstSel.trim()
+            : '') ||
+        (typeof pollUpdate.name === 'string' ? pollUpdate.name.trim() : '');
+
+      let matchedChoice = candidatePlain
+        ? choices.find((c) => c.toLowerCase() === candidatePlain.toLowerCase()) || ''
+        : '';
+
+      if (!matchedChoice) {
+        const encPayload = toByteBuffer(pollUpdate.vote?.encPayload);
+        const encIv = toByteBuffer(pollUpdate.vote?.encIv);
+        const secretBuf = toByteBuffer(pollCtx.messageSecret);
+        if (encPayload && encIv && secretBuf) {
+          const instPnJid = registeredInstance.phoneNumber
+            ? `${registeredInstance.phoneNumber.replace(/\D/g, '')}@s.whatsapp.net`
+            : '';
+          const allCandidates = Array.from(
+            new Set(
+              [
+                pollCtx.creatorJid || '',
+                pollUpdate.pollCreationMessageKey?.participant || '',
+                pollUpdate.pollCreationMessageKey?.remoteJid || '',
+                body.sender || '',
+                item.sender || '',
+                item.senderLid || '',
+                instPnJid,
+                item.key?.participant || '',
+                item.key?.participantAlt || '',
+                item.key?.senderPn || '',
+                item.key?.senderLid || '',
+                `${voterPhone}@s.whatsapp.net`,
+              ].filter(Boolean),
+            ),
+          );
+          const diag = decryptPollVoteWithDiagnostics({
+            encPayload,
+            encIv,
+            messageSecret: secretBuf,
+            pollMsgId,
+            pollCreatorCandidates: allCandidates,
+            voterCandidates: allCandidates,
+            choices,
+          });
+          matchedChoice = diag.result?.matchedChoice || '';
+        }
+      }
+
+      if (!matchedChoice) return false;
+
+      const existing = await findContactByBrPhone(voterPhone);
+      const scopedProjectId = pollCtx.projectId ?? registeredInstance.projectId ?? null;
+      // MUST-16 safety: never mutate a contact belonging to another project
+      if (existing && scopedProjectId && existing.projectId && existing.projectId !== scopedProjectId) {
+        return false;
+      }
+
+      const contact = existing
+        ? await prisma.contact.update({
+            where: { id: existing.id },
+            data: { lastEventAt: new Date() },
+          })
+        : await prisma.contact.create({
+            data: {
+              projectId: scopedProjectId ?? undefined,
+              phone: voterPhone,
+              origin: 'group_poll_vote',
+              lastEventAt: new Date(),
+            },
+          });
+
+      await trackLeadEvent({
+        contactId: contact.id,
+        eventType: 'group_poll_vote',
+        title: `Votou na enquete do grupo${pollCtx.groupName ? ` (${pollCtx.groupName})` : ''}: "${matchedChoice.slice(0, 80)}"`,
+        origin: 'whatsapp_group_poll',
+        metadata: {
+          campaignId: pollCtx.campaignId,
+          groupId: pollCtx.groupId,
+          groupName: pollCtx.groupName,
+          question: pollCtx.question,
+          choice: matchedChoice,
+          sourceEvent: sourceEvent,
+        },
+      }).catch(() => {});
+
+      const { applyLeadScoreDelta } = await import('../leads/lead-scoring.service.js');
+      await applyLeadScoreDelta(contact.id, 8, {
+        eventType: 'message_received',
+        bucket: 'engagement',
+      }).catch(() => {});
+
+      const { triggerFunnelsByEvent } = await import('../funnels/funnel-engine.js');
+      await triggerFunnelsByEvent('group_poll_vote', contact.id, matchedChoice, 0, {
+        projectId: scopedProjectId,
+        campaignId: pollCtx.campaignId,
+      }).catch(() => {});
+
+      return true;
+    };
+
+    // 2b. Messages Update (Evolution API v2 poll vote updates — supports array data, @g.us & fromMe poll key)
     if (event.includes('messages.update') || event.includes('poll')) {
       for (const item of dataItems) {
         const updates = [
@@ -562,9 +736,13 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
           continue;
         }
         const rawRemote = item.key?.remoteJid || item.remoteJid || '';
-        if (rawRemote.endsWith('@g.us')) continue;
+        const lastUpdate = updates[updates.length - 1];
+        if (rawRemote.endsWith('@g.us')) {
+          await handleGroupPollVote(item, lastUpdate, event).catch(() => {});
+          continue;
+        }
 
-        const resolved = await resolvePollVoteFromItem(item, updates[updates.length - 1], event);
+        const resolved = await resolvePollVoteFromItem(item, lastUpdate, event);
         if (resolved.choice && resolved.executionId && resolved.contactId) {
           await trackLeadEvent({
             contactId: resolved.contactId,

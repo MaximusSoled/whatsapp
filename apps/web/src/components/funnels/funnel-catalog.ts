@@ -117,6 +117,13 @@ export const TRIGGER_CATALOG: readonly TriggerCatalogItem[] = [
     badgeClass: 'border-orange-500/30 bg-orange-500/15 text-orange-300',
   },
   {
+    id: 'group_poll_vote',
+    label: 'Votou em enquete do grupo',
+    shortDesc: 'Chama no privado quem votar em uma enquete do grupo (ex.: enviar link pessoal).',
+    category: 'group',
+    badgeClass: 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300',
+  },
+  {
     id: 'survey_completed',
     label: 'Respondeu Pesquisa',
     shortDesc: 'Dispara quando o lead conclui a pesquisa (filtre por hot, warm ou cold).',

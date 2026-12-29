@@ -388,9 +388,24 @@ export const schedulerWorker = new Worker(
               },
             });
           } else if (action.actionType === 'send_message') {
+            const autoTrackLinks = payload.autoTrackLinks !== false;
+            const requirePhoneConfirm = Boolean(payload.requirePhoneConfirm);
+            const { rewriteMessageUrlsWithTrackedLinks } = await import(
+              '../modules/redirector/link-tracker.js'
+            );
             for (let bIdx = 0; bIdx < sendBlocks.length; bIdx++) {
               const block = sendBlocks[bIdx];
-              const renderedText = renderMessageTemplate(block.text || '', groupVars);
+              let renderedText = renderMessageTemplate(block.text || '', groupVars);
+              if (autoTrackLinks && renderedText && block.type !== 'poll') {
+                renderedText = await rewriteMessageUrlsWithTrackedLinks(renderedText, {
+                  projectId: action.campaign.projectId ?? null,
+                  campaignId: action.campaignId,
+                  groupId: group.id,
+                  groupName: group.name,
+                  labelPrefix: typeof payload.title === 'string' && payload.title.trim() ? payload.title.trim() : group.name,
+                  requirePhoneConfirm,
+                }).catch(() => renderedText);
+              }
               const mentions = block.mentionAll ? 'all' : undefined;
 
               try {
@@ -398,20 +413,46 @@ export const schedulerWorker = new Worker(
                 if (block.type === 'text') {
                   await provider.sendText(token, { to: group.groupJid, text: renderedText, mentions });
                 } else if (block.type === 'poll') {
-                  await provider.sendMenu(token, {
+                  const sentPoll = await provider.sendMenu(token, {
                     to: group.groupJid,
                     type: 'poll',
                     text: renderedText,
                     choices: block.choices,
                   });
+                  // Persist group poll metadata in Redis (14d TTL) so @g.us votes can be decrypted & routed to X1
+                  if (sentPoll?.messageId) {
+                    await redis
+                      .set(
+                        `poll_ctx:${sentPoll.messageId}`,
+                        JSON.stringify({
+                          messageId: sentPoll.messageId,
+                          messageSecret: sentPoll.messageSecret,
+                          creatorJid:
+                            sentPoll.creatorJid ||
+                            (execInstance.phoneNumber
+                              ? `${execInstance.phoneNumber.replace(/\D/g, '')}@s.whatsapp.net`
+                              : undefined),
+                          choices: block.choices,
+                          campaignId: action.campaignId,
+                          groupId: group.id,
+                          groupName: group.name,
+                          question: renderedText.slice(0, 240),
+                          projectId: action.campaign.projectId ?? null,
+                        }),
+                        'EX',
+                        14 * 24 * 3600,
+                      )
+                      .catch(() => {});
+                  }
                 } else {
                   const blockResolved = block.fileUrl ? mediaCache.get(block.fileUrl) : undefined;
                   if (!blockResolved?.source) {
                     throw new Error('Mídia obrigatória não encontrada para este envio.');
                   }
+                  const forcedType = block.type === 'audio' ? 'ptt' : block.type;
                   await provider.sendMedia(token, {
                     to: group.groupJid,
-                    type: block.type,
+                    type: forcedType,
                     fileUrl: blockResolved.source,
                     mimeType: blockResolved.mimeType,
                     docName: block.fileName || blockResolved.fileName,
@@ -596,9 +637,14 @@ export const blastWorker = new Worker(
         }
       } else {
         const resolved = await resolveMediaForProvider(String(payload.fileUrl || ''));
+        const forcedBlastType = (msgType === 'audio' ? 'ptt' : msgType) as
+          | 'image'
+          | 'video'
+          | 'ptt'
+          | 'document';
         await provider.sendMedia(nextItem.instance.apiToken, {
           to: nextItem.contact.phone,
-          type: msgType as 'image' | 'video' | 'audio' | 'ptt' | 'document',
+          type: forcedBlastType,
           fileUrl: resolved.source,
           mimeType: resolved.mimeType,
           docName: resolved.fileName,

@@ -278,41 +278,58 @@ export function CampaignGroupsTab({
 
   return (
     <div className="space-y-5 pb-20">
-      {/* Auto-Escala Status Strip */}
+      {/* Auto-Escala & Ordem de Números Card */}
       {(() => {
         const autoCfg = campaign.autoProvisionConfig;
         const autoEnabled = autoCfg ? autoCfg.enabled !== false : true;
         const thresholdPct = autoCfg?.bufferThresholdPct ?? 80;
-        const adminCount =
-          (autoCfg?.backupInstanceIds?.length || 0) + (autoCfg?.adminPhones?.length || 0);
+        const backupIds = (autoCfg?.backupInstanceIds || []).filter(
+          (id) => id !== campaign.instance.id,
+        );
+        const adminPhoneCount = autoCfg?.adminPhones?.length || 0;
         return (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-800/80 bg-[#111114] px-4 py-3">
-            <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
-              <span
-                className={`h-2 w-2 shrink-0 rounded-full ${
-                  autoEnabled ? 'bg-emerald-400' : 'bg-zinc-500'
-                }`}
-              />
-              <span className="font-medium text-zinc-100">
-                {autoEnabled
-                  ? `Auto-escala ativa · cria próximo grupo em ${thresholdPct}%`
-                  : 'Auto-escala pausada'}
-              </span>
-              <span className="text-zinc-600">·</span>
-              <span className="text-zinc-400">
-                {adminCount > 0
-                  ? `${adminCount} admin(s) reserva selecionado(s)`
-                  : 'Sem admins reserva selecionados'}
-              </span>
+          <div className="flex flex-col gap-3 rounded-2xl border border-zinc-800/80 bg-[#111114] px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0 space-y-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span
+                  className={`h-2 w-2 shrink-0 rounded-full ${
+                    autoEnabled ? 'bg-emerald-400' : 'bg-zinc-500'
+                  }`}
+                />
+                <span className="font-medium text-zinc-100">
+                  {autoEnabled
+                    ? `Novos grupos abrem automaticamente em ${thresholdPct}%`
+                    : 'Abertura automática de grupos pausada'}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 font-medium text-emerald-300">
+                  Principal: {campaign.instance.name}
+                </span>
+                {backupIds.length > 0 ? (
+                  backupIds.map((bid, idx) => (
+                    <span key={bid} className="inline-flex items-center gap-1.5">
+                      <span className="text-zinc-600">→</span>
+                      <span className="rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-zinc-200">
+                        {idx + 1}º reserva
+                      </span>
+                    </span>
+                  ))
+                ) : (
+                  <span className="text-zinc-500">
+                    · Nenhum número reserva escolhido{adminPhoneCount > 0 ? ` (${adminPhoneCount} admin)` : ''}
+                  </span>
+                )}
+              </div>
             </div>
             {onOpenSettings && (
               <button
                 type="button"
                 onClick={onOpenSettings}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:bg-zinc-800"
+                className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:bg-zinc-800 sm:self-center"
               >
                 <Settings className="h-3.5 w-3.5 text-emerald-400" />
-                Configurar
+                Gerenciar números
               </button>
             )}
           </div>
@@ -505,7 +522,12 @@ export function CampaignGroupsTab({
                       )}
                       {group.isFull && (
                         <span className="rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-medium text-rose-400">
-                          Pausado / Lotado
+                          Lotado
+                        </span>
+                      )}
+                      {!group.isFull && memberPct >= 80 && (
+                        <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-300">
+                          quase cheio
                         </span>
                       )}
                       <span

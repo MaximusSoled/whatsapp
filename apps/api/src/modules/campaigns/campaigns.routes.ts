@@ -1074,6 +1074,147 @@ export async function campaignsRoutes(app: FastifyInstance) {
     return { campaign: updated };
   });
 
+  app.get('/api/campaigns/:id/tracked-links', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
+    const { id } = request.params as { id: string };
+    const campaign = await prisma.campaign.findFirst({
+      where: { id, projectId: project.id },
+      include: { groups: { select: { id: true, name: true, sortOrder: true }, orderBy: { sortOrder: 'asc' } } },
+    });
+    if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
+
+    const { getTrackedLinkBaseUrl } = await import('../redirector/link-tracker.js');
+    const baseUrl = getTrackedLinkBaseUrl();
+
+    const links = await prisma.shortLink.findMany({
+      where: {
+        projectId: project.id,
+        metadata: { path: ['campaignId'], equals: id },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 200,
+    });
+
+    const identifiedEvents = await prisma.leadEvent.findMany({
+      where: {
+        eventType: 'link_click',
+        contactId: { not: null },
+        metadata: { path: ['campaignId'], equals: id },
+      },
+      select: { contactId: true, metadata: true },
+      take: 2000,
+    });
+
+    const identifiedByCode = new Map<string, Set<string>>();
+    const identifiedContacts = new Set<string>();
+    for (const ev of identifiedEvents) {
+      if (!ev.contactId) continue;
+      identifiedContacts.add(ev.contactId);
+      const m =
+        ev.metadata && typeof ev.metadata === 'object' && !Array.isArray(ev.metadata)
+          ? (ev.metadata as Record<string, unknown>)
+          : {};
+      if (typeof m.shortCode === 'string') {
+        const set = identifiedByCode.get(m.shortCode) || new Set<string>();
+        set.add(ev.contactId);
+        identifiedByCode.set(m.shortCode, set);
+      }
+    }
+
+    const byGroupMap = new Map<string, { groupId: string; groupName: string; clicks: number; links: number }>();
+    for (const g of campaign.groups) {
+      byGroupMap.set(g.id, { groupId: g.id, groupName: g.name, clicks: 0, links: 0 });
+    }
+
+    const formatted = links.map((l) => {
+      const m =
+        l.metadata && typeof l.metadata === 'object' && !Array.isArray(l.metadata)
+          ? (l.metadata as Record<string, unknown>)
+          : {};
+      const groupId = typeof m.groupId === 'string' ? m.groupId : null;
+      const groupName = typeof m.groupName === 'string' ? m.groupName : null;
+      if (groupId) {
+        const entry = byGroupMap.get(groupId) || {
+          groupId,
+          groupName: groupName || 'Grupo removido',
+          clicks: 0,
+          links: 0,
+        };
+        entry.clicks += l.clickCount;
+        entry.links += 1;
+        byGroupMap.set(groupId, entry);
+      }
+      return {
+        code: l.code,
+        shortUrl: `${baseUrl}/l/${l.code}`,
+        url: l.url,
+        label: l.label || 'Link de checkout',
+        clickCount: l.clickCount,
+        identifiedClicks: identifiedByCode.get(l.code)?.size || 0,
+        lastClickAt: l.lastClickAt,
+        createdAt: l.createdAt,
+        groupId,
+        groupName,
+        requirePhoneConfirm: Boolean(m.requirePhoneConfirm),
+      };
+    });
+
+    return {
+      links: formatted,
+      totalClicks: formatted.reduce((acc, l) => acc + l.clickCount, 0),
+      identifiedLeads: identifiedContacts.size,
+      byGroup: Array.from(byGroupMap.values()),
+    };
+  });
+
+  app.post('/api/campaigns/:id/tracked-links', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
+    const { id } = request.params as { id: string };
+    const createLinkSchema = z.object({
+      url: httpUrlSchema,
+      label: z.string().trim().min(2).max(80),
+      requirePhoneConfirm: z.boolean().default(false),
+      groupId: z.string().uuid().optional(),
+    });
+    const parsed = createLinkSchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+
+    const campaign = await prisma.campaign.findFirst({
+      where: { id, projectId: project.id },
+      include: { groups: { select: { id: true, name: true } } },
+    });
+    if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
+
+    const group = parsed.data.groupId
+      ? campaign.groups.find((g) => g.id === parsed.data.groupId)
+      : undefined;
+
+    const { createShortTrackedLinkUrl } = await import('../redirector/link-tracker.js');
+    const shortUrl = await createShortTrackedLinkUrl(
+      { u: parsed.data.url, l: parsed.data.label },
+      {
+        projectId: project.id,
+        metadata: {
+          campaignId: id,
+          isGroupLink: true,
+          ...(group ? { groupId: group.id, groupName: group.name } : {}),
+          ...(parsed.data.requirePhoneConfirm ? { requirePhoneConfirm: true } : {}),
+        },
+      },
+    );
+
+    return reply.code(201).send({
+      shortUrl,
+      label: parsed.data.label,
+      url: parsed.data.url,
+      requirePhoneConfirm: parsed.data.requirePhoneConfirm,
+    });
+  });
+
   app.delete('/api/campaigns/:id', async (request, reply) => {
     const project = await resolveRequestProject(request, reply);
     if (!project) return;

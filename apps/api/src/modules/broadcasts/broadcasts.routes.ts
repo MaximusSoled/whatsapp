@@ -22,7 +22,9 @@ const createBroadcastSchema = z.object({
     }),
   ).min(1),
   messagePayload: z.object({
-    type: z.enum(['text', 'image', 'video', 'audio', 'ptt', 'document', 'menu', 'poll', 'funnel']),
+    type: z
+      .enum(['text', 'image', 'video', 'audio', 'ptt', 'document', 'menu', 'poll', 'funnel'])
+      .transform((t) => (t === 'audio' ? 'ptt' : t)),
     funnelId: z.string().uuid().optional(),
     text: z.string().optional(),
     fileUrl: z.string().optional(),

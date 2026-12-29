@@ -128,7 +128,7 @@ const MSG_TYPES: Array<{ id: MsgType; label: string; Icon: typeof MessageSquare 
   { id: 'funnel', label: 'Iniciar Funil 1x1', Icon: ListChecks },
   { id: 'image', label: 'Imagem', Icon: ImageIcon },
   { id: 'video', label: 'Vídeo', Icon: Video },
-  { id: 'ptt', label: 'Áudio PTT', Icon: Mic },
+  { id: 'ptt', label: 'Áudio', Icon: Mic },
   { id: 'document', label: 'PDF / Doc', Icon: FileText },
   { id: 'poll', label: 'Enquete', Icon: BarChart2 },
   { id: 'menu', label: 'Menu', Icon: ListChecks },

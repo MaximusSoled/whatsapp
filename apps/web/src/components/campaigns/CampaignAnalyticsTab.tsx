@@ -11,6 +11,8 @@ import {
   ExternalLink,
   Eye,
   Flame,
+  Link2,
+  Plus,
   Send,
   Settings2,
   Snowflake,
@@ -23,6 +25,7 @@ import { copyToClipboard } from '@/lib/format';
 import type {
   CampaignAnalytics,
   CampaignDetail,
+  CampaignTrackedLinksResponse,
   LeadTemperature,
   SurveyRespondentRow,
 } from './types';
@@ -82,8 +85,25 @@ export function CampaignAnalyticsTab({
   const [copiedSlug, setCopiedSlug] = useState(false);
   const [selectedLead, setSelectedLead] = useState<SurveyRespondentRow | null>(null);
 
+  // Tracked checkout links state
+  const [tracked, setTracked] = useState<CampaignTrackedLinksResponse | null>(null);
+  const [showNewLink, setShowNewLink] = useState(false);
+  const [newLinkLabel, setNewLinkLabel] = useState('');
+  const [newLinkUrl, setNewLinkUrl] = useState('');
+  const [newLinkConfirm, setNewLinkConfirm] = useState(false);
+  const [creatingLink, setCreatingLink] = useState(false);
+  const [creatingRecovery, setCreatingRecovery] = useState(false);
+  const [copiedLinkCode, setCopiedLinkCode] = useState<string | null>(null);
+
+  const loadTrackedLinks = () => {
+    apiFetch<CampaignTrackedLinksResponse>(`/api/campaigns/${campaign.id}/tracked-links`)
+      .then((res) => setTracked(res))
+      .catch(() => setTracked(null));
+  };
+
   useEffect(() => {
     setLoadingRows(true);
+    loadTrackedLinks();
     apiFetch<{
       leads: SurveyRespondentRow[];
       stats: {
@@ -104,6 +124,64 @@ export function CampaignAnalyticsTab({
       })
       .finally(() => setLoadingRows(false));
   }, [campaign.id, campaign.surveySlug]);
+
+  async function handleCreateTrackedLink(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newLinkLabel.trim() || !newLinkUrl.trim()) return;
+    setCreatingLink(true);
+    try {
+      const res = await apiFetch<{ shortUrl: string }>(`/api/campaigns/${campaign.id}/tracked-links`, {
+        method: 'POST',
+        body: JSON.stringify({
+          label: newLinkLabel.trim(),
+          url: newLinkUrl.trim(),
+          requirePhoneConfirm: newLinkConfirm,
+        }),
+      });
+      await copyToClipboard(res.shortUrl);
+      onFeedback({ type: 'ok', text: 'Link de checkout criado e copiado!' });
+      setNewLinkLabel('');
+      setNewLinkUrl('');
+      setNewLinkConfirm(false);
+      setShowNewLink(false);
+      loadTrackedLinks();
+    } catch (err) {
+      onFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao criar link de checkout.',
+      });
+    } finally {
+      setCreatingLink(false);
+    }
+  }
+
+  async function handleCreateCheckoutRecovery() {
+    setCreatingRecovery(true);
+    try {
+      const res = await apiFetch<{ funnel: { id: string; name: string } }>(
+        '/api/funnels/templates/checkout-recovery',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            campaignId: campaign.id,
+            productName: campaign.name,
+            checkoutUrl: tracked?.links[0]?.url || '',
+            waitMinutes: 30,
+            triggerType: 'link_clicked',
+          }),
+        },
+      );
+      onFeedback({ type: 'ok', text: `Fluxo "${res.funnel.name}" criado! Abrindo editor...` });
+      router.push(`/funnels/${res.funnel.id}`);
+    } catch (err) {
+      onFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao criar acompanhamento.',
+      });
+    } finally {
+      setCreatingRecovery(false);
+    }
+  }
 
   const filteredRows = useMemo(() => {
     return rows.filter((r) => {
@@ -232,6 +310,158 @@ export function CampaignAnalyticsTab({
             Exportar Score CSV
           </button>
         </div>
+      </section>
+
+      {/* Links de Checkout & Acompanhamento X1 */}
+      <section className="space-y-4 rounded-2xl border border-zinc-800/80 bg-[#111114] p-5">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <Link2 className="h-4 w-4 text-sky-400" />
+              <h2 className="text-sm font-semibold text-zinc-100">Links de Checkout</h2>
+              {tracked && (
+                <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[10px] font-medium tabular-nums text-zinc-300">
+                  {tracked.totalClicks} cliques · {tracked.identifiedLeads} identificados
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-zinc-400">
+              Acompanhe cliques por grupo e crie um fluxo no privado para quem clicou e não comprou.
+            </p>
+          </div>
+
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowNewLink((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-100 hover:bg-zinc-800"
+            >
+              <Plus className="h-3.5 w-3.5 text-emerald-400" />
+              Criar link
+            </button>
+            <button
+              type="button"
+              disabled={creatingRecovery}
+              onClick={() => void handleCreateCheckoutRecovery()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-60"
+            >
+              <Send className="h-3.5 w-3.5" />
+              {creatingRecovery ? 'Criando...' : 'Criar acompanhamento de checkout'}
+            </button>
+          </div>
+        </div>
+
+        {showNewLink && (
+          <form
+            onSubmit={handleCreateTrackedLink}
+            className="grid grid-cols-1 gap-3 rounded-xl border border-zinc-800 bg-zinc-950 p-4 sm:grid-cols-12"
+          >
+            <input
+              type="text"
+              required
+              value={newLinkLabel}
+              onChange={(e) => setNewLinkLabel(e.target.value)}
+              placeholder="Nome (ex.: Checkout Turma 1)"
+              className="rounded-lg border border-zinc-800 bg-[#111114] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none sm:col-span-4"
+            />
+            <input
+              type="url"
+              required
+              value={newLinkUrl}
+              onChange={(e) => setNewLinkUrl(e.target.value)}
+              placeholder="https://pay.hotmart.com/..."
+              className="rounded-lg border border-zinc-800 bg-[#111114] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none sm:col-span-6"
+            />
+            <button
+              type="submit"
+              disabled={creatingLink}
+              className="rounded-lg bg-emerald-500 px-3 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-60 sm:col-span-2"
+            >
+              {creatingLink ? 'Salvando...' : 'Salvar e copiar'}
+            </button>
+            <label className="flex cursor-pointer items-center gap-2 text-[11px] text-zinc-300 sm:col-span-12">
+              <input
+                type="checkbox"
+                checked={newLinkConfirm}
+                onChange={(e) => setNewLinkConfirm(e.target.checked)}
+                className="h-3.5 w-3.5 accent-emerald-500"
+              />
+              Pedir confirmação do WhatsApp antes de abrir o checkout (identifica quem clicou no grupo)
+            </label>
+          </form>
+        )}
+
+        {tracked && tracked.byGroup.some((g) => g.clicks > 0 || g.links > 0) && (
+          <div className="flex flex-wrap gap-2">
+            {tracked.byGroup.map((g) => (
+              <div
+                key={g.groupId}
+                className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-[11px] text-zinc-300"
+              >
+                <span className="font-medium text-zinc-100">{g.groupName}</span>
+                <span className="ml-2 font-mono tabular-nums text-sky-400">{g.clicks} cliques</span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {tracked && tracked.links.length > 0 ? (
+          <div className="space-y-2">
+            {tracked.links.slice(0, 8).map((lnk) => (
+              <div
+                key={lnk.code}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800/80 bg-zinc-950 px-3.5 py-2.5 text-xs"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="truncate font-semibold text-zinc-100">{lnk.label}</span>
+                    {lnk.groupName && (
+                      <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-400">
+                        {lnk.groupName}
+                      </span>
+                    )}
+                    {lnk.requirePhoneConfirm && (
+                      <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                        Confirma WhatsApp
+                      </span>
+                    )}
+                  </div>
+                  <p className="truncate font-mono text-[10.5px] text-zinc-500">{lnk.shortUrl}</p>
+                </div>
+                <div className="flex shrink-0 items-center gap-3">
+                  <span className="font-mono text-[11px] tabular-nums text-sky-400">
+                    {lnk.clickCount} cliques
+                  </span>
+                  <span className="font-mono text-[11px] tabular-nums text-emerald-400">
+                    {lnk.identifiedClicks} pessoas
+                  </span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await copyToClipboard(lnk.shortUrl);
+                      if (ok) {
+                        setCopiedLinkCode(lnk.code);
+                        setTimeout(() => setCopiedLinkCode(null), 1600);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-zinc-800"
+                  >
+                    {copiedLinkCode === lnk.code ? (
+                      <Check className="h-3 w-3 text-emerald-400" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    {copiedLinkCode === lnk.code ? 'Copiado' : 'Copiar link'}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="rounded-xl border border-dashed border-zinc-800 bg-zinc-950/60 px-4 py-5 text-center text-xs text-zinc-500">
+            Nenhum link de checkout registrado ainda. Ao enviar links nas mensagens dos grupos, eles são rastreados automaticamente aqui.
+          </p>
+        )}
       </section>
 
       {/* Compact Retention Funnel */}

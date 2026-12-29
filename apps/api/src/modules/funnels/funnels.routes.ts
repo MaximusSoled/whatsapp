@@ -111,6 +111,183 @@ export async function funnelsRoutes(app: FastifyInstance) {
     return { funnel };
   });
 
+  // Creates a NEW checkout recovery X1 flow ONLY on explicit user click (never alters existing flows — NO-09)
+  app.post('/api/funnels/templates/checkout-recovery', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
+    const bodySchema = z.object({
+      campaignId: z.string().uuid().optional().nullable(),
+      checkoutUrl: z.string().url().optional().or(z.literal('')),
+      productName: z.string().trim().max(80).optional(),
+      waitMinutes: z.number().int().min(5).max(1440).default(30),
+      triggerType: z.enum(['link_clicked', 'checkout_abandoned']).default('link_clicked'),
+    });
+    const parsed = bodySchema.safeParse(request.body || {});
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+
+    const { campaignId, checkoutUrl, productName, waitMinutes, triggerType } = parsed.data;
+    if (campaignId) {
+      const camp = await prisma.campaign.findFirst({
+        where: { id: campaignId, projectId: project.id },
+        select: { id: true },
+      });
+      if (!camp) return reply.code(404).send({ error: 'Campanha não encontrada neste cliente/projeto.' });
+    }
+
+    const startId = 'start';
+    const waitId = `delay_${crypto.randomBytes(4).toString('hex')}`;
+    const condId = `cond_${crypto.randomBytes(4).toString('hex')}`;
+    const endBoughtId = `end_ok_${crypto.randomBytes(4).toString('hex')}`;
+    const msgRec1Id = `msg_r1_${crypto.randomBytes(4).toString('hex')}`;
+    const wait2Id = `delay2_${crypto.randomBytes(4).toString('hex')}`;
+    const cond2Id = `cond2_${crypto.randomBytes(4).toString('hex')}`;
+    const endBought2Id = `end_ok2_${crypto.randomBytes(4).toString('hex')}`;
+    const msgRec2Id = `msg_r2_${crypto.randomBytes(4).toString('hex')}`;
+    const endFinalId = `end_fin_${crypto.randomBytes(4).toString('hex')}`;
+
+    const prodLabel = productName?.trim() || 'sua inscrição';
+    const safeCheckout = checkoutUrl?.trim() || '{{checkout_url}}';
+
+    const funnel = await prisma.funnel.create({
+      data: {
+        projectId: project.id,
+        name: `Acompanhamento de checkout${productName ? ` — ${productName}` : ''}`,
+        folder: 'Recuperação',
+        campaignId: campaignId || null,
+        productFilter: productName?.trim() || null,
+        triggerType,
+        active: true,
+        nodes: {
+          create: [
+            {
+              id: startId,
+              type: 'start',
+              label: 'Início',
+              position: { x: 80, y: 200 },
+              data: {
+                quietHoursEnabled: true,
+                quietStartHour: 8,
+                quietEndHour: 21,
+              },
+            },
+            {
+              id: waitId,
+              type: 'delay',
+              label: `Esperar ${waitMinutes} min`,
+              position: { x: 320, y: 200 },
+              data: { seconds: waitMinutes * 60, windowStartHour: 8, windowEndHour: 21 },
+            },
+            {
+              id: condId,
+              type: 'condition',
+              label: 'Já comprou?',
+              position: { x: 560, y: 200 },
+              data: {
+                combinator: 'OR',
+                rules: [
+                  { field: 'tag', operator: 'has', value: 'comprador' },
+                  { field: 'crm_stage', operator: 'equals', value: 'buyer' },
+                ],
+              },
+            },
+            {
+              id: endBoughtId,
+              type: 'end',
+              label: 'Já comprou — encerrar',
+              position: { x: 820, y: 80 },
+              data: {},
+            },
+            {
+              id: msgRec1Id,
+              type: 'content',
+              label: 'Mensagem 1 · Ajuda',
+              position: { x: 820, y: 280 },
+              data: {
+                items: [
+                  {
+                    kind: 'text',
+                    text: `Oi, {{primeiro_nome}}! Vi que você deu uma olhada em *${prodLabel}*, mas ainda não finalizou.\n\nFicou alguma dúvida sobre o acesso, formas de pagamento ou bônus? Se quiser retomar de onde parou, é só responder aqui que eu te ajudo.`,
+                  },
+                  ...(safeCheckout.startsWith('http')
+                    ? [{ kind: 'link', label: 'Retomar checkout', url: safeCheckout, text: 'Link seguro para finalizar:' }]
+                    : []),
+                ],
+              },
+            },
+            {
+              id: wait2Id,
+              type: 'delay',
+              label: 'Esperar 4 horas',
+              position: { x: 1080, y: 280 },
+              data: { seconds: 4 * 3600, windowStartHour: 8, windowEndHour: 21 },
+            },
+            {
+              id: cond2Id,
+              type: 'condition',
+              label: 'Comprou depois?',
+              position: { x: 1320, y: 280 },
+              data: {
+                combinator: 'OR',
+                rules: [
+                  { field: 'tag', operator: 'has', value: 'comprador' },
+                  { field: 'crm_stage', operator: 'equals', value: 'buyer' },
+                ],
+              },
+            },
+            {
+              id: endBought2Id,
+              type: 'end',
+              label: 'Comprou — encerrar',
+              position: { x: 1580, y: 170 },
+              data: {},
+            },
+            {
+              id: msgRec2Id,
+              type: 'content',
+              label: 'Mensagem 2 · Lembrete final',
+              position: { x: 1580, y: 360 },
+              data: {
+                items: [
+                  {
+                    kind: 'text',
+                    text: `{{primeiro_nome}}, passando rapidinho para lembrar que sua vaga em *${prodLabel}* continua disponível por pouco tempo.\n\nQualquer dúvida sobre Pix ou parcelamento, me chama por aqui.`,
+                  },
+                  ...(safeCheckout.startsWith('http')
+                    ? [{ kind: 'link', label: 'Último lembrete checkout', url: safeCheckout, text: 'Garantir minha vaga:' }]
+                    : []),
+                ],
+              },
+            },
+            {
+              id: endFinalId,
+              type: 'end',
+              label: 'Fim do fluxo',
+              position: { x: 1840, y: 360 },
+              data: {},
+            },
+          ],
+        },
+        edges: {
+          create: [
+            { sourceNodeId: startId, targetNodeId: waitId },
+            { sourceNodeId: waitId, targetNodeId: condId },
+            { sourceNodeId: condId, targetNodeId: endBoughtId, sourceHandle: 'true', label: 'Comprou' },
+            { sourceNodeId: condId, targetNodeId: msgRec1Id, sourceHandle: 'false', label: 'Não comprou' },
+            { sourceNodeId: msgRec1Id, targetNodeId: wait2Id },
+            { sourceNodeId: wait2Id, targetNodeId: cond2Id },
+            { sourceNodeId: cond2Id, targetNodeId: endBought2Id, sourceHandle: 'true', label: 'Comprou' },
+            { sourceNodeId: cond2Id, targetNodeId: msgRec2Id, sourceHandle: 'false', label: 'Não comprou' },
+            { sourceNodeId: msgRec2Id, targetNodeId: endFinalId },
+          ],
+        },
+      },
+      include: { nodes: true, edges: true },
+    });
+
+    return reply.code(201).send({ funnel });
+  });
+
   app.get('/api/funnels/:id/executions', async (request, reply) => {
     const project = await resolveRequestProject(request, reply);
     if (!project) return;

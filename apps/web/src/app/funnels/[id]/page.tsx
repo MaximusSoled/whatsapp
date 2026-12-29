@@ -1063,6 +1063,17 @@ export default function FunnelEditorPage() {
                       campaigns={campaigns}
                       remoteGroups={remoteGroups}
                       integrations={integrations}
+                      quietHoursEnabled={Boolean(selectedNode.data.quietHoursEnabled)}
+                      quietStartHour={
+                        typeof selectedNode.data.quietStartHour === 'number'
+                          ? selectedNode.data.quietStartHour
+                          : 8
+                      }
+                      quietEndHour={
+                        typeof selectedNode.data.quietEndHour === 'number'
+                          ? selectedNode.data.quietEndHour
+                          : 21
+                      }
                       onChangeTriggerType={(next) => {
                         setTriggerType(next);
                         syncStartNodeData({
@@ -1086,6 +1097,7 @@ export default function FunnelEditorPage() {
                         setCampaignId(next);
                         syncStartNodeData({ campaignId: next || undefined });
                       }}
+                      onChangeQuietHours={(patch) => syncStartNodeData(patch)}
                     />
                   ) : (
                     <FunnelBlockInspector

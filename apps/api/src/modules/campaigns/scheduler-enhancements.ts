@@ -53,9 +53,60 @@ export function clampBlockDelaySec(raw: unknown): number {
   return Math.max(1, Math.min(15, n));
 }
 
+export function normalizeAudioToPtt(type: ScheduleBlockMessageType): ScheduleBlockMessageType {
+  return type === 'audio' ? 'ptt' : type;
+}
+
+/**
+ * Returns true only for external http(s) URLs that should be rewritten through `/l/:code`.
+ * Explicitly skips internal `/l/`, `/g/`, `/p/`, WhatsApp invite links, and non-http schemes
+ * to prevent double-shortening or breaking group/survey invites.
+ */
+export function shouldRewriteUrlForTracking(rawUrl: string, ownBaseUrl?: string): boolean {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return false;
+  try {
+    const parsed = new URL(clean);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host === '127.0.0.1' || host === '::1') return false;
+    if (host === 'chat.whatsapp.com' || host === 'wa.me' || host.endsWith('.wa.me')) return false;
+    if (host === 'api.whatsapp.com' && parsed.pathname.toLowerCase().startsWith('/send')) return false;
+    const path = parsed.pathname.toLowerCase();
+    if (ownBaseUrl) {
+      try {
+        const ownHost = new URL(ownBaseUrl).hostname.toLowerCase();
+        if (host === ownHost && (path.startsWith('/l/') || path.startsWith('/g/') || path.startsWith('/p/'))) {
+          return false;
+        }
+      } catch {
+        // ignore invalid ownBaseUrl
+      }
+    }
+    if (path.startsWith('/l/') || path.startsWith('/api/track-link')) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function extractTrackableUrls(text: string, ownBaseUrl?: string): string[] {
+  if (!text) return [];
+  const matches = text.match(/https?:\/\/[^\s<>"')\]]+/gi) || [];
+  const unique = new Set<string>();
+  for (const raw of matches) {
+    const cleaned = raw.replace(/[.,;:!?]+$/, '');
+    if (shouldRewriteUrlForTracking(cleaned, ownBaseUrl)) {
+      unique.add(cleaned);
+    }
+  }
+  return Array.from(unique);
+}
+
 /**
  * Normalizes `payload.blocks[]` when present, or falls back cleanly to the legacy
  * single-message fields (`messageType`, `text`, `fileUrl`, `fileName`, `choices`, `mentionAll`).
+ * Always coerces `audio` -> `ptt` so every audio leaves as a native voice note (MUST-18).
  */
 export function normalizeScheduleBlocks(payload: Record<string, unknown>): NormalizedScheduleBlock[] {
   const rawBlocks = payload.blocks;
@@ -65,7 +116,9 @@ export function normalizeScheduleBlocks(payload: Record<string, unknown>): Norma
       if (!item || typeof item !== 'object') continue;
       const b = item as Record<string, unknown>;
       const rawType = String(b.type || 'text') as ScheduleBlockMessageType;
-      const type: ScheduleBlockMessageType = ALLOWED_BLOCK_TYPES.has(rawType) ? rawType : 'text';
+      const type: ScheduleBlockMessageType = normalizeAudioToPtt(
+        ALLOWED_BLOCK_TYPES.has(rawType) ? rawType : 'text',
+      );
       const choices = Array.isArray(b.choices)
         ? b.choices.map((c) => String(c || '').trim()).filter(Boolean).slice(0, 12)
         : [];
@@ -83,12 +136,13 @@ export function normalizeScheduleBlocks(payload: Record<string, unknown>): Norma
   }
 
   const rawLegacyType = String(payload.messageType || 'text');
-  const legacyType: ScheduleBlockMessageType =
+  const legacyType: ScheduleBlockMessageType = normalizeAudioToPtt(
     rawLegacyType === 'menu'
       ? 'poll'
       : ALLOWED_BLOCK_TYPES.has(rawLegacyType as ScheduleBlockMessageType)
         ? (rawLegacyType as ScheduleBlockMessageType)
-        : 'text';
+        : 'text',
+  );
   const legacyChoices = Array.isArray(payload.choices)
     ? payload.choices.map((c) => String(c || '').trim()).filter(Boolean).slice(0, 12)
     : [];

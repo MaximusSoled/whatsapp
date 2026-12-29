@@ -888,7 +888,7 @@ export function GroupIdentityDrawer({
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-[11px] text-zinc-400">Velocidade anti-ban</label>
+                  <label className="mb-1 block text-[11px] text-zinc-400">Ritmo de envio</label>
                   <select
                     value={speed}
                     onChange={(e) => setSpeed(e.target.value as 'safe' | 'normal' | 'fast')}

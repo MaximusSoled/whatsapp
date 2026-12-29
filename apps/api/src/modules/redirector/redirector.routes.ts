@@ -39,6 +39,8 @@ export async function redirectorRoutes(app: FastifyInstance) {
   app.get('/l/:code', async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
     const { code } = request.params as { code: string };
+    const query = (request.query || {}) as Record<string, unknown>;
+    const skipConfirm = String(query.skip || '') === '1';
     const cleanCode = String(code || '').trim();
     if (!isValidShortCode(cleanCode)) {
       return reply.code(404).type('text/html; charset=utf-8').send(INVALID_LINK_HTML);
@@ -49,10 +51,94 @@ export async function redirectorRoutes(app: FastifyInstance) {
       return reply.code(404).type('text/html; charset=utf-8').send(INVALID_LINK_HTML);
     }
 
+    const linkMeta =
+      link.metadata && typeof link.metadata === 'object' && !Array.isArray(link.metadata)
+        ? (link.metadata as Record<string, unknown>)
+        : {};
+    const campaignId = typeof linkMeta.campaignId === 'string' ? linkMeta.campaignId : undefined;
+    const groupId = typeof linkMeta.groupId === 'string' ? linkMeta.groupId : undefined;
+    const groupName = typeof linkMeta.groupName === 'string' ? linkMeta.groupName : undefined;
+    const requirePhoneConfirm = Boolean(linkMeta.requirePhoneConfirm);
+
     const userAgent =
       typeof request.headers['user-agent'] === 'string' ? request.headers['user-agent'] : undefined;
+    const isBot = isLinkPreviewBot(userAgent);
 
-    if (!isLinkPreviewBot(userAgent)) {
+    if (!isBot && requirePhoneConfirm && !skipConfirm && !link.contactId) {
+      const safeCode = escapeHtml(cleanCode);
+      const safeTitle = escapeHtml(link.label || 'Continuar para a oferta');
+      const skipHref = `/l/${encodeURIComponent(cleanCode)}?skip=1`;
+      return reply.code(200).type('text/html; charset=utf-8').send(`<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>${safeTitle}</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #09090b; color: #f4f4f5; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 20px; }
+    .card { width: 100%; max-width: 400px; border: 1px solid #27272a; background: #111114; border-radius: 20px; padding: 28px 24px; box-shadow: 0 24px 60px rgba(0,0,0,0.45); }
+    .badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: rgba(16,185,129,0.12); border: 1px solid rgba(16,185,129,0.3); color: #6ee7b7; font-size: 11px; font-weight: 600; margin-bottom: 14px; }
+    h1 { font-size: 19px; font-weight: 700; margin: 0 0 8px; letter-spacing: -0.02em; color: #fafafa; }
+    p { font-size: 13px; color: #a1a1aa; margin: 0 0 18px; line-height: 1.5; }
+    label { display: block; font-size: 11.5px; color: #d4d4d8; margin-bottom: 6px; font-weight: 500; }
+    input { width: 100%; padding: 12px 14px; border-radius: 12px; border: 1px solid #27272a; background: #09090b; color: #fafafa; font-size: 14px; outline: none; margin-bottom: 12px; }
+    input:focus { border-color: rgba(16,185,129,0.65); }
+    button { width: 100%; padding: 13px 16px; border: 0; border-radius: 12px; background: #10b981; color: #09090b; font-size: 14px; font-weight: 700; cursor: pointer; }
+    button:disabled { opacity: 0.6; cursor: wait; }
+    .err { display: none; margin: 0 0 12px; padding: 9px 12px; border-radius: 10px; background: rgba(244,63,94,0.12); border: 1px solid rgba(244,63,94,0.3); color: #fda4af; font-size: 12px; }
+    .skip { display: block; text-align: center; margin-top: 14px; font-size: 12px; color: #71717a; text-decoration: none; }
+    .skip:hover { color: #d4d4d8; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">Acesso verificado</div>
+    <h1>Confirme seu WhatsApp</h1>
+    <p>Informe seu número para liberar o acesso e receber suporte caso precise de ajuda no pagamento.</p>
+    <form id="f">
+      <div id="err" class="err"></div>
+      <label for="phone">Seu WhatsApp com DDD</label>
+      <input id="phone" name="phone" type="tel" inputmode="tel" placeholder="(11) 99999-9999" required />
+      <label for="name">Seu nome (opcional)</label>
+      <input id="name" name="name" type="text" placeholder="Como podemos te chamar?" />
+      <button id="btn" type="submit">Continuar para o pagamento</button>
+    </form>
+    <a class="skip" href="${skipHref}">Ir direto sem informar</a>
+  </div>
+  <script>
+    const f = document.getElementById('f');
+    const btn = document.getElementById('btn');
+    const err = document.getElementById('err');
+    f.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      err.style.display = 'none';
+      const phone = document.getElementById('phone').value.trim();
+      const name = document.getElementById('name').value.trim();
+      btn.disabled = true;
+      btn.textContent = 'Abrindo...';
+      try {
+        const res = await fetch('/l/${safeCode}/confirm', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+          body: JSON.stringify({ phone, name })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Verifique seu número.');
+        window.location.href = data.redirectUrl;
+      } catch (ex) {
+        err.textContent = ex.message || 'Erro ao confirmar número.';
+        err.style.display = 'block';
+        btn.disabled = false;
+        btn.textContent = 'Continuar para o pagamento';
+      }
+    });
+  </script>
+</body>
+</html>`);
+    }
+
+    if (!isBot) {
       void prisma.shortLink
         .update({
           where: { code: cleanCode },
@@ -68,12 +154,125 @@ export async function redirectorRoutes(app: FastifyInstance) {
           f: link.funnelId || undefined,
           e: link.executionId || undefined,
         },
-        { userAgent, ipAddress: request.ip },
+        {
+          userAgent,
+          ipAddress: request.ip,
+          projectId: link.projectId,
+          campaignId,
+          groupId,
+          groupName,
+          shortCode: cleanCode,
+        },
       ).catch(() => {});
     }
 
     return reply.redirect(link.url, 302);
   });
+
+  app.post(
+    '/l/:code/confirm',
+    { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
+    async (request, reply) => {
+      reply.header('Cache-Control', 'no-store');
+      const { code } = request.params as { code: string };
+      const cleanCode = String(code || '').trim();
+      if (!isValidShortCode(cleanCode)) {
+        return reply.code(404).send({ error: 'Link inválido ou expirado.' });
+      }
+
+      const link = await prisma.shortLink.findUnique({ where: { code: cleanCode } });
+      if (!link || !isSafeRedirectDestination(link.url)) {
+        return reply.code(404).send({ error: 'Link inválido ou expirado.' });
+      }
+
+      const body = (request.body || {}) as { phone?: unknown; name?: unknown };
+      const rawPhone = String(body.phone || '').replace(/\D/g, '');
+      if (rawPhone.length < 10 || rawPhone.length > 15) {
+        return reply.code(400).send({ error: 'Informe um número de WhatsApp válido com DDD.' });
+      }
+      const { findContactByBrPhone, normalizeBrPhone } = await import('../../lib/phone-utils.js');
+      const normPhone = normalizeBrPhone(rawPhone);
+      const cleanName = typeof body.name === 'string' ? body.name.trim().slice(0, 80) : undefined;
+
+      const linkMeta =
+        link.metadata && typeof link.metadata === 'object' && !Array.isArray(link.metadata)
+          ? (link.metadata as Record<string, unknown>)
+          : {};
+      const campaignId = typeof linkMeta.campaignId === 'string' ? linkMeta.campaignId : undefined;
+      const groupId = typeof linkMeta.groupId === 'string' ? linkMeta.groupId : undefined;
+      const groupName = typeof linkMeta.groupName === 'string' ? linkMeta.groupName : undefined;
+      const userAgent =
+        typeof request.headers['user-agent'] === 'string' ? request.headers['user-agent'] : undefined;
+
+      await prisma.shortLink
+        .update({
+          where: { code: cleanCode },
+          data: { clickCount: { increment: 1 }, lastClickAt: new Date() },
+        })
+        .catch(() => {});
+
+      const existing = await findContactByBrPhone(normPhone);
+      // MUST-16 + Contact.phone @unique safety: NEVER overwrite/trigger across different projects
+      if (existing && link.projectId && existing.projectId && existing.projectId !== link.projectId) {
+        void recordTrackedLinkClick(
+          { u: link.url, l: link.label || undefined },
+          {
+            userAgent,
+            ipAddress: request.ip,
+            projectId: link.projectId,
+            campaignId,
+            groupId,
+            groupName,
+            shortCode: cleanCode,
+          },
+        ).catch(() => {});
+        return reply.code(200).send({ redirectUrl: link.url });
+      }
+
+      const contact = existing
+        ? await prisma.contact.update({
+            where: { id: existing.id },
+            data: {
+              ...(cleanName && !existing.name ? { name: cleanName } : {}),
+              lastEventAt: new Date(),
+            },
+          })
+        : await prisma.contact.create({
+            data: {
+              projectId: link.projectId ?? undefined,
+              phone: normPhone,
+              name: cleanName || undefined,
+              origin: 'group_checkout_link',
+              lastEventAt: new Date(),
+            },
+          });
+
+      await recordTrackedLinkClick(
+        {
+          u: link.url,
+          c: contact.id,
+          l: link.label || undefined,
+          f: link.funnelId || undefined,
+          e: link.executionId || undefined,
+        },
+        {
+          userAgent,
+          ipAddress: request.ip,
+          projectId: link.projectId ?? contact.projectId,
+          campaignId,
+          groupId,
+          groupName,
+          shortCode: cleanCode,
+        },
+      ).catch(() => {});
+
+      const accept = String(request.headers.accept || '');
+      if (accept.includes('application/json')) {
+        return reply.code(200).send({ redirectUrl: link.url });
+      }
+      return reply.redirect(link.url, 302);
+    },
+  );
 
   app.get('/api/track-link', async (request, reply) => {
     reply.header('Cache-Control', 'no-store');

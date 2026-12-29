@@ -217,3 +217,46 @@ describe('getScheduleTrafficCounts', () => {
     );
   });
 });
+
+import {
+  extractTrackableUrls,
+  normalizeAudioToPtt,
+  shouldRewriteUrlForTracking,
+} from './scheduler-enhancements.js';
+
+describe('MUST-18 audio -> ptt & safe group URL tracking', () => {
+  it('always coerces audio to ptt in normalizeAudioToPtt and normalizeScheduleBlocks', () => {
+    assert.equal(normalizeAudioToPtt('audio'), 'ptt');
+    assert.equal(normalizeAudioToPtt('ptt'), 'ptt');
+    assert.equal(normalizeAudioToPtt('image'), 'image');
+
+    const blocks = normalizeScheduleBlocks({
+      blocks: [{ type: 'audio', fileUrl: '/api/uploads/voice.ogg' }],
+    });
+    assert.equal(blocks[0].type, 'ptt');
+
+    const legacy = normalizeScheduleBlocks({
+      messageType: 'audio',
+      fileUrl: '/api/uploads/voice.ogg',
+    });
+    assert.equal(legacy[0].type, 'ptt');
+  });
+
+  it('prevents double-shortening and skips internal/WhatsApp links', () => {
+    const own = 'https://zap.fluxohub.tech';
+    assert.equal(shouldRewriteUrlForTracking('https://pay.hotmart.com/X123', own), true);
+    assert.equal(shouldRewriteUrlForTracking('https://zap.fluxohub.tech/l/AbC1234', own), false);
+    assert.equal(shouldRewriteUrlForTracking('https://zap.fluxohub.tech/g/meu-grupo', own), false);
+    assert.equal(shouldRewriteUrlForTracking('https://zap.fluxohub.tech/p/pesquisa', own), false);
+    assert.equal(shouldRewriteUrlForTracking('https://chat.whatsapp.com/ABC123', own), false);
+    assert.equal(shouldRewriteUrlForTracking('https://wa.me/5511999999999', own), false);
+    assert.equal(shouldRewriteUrlForTracking('https://other.site/l/abc1234', own), false);
+    assert.equal(shouldRewriteUrlForTracking('javascript:alert(1)', own), false);
+
+    const urls = extractTrackableUrls(
+      'Garanta aqui: https://pay.hotmart.com/X123! Grupo: https://zap.fluxohub.tech/g/vip e https://wa.me/5511999999999.',
+      own,
+    );
+    assert.deepEqual(urls, ['https://pay.hotmart.com/X123']);
+  });
+});

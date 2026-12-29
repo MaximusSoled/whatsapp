@@ -29,6 +29,7 @@ interface CampaignSettingsDrawerProps {
   initialSection?: 'link' | 'autoscale' | 'bridge' | 'guardian';
   campaign: CampaignDetail;
   instances?: InstanceOption[];
+  availableCampaigns?: Array<{ id: string; name: string }>;
   linkedFunnels: FunnelOption[];
   availableFunnels: FunnelOption[];
   onClose: () => void;
@@ -119,6 +120,7 @@ export function CampaignSettingsDrawer({
   initialSection = 'link',
   campaign,
   instances = [],
+  availableCampaigns = [],
   linkedFunnels,
   availableFunnels,
   onClose,
@@ -161,6 +163,12 @@ export function CampaignSettingsDrawer({
   const [adminPhones, setAdminPhones] = useState<string[]>(
     campaign.autoProvisionConfig?.adminPhones || [],
   );
+  const [postPurchaseInviteCampaignId, setPostPurchaseInviteCampaignId] = useState(
+    campaign.autoProvisionConfig?.postPurchaseInviteCampaignId || '',
+  );
+  const [postPurchaseInviteText, setPostPurchaseInviteText] = useState(
+    campaign.autoProvisionConfig?.postPurchaseInviteText || '',
+  );
 
   // Guardian & 1x1 bridge
   const [antiSpam, setAntiSpam] = useState(campaign.antiSpamEnabled);
@@ -198,6 +206,10 @@ export function CampaignSettingsDrawer({
     setAnnounceOnlyAdmins(campaign.autoProvisionConfig?.announceOnlyAdmins ?? true);
     setBackupInstanceIds(campaign.autoProvisionConfig?.backupInstanceIds || []);
     setAdminPhones(campaign.autoProvisionConfig?.adminPhones || []);
+    setPostPurchaseInviteCampaignId(
+      campaign.autoProvisionConfig?.postPurchaseInviteCampaignId || '',
+    );
+    setPostPurchaseInviteText(campaign.autoProvisionConfig?.postPurchaseInviteText || '');
     setAntiSpam(campaign.antiSpamEnabled);
     setWelcomeMessage(campaign.welcomeMessage || '');
     setGoodbyeMessage(campaign.goodbyeMessage || '');
@@ -266,6 +278,8 @@ export function CampaignSettingsDrawer({
               announceOnlyAdmins,
               backupInstanceIds: safeBackupIds,
               adminPhones,
+              postPurchaseInviteCampaignId: postPurchaseInviteCampaignId || null,
+              postPurchaseInviteText: postPurchaseInviteText.trim() || null,
             },
           }),
         }),
@@ -848,6 +862,40 @@ export function CampaignSettingsDrawer({
                       ))}
                   </select>
                 </div>
+              </div>
+
+              <div className="space-y-3 rounded-xl border border-zinc-800 bg-[#111114] p-4">
+                <div>
+                  <p className="text-xs font-semibold text-sky-400">
+                    Após compra aprovada: convidar para grupo de alunas (opcional)
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-zinc-500">
+                    Envia no privado o convite de outro grupo deste mesmo cliente usando o número principal.
+                  </p>
+                </div>
+                <select
+                  value={postPurchaseInviteCampaignId}
+                  onChange={(e) => setPostPurchaseInviteCampaignId(e.target.value)}
+                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
+                >
+                  <option value="">Não enviar convite automático</option>
+                  {availableCampaigns
+                    .filter((c) => c.id !== campaign.id)
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                </select>
+                {postPurchaseInviteCampaignId && (
+                  <textarea
+                    rows={3}
+                    value={postPurchaseInviteText}
+                    onChange={(e) => setPostPurchaseInviteText(e.target.value)}
+                    placeholder="Parabéns pela inscrição, {{primeiro_nome}}! Entre agora no grupo de alunas: {{link_grupo}}"
+                    className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600"
+                  />
+                )}
               </div>
 
               <Link href="/funnels" className="inline-flex text-xs font-medium text-sky-400 hover:underline">

@@ -33,11 +33,19 @@ interface FunnelStartInspectorProps {
   campaigns: Array<{ id: string; name: string }>;
   remoteGroups: Array<{ groupJid: string; name: string; memberCount: number }>;
   integrations: IntegrationSummaryItem[];
+  quietHoursEnabled?: boolean;
+  quietStartHour?: number;
+  quietEndHour?: number;
   onChangeTriggerType: (nextType: string) => void;
   onChangeTriggerKey: (nextKey: string, targetLabel?: string) => void;
   onChangePriority: (nextPriority: number) => void;
   onChangeProductFilter: (nextFilter: string) => void;
   onChangeCampaignId: (nextCampaignId: string | null) => void;
+  onChangeQuietHours?: (patch: {
+    quietHoursEnabled?: boolean;
+    quietStartHour?: number;
+    quietEndHour?: number;
+  }) => void;
 }
 
 export function FunnelStartInspector({
@@ -50,11 +58,15 @@ export function FunnelStartInspector({
   campaigns,
   remoteGroups,
   integrations,
+  quietHoursEnabled = false,
+  quietStartHour = 8,
+  quietEndHour = 21,
   onChangeTriggerType,
   onChangeTriggerKey,
   onChangePriority,
   onChangeProductFilter,
   onChangeCampaignId,
+  onChangeQuietHours,
 }: FunnelStartInspectorProps) {
   const activeMeta = TRIGGER_MAP.get(triggerType) || TRIGGER_CATALOG[0];
   const [activeCategory, setActiveCategory] = useState<TriggerCategory>(activeMeta.category);
@@ -435,6 +447,61 @@ export function FunnelStartInspector({
           </div>
         )}
       </div>
+
+      {/* Optional Allowed Sending Hours (quietHours) */}
+      {onChangeQuietHours && (
+        <div className="space-y-2.5 rounded-xl border border-zinc-800/80 bg-[#09090b] p-3">
+          <label className="flex cursor-pointer items-center justify-between gap-2 text-[11px] font-medium text-zinc-200">
+            <span>Horário permitido para envio</span>
+            <input
+              type="checkbox"
+              checked={quietHoursEnabled}
+              onChange={(e) =>
+                onChangeQuietHours({
+                  quietHoursEnabled: e.target.checked,
+                  quietStartHour,
+                  quietEndHour,
+                })
+              }
+              className="h-4 w-4 accent-emerald-500"
+            />
+          </label>
+          <p className="text-[10px] leading-snug text-zinc-500">
+            Evita enviar mensagens de recuperação de madrugada (horário de Brasília).
+          </p>
+          {quietHoursEnabled && (
+            <div className="flex items-center gap-2 pt-0.5 text-[11px] text-zinc-300">
+              <span>De</span>
+              <input
+                type="number"
+                min={0}
+                max={23}
+                value={quietStartHour}
+                onChange={(e) =>
+                  onChangeQuietHours({
+                    quietStartHour: Math.max(0, Math.min(23, Number(e.target.value) || 0)),
+                  })
+                }
+                className="w-14 rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1 text-center font-mono text-xs text-zinc-100"
+              />
+              <span>h até</span>
+              <input
+                type="number"
+                min={0}
+                max={23}
+                value={quietEndHour}
+                onChange={(e) =>
+                  onChangeQuietHours({
+                    quietEndHour: Math.max(0, Math.min(23, Number(e.target.value) || 0)),
+                  })
+                }
+                className="w-14 rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1 text-center font-mono text-xs text-zinc-100"
+              />
+              <span>h</span>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Collapsible Direct Per-Funnel Webhook */}
       {funnelWebhookUrl && (

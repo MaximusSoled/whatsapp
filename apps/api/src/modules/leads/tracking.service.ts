@@ -270,7 +270,10 @@ export async function trackLeadEvent(input: TrackEventInput) {
   });
 
   // Update dynamic Lead Score 360° automatically for meaningful lifecycle events
-  const scoreDelta = EVENT_SCORE_DELTAS[input.eventType];
+  // Buyers leaving a free launch group must NOT be penalized with -10 pts
+  const isBuyerLeave =
+    input.eventType === 'group_leave' && enrichedMetadata.isBuyer === true;
+  const scoreDelta = isBuyerLeave ? 0 : EVENT_SCORE_DELTAS[input.eventType];
   if (contactId && scoreDelta) {
     const bucket = ['purchase_approved', 'purchase_refunded', 'pix_pending', 'boleto_pending', 'abandoned_cart'].includes(
       input.eventType,

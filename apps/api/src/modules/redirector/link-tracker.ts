@@ -141,14 +141,27 @@ export function isLinkPreviewBot(userAgent?: string): boolean {
   return PREVIEW_BOT_REGEX.test(userAgent);
 }
 
+export interface ShortLinkMetadata {
+  campaignId?: string;
+  groupId?: string;
+  groupName?: string;
+  requirePhoneConfirm?: boolean;
+  isGroupLink?: boolean;
+}
+
 /**
  * Creates a clean, permanent short tracked link (`/l/<7-char-base62>`) in PostgreSQL
- * so 365-day funnels send trustworthy URLs instead of long HMAC query strings.
+ * so 365-day funnels and group messages send trustworthy URLs instead of long HMAC query strings.
  * Falls back gracefully to stateless `signTrackedLinkUrl` if the database write fails.
  */
 export async function createShortTrackedLinkUrl(
   payload: TrackedLinkPayload,
-  opts?: { baseUrl?: string; secret?: string; projectId?: string | null },
+  opts?: {
+    baseUrl?: string;
+    secret?: string;
+    projectId?: string | null;
+    metadata?: ShortLinkMetadata;
+  },
 ): Promise<string> {
   const cleanUrl = payload.u.trim();
   if (!isSafeRedirectDestination(cleanUrl)) {
@@ -156,6 +169,8 @@ export async function createShortTrackedLinkUrl(
   }
   const baseUrl = (opts?.baseUrl || getTrackedLinkBaseUrl()).replace(/\/+$/, '');
   const label = payload.l ? payload.l.trim().slice(0, 80) : null;
+  const metaObj =
+    opts?.metadata && Object.keys(opts.metadata).length > 0 ? opts.metadata : undefined;
 
   for (let attempt = 0; attempt < 5; attempt++) {
     const code = generateShortCode(7);
@@ -169,6 +184,7 @@ export async function createShortTrackedLinkUrl(
           label,
           funnelId: payload.f || null,
           executionId: payload.e || null,
+          ...(metaObj ? { metadata: metaObj as unknown as Prisma.InputJsonValue } : {}),
         },
       });
       return `${baseUrl}/l/${code}`;
@@ -181,6 +197,61 @@ export async function createShortTrackedLinkUrl(
   }
 
   return signTrackedLinkUrl(payload, opts);
+}
+
+/**
+ * Rewrites external http(s) links inside a group message through `/l/:code`
+ * so clicks are counted per group without double-shortening internal `/l/`, `/g/`, `/p/` links.
+ */
+export async function rewriteMessageUrlsWithTrackedLinks(
+  text: string,
+  opts: {
+    projectId?: string | null;
+    campaignId: string;
+    groupId: string;
+    groupName: string;
+    labelPrefix?: string;
+    requirePhoneConfirm?: boolean;
+    baseUrl?: string;
+  },
+): Promise<string> {
+  if (!text || !text.includes('http')) return text;
+  const { extractTrackableUrls } = await import('../campaigns/scheduler-enhancements.js');
+  const baseUrl = (opts.baseUrl || getTrackedLinkBaseUrl()).replace(/\/+$/, '');
+  const urls = extractTrackableUrls(text, baseUrl);
+  if (urls.length === 0) return text;
+
+  let output = text;
+  for (const originalUrl of urls) {
+    let hostLabel = 'checkout';
+    try {
+      hostLabel = new URL(originalUrl).hostname.replace(/^www\./i, '');
+    } catch {
+      // keep default
+    }
+    const label = opts.labelPrefix
+      ? `${opts.labelPrefix} · ${hostLabel}`.slice(0, 80)
+      : `Grupo · ${hostLabel}`.slice(0, 80);
+
+    const shortUrl = await createShortTrackedLinkUrl(
+      { u: originalUrl, l: label },
+      {
+        baseUrl,
+        projectId: opts.projectId ?? null,
+        metadata: {
+          campaignId: opts.campaignId,
+          groupId: opts.groupId,
+          groupName: opts.groupName,
+          isGroupLink: true,
+          ...(opts.requirePhoneConfirm ? { requirePhoneConfirm: true } : {}),
+        },
+      },
+    );
+    if (shortUrl !== originalUrl) {
+      output = output.split(originalUrl).join(shortUrl);
+    }
+  }
+  return output;
 }
 
 /**
@@ -218,19 +289,54 @@ export interface ClickedLinkRecord {
   url: string;
   at: string;
   funnelId?: string;
+  campaignId?: string;
+  groupId?: string;
 }
 
 export async function recordTrackedLinkClick(
   payload: TrackedLinkPayload,
-  meta?: { userAgent?: string; ipAddress?: string },
+  meta?: {
+    userAgent?: string;
+    ipAddress?: string;
+    projectId?: string | null;
+    campaignId?: string;
+    groupId?: string;
+    groupName?: string;
+    shortCode?: string;
+  },
 ): Promise<void> {
-  if (!payload.c) return;
   const label = payload.l || payload.u;
   const now = new Date();
 
+  // Record anonymous group click so campaign click-by-group metrics stay complete
+  if (!payload.c) {
+    if (meta?.campaignId) {
+      await prisma.leadEvent
+        .create({
+          data: {
+            contactId: null,
+            eventType: 'link_click',
+            title: `Clique no link${meta.groupName ? ` (${meta.groupName})` : ''}: ${label}`,
+            source: 'group_link',
+            url: payload.u,
+            metadata: {
+              linkLabel: label,
+              campaignId: meta.campaignId,
+              ...(meta.groupId ? { groupId: meta.groupId } : {}),
+              ...(meta.groupName ? { groupName: meta.groupName } : {}),
+              ...(meta.shortCode ? { shortCode: meta.shortCode } : {}),
+              ...(meta.userAgent ? { userAgent: meta.userAgent.slice(0, 200) } : {}),
+            } as unknown as Prisma.InputJsonValue,
+          },
+        })
+        .catch(() => {});
+    }
+    return;
+  }
+
   const contact = await prisma.contact.findUnique({
     where: { id: payload.c },
-    select: { id: true, customFields: true },
+    select: { id: true, projectId: true, customFields: true },
   });
   if (!contact) return;
 
@@ -248,6 +354,8 @@ export async function recordTrackedLinkClick(
       url: payload.u,
       at: now.toISOString(),
       ...(payload.f ? { funnelId: payload.f } : {}),
+      ...(meta?.campaignId ? { campaignId: meta.campaignId } : {}),
+      ...(meta?.groupId ? { groupId: meta.groupId } : {}),
     },
     ...existingClicks,
   ].slice(0, 50);
@@ -271,17 +379,24 @@ export async function recordTrackedLinkClick(
       contactId: contact.id,
       eventType: 'link_click',
       title: `Clicou no link: ${label}`,
-      source: 'funnel_link',
+      source: meta?.campaignId ? 'group_link' : 'funnel_link',
       url: payload.u,
       metadata: {
         linkLabel: label,
         ...(payload.f ? { funnelId: payload.f } : {}),
         ...(payload.e ? { executionId: payload.e } : {}),
+        ...(meta?.campaignId ? { campaignId: meta.campaignId } : {}),
+        ...(meta?.groupId ? { groupId: meta.groupId } : {}),
+        ...(meta?.groupName ? { groupName: meta.groupName } : {}),
+        ...(meta?.shortCode ? { shortCode: meta.shortCode } : {}),
         ...(meta?.userAgent ? { userAgent: meta.userAgent.slice(0, 200) } : {}),
       } as unknown as Prisma.InputJsonValue,
     },
   });
 
   const { triggerFunnelsByEvent } = await import('../funnels/funnel-engine.js');
-  await triggerFunnelsByEvent('link_clicked', contact.id, label).catch(() => {});
+  await triggerFunnelsByEvent('link_clicked', contact.id, label, 0, {
+    projectId: meta?.projectId ?? contact.projectId ?? undefined,
+    campaignId: meta?.campaignId,
+  }).catch(() => {});
 }

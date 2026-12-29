@@ -453,21 +453,69 @@ export async function startFunnelExecution(
 }
 
 /**
+ * Pure helper: computes extra delay (ms) if `now` falls outside an allowed BRT window
+ * `[startHour, endHour)`. Supports overnight quiet hours (e.g. start=8, end=21 -> quiet 21:00..07:59).
+ */
+export function computeQuietHoursDelayMs(
+  startHour: number,
+  endHour: number,
+  now = new Date(),
+  tzOffsetHours = -3,
+): number {
+  const s = Math.max(0, Math.min(23, Math.floor(startHour)));
+  const e = Math.max(0, Math.min(23, Math.floor(endHour)));
+  if (s === e) return 0;
+
+  const localNow = new Date(now.getTime() + tzOffsetHours * 3600_000);
+  const curHour = localNow.getUTCHours();
+  const curMin = localNow.getUTCMinutes();
+  const curSec = localNow.getUTCSeconds();
+  const curTotalSec = curHour * 3600 + curMin * 60 + curSec;
+  const startTotalSec = s * 3600;
+  const endTotalSec = e * 3600;
+
+  const insideAllowed =
+    s < e
+      ? curTotalSec >= startTotalSec && curTotalSec < endTotalSec
+      : curTotalSec >= startTotalSec || curTotalSec < endTotalSec;
+
+  if (insideAllowed) return 0;
+
+  let waitSec = startTotalSec - curTotalSec;
+  if (waitSec <= 0) waitSec += 24 * 3600;
+  return Math.max(60_000, waitSec * 1000);
+}
+
+/**
  * Fires active funnels matching a CRM lifecycle trigger (e.g. `tag_added`, `stage_changed`,
- * `survey_completed`, `lead_score_threshold`) with anti-loop depth limiting and deduplication.
+ * `survey_completed`, `lead_score_threshold`, `link_clicked`, `group_poll_vote`)
+ * strictly scoped to the contact/event's `projectId` (MUST-16) and optional `campaignId`.
  */
 export async function triggerFunnelsByEvent(
   triggerType: string,
   contactId: string,
   matchKey?: string,
   depth = 0,
+  scope?: { projectId?: string | null; campaignId?: string | null },
 ): Promise<number> {
   if (depth >= 4) return 0;
 
+  let scopedProjectId = scope?.projectId ?? null;
+  if (!scopedProjectId) {
+    const contact = await prisma.contact
+      .findUnique({ where: { id: contactId }, select: { projectId: true } })
+      .catch(() => null);
+    scopedProjectId = contact?.projectId ?? null;
+  }
+
   const funnels = await prisma.funnel.findMany({
-    where: { active: true, triggerType },
+    where: {
+      active: true,
+      triggerType,
+      ...(scopedProjectId ? { projectId: scopedProjectId } : {}),
+    },
     orderBy: [{ priority: 'asc' }, { updatedAt: 'desc' }],
-    select: { id: true, triggerKey: true },
+    select: { id: true, triggerKey: true, campaignId: true },
   });
 
   if (funnels.length === 0) return 0;
@@ -476,13 +524,18 @@ export async function triggerFunnelsByEvent(
   const dedupeWindowMs =
     triggerType === 'lead_score_threshold'
       ? 7 * 24 * 3600_000
-      : triggerType === 'link_clicked'
+      : triggerType === 'link_clicked' || triggerType === 'group_poll_vote'
         ? 60_000
         : 30_000;
   const dedupeSince = new Date(Date.now() - dedupeWindowMs);
   let triggered = 0;
 
   for (const funnel of funnels) {
+    // If the funnel is pinned to a specific campaign, only fire for events from that campaign
+    if (funnel.campaignId && scope?.campaignId && funnel.campaignId !== scope.campaignId) {
+      continue;
+    }
+
     const rawKey = (funnel.triggerKey || '').trim().toLowerCase();
     if (rawKey) {
       if (triggerType === 'lead_score_threshold') {
@@ -795,6 +848,25 @@ export async function stepFunnelExecution(
   if (currentNode.type === 'end') {
     await completeFunnelExecution(execution);
     return;
+  }
+
+  // Optional quiet hours configured on the funnel's `start` node (disabled by default)
+  const OUTBOUND_NODE_TYPES = new Set(['content', 'message', 'audio', 'menu', 'group_action']);
+  if (OUTBOUND_NODE_TYPES.has(currentNode.type)) {
+    const startNode = nodes.find((n) => n.type === 'start');
+    if (startNode?.data?.quietHoursEnabled) {
+      const qStart = Number(startNode.data.quietStartHour ?? 8);
+      const qEnd = Number(startNode.data.quietEndHour ?? 21);
+      const deferMs = computeQuietHoursDelayMs(qStart, qEnd, new Date(), -3);
+      if (deferMs > 0) {
+        await prisma.funnelExecution.update({
+          where: { id: execution.id },
+          data: { status: 'waiting_delay', currentNodeId: currentNode.id },
+        });
+        await funnelQueue.add('step-funnel', { executionId: execution.id }, { delay: deferMs });
+        return;
+      }
+    }
   }
 
   if (currentNode.type === 'content' && instance) {
@@ -1274,12 +1346,18 @@ export async function stepFunnelExecution(
   } else if (currentNode.type === 'group_action') {
     const campaignId = String(currentNode.data.campaignId || '').trim();
     const campaign = campaignId
-      ? await prisma.campaign.findUnique({
-          where: { id: campaignId },
+      ? await prisma.campaign.findFirst({
+          where: {
+            id: campaignId,
+            ...(execution.funnel.projectId ? { projectId: execution.funnel.projectId } : {}),
+          },
           include: { instance: true, groups: { orderBy: { sortOrder: 'asc' } } },
         })
       : await prisma.campaign.findFirst({
-          where: { status: 'active' },
+          where: {
+            status: 'active',
+            ...(execution.funnel.projectId ? { projectId: execution.funnel.projectId } : {}),
+          },
           include: { instance: true, groups: { orderBy: { sortOrder: 'asc' } } },
           orderBy: { createdAt: 'desc' },
         });
@@ -1290,10 +1368,11 @@ export async function stepFunnelExecution(
       const { renderMessageTemplate } = await import('../../lib/text-utils.js');
       const text = renderMessageTemplate(String(currentNode.data.text || ''), templateVars);
       const mediaUrl = String(currentNode.data.fileUrl || '').trim();
-      const mediaType = String(currentNode.data.mediaType || 'image') as
+      const rawMediaType = String(currentNode.data.mediaType || 'image');
+      // MUST-18: every audio is always sent as a native voice note (ptt)
+      const mediaType = (rawMediaType === 'audio' ? 'ptt' : rawMediaType) as
         | 'image'
         | 'video'
-        | 'audio'
         | 'ptt'
         | 'document';
 

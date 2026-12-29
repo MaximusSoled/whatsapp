@@ -9,11 +9,13 @@ import {
   ArrowUp,
   Calendar,
   CheckCircle2,
+  ChevronsUpDown,
   ClipboardList,
   Clock,
   Columns3,
   Copy,
   FileText,
+  GitBranch,
   Image as ImageIcon,
   Layers,
   List,
@@ -36,6 +38,8 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
+import { ObsidianSelect } from '@/components/ui/ObsidianSelect';
+import { CampaignFlowCanvas } from './CampaignFlowCanvas';
 import { MediaUploadField } from './MediaUploadField';
 import { WhatsAppPreview } from './WhatsAppPreview';
 import type { CampaignDetail, ScheduleBlock, ScheduleItem } from './types';
@@ -205,7 +209,7 @@ export function CampaignSchedulerTab({
   // Timeline filter & details
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'done' | 'failed'>('all');
   const [phaseFilter, setPhaseFilter] = useState<string>('all');
-  const [viewMode, setViewMode] = useState<'list' | 'lanes'>('list');
+  const [viewMode, setViewMode] = useState<'list' | 'lanes' | 'flow'>('list');
   const [expandedReportId, setExpandedReportId] = useState<string | null>(null);
 
   // Bulk JSON sequence import modal
@@ -232,6 +236,9 @@ export function CampaignSchedulerTab({
   );
   const [hasExpiresAt, setHasExpiresAt] = useState(false);
   const [expiresAt, setExpiresAt] = useState('');
+  const [autoTrackLinks, setAutoTrackLinks] = useState(true);
+  const [requirePhoneConfirm, setRequirePhoneConfirm] = useState(false);
+  const [textHeights, setTextHeights] = useState<Record<string, number>>({});
   const [recurrenceRule, setRecurrenceRule] = useState<'none' | 'daily' | 'weekdays' | 'weekly'>('none');
   const [submitting, setSubmitting] = useState(false);
   const [headerBusy, setHeaderBusy] = useState<'duplicate' | 'retry' | null>(null);
@@ -317,6 +324,8 @@ export function CampaignSchedulerTab({
     setScheduledFor(toLocalDatetimeInput(new Date(Date.now() + 60 * 60 * 1000)));
     setHasExpiresAt(false);
     setExpiresAt('');
+    setAutoTrackLinks(true);
+    setRequirePhoneConfirm(false);
     setRecurrenceRule('none');
     setComposerOpen(true);
   }
@@ -407,6 +416,8 @@ export function CampaignSchedulerTab({
       setHasExpiresAt(false);
       setExpiresAt('');
     }
+    setAutoTrackLinks(s.payload?.autoTrackLinks !== false);
+    setRequirePhoneConfirm(Boolean(s.payload?.requirePhoneConfirm));
     setRecurrenceRule(
       s.recurrenceRule === 'daily' ||
         s.recurrenceRule === 'weekdays' ||
@@ -545,6 +556,9 @@ export function CampaignSchedulerTab({
         (sendMode === 'schedule' || editingId) && hasExpiresAt && expiresAt
           ? new Date(expiresAt).toISOString()
           : null,
+      autoTrackLinks: actionType === 'send_message' ? autoTrackLinks : undefined,
+      requirePhoneConfirm:
+        actionType === 'send_message' && autoTrackLinks ? requirePhoneConfirm : undefined,
       blocks:
         actionType === 'send_message' && sanitizedBlocks.length > 1 ? sanitizedBlocks : undefined,
     };
@@ -892,19 +906,20 @@ export function CampaignSchedulerTab({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <select
+          <ObsidianSelect
+            compact
+            className="min-w-[155px]"
+            ariaLabel="Filtrar por fase"
             value={phaseFilter}
-            onChange={(e) => setPhaseFilter(e.target.value)}
-            aria-label="Filtrar por fase"
-            className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-[11px] text-zinc-200 focus:border-emerald-500/60 focus:outline-none"
-          >
-            <option value="all">Todas as fases</option>
-            {PHASE_TAG_OPTIONS.filter((o) => o.value).map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
+            onChange={setPhaseFilter}
+            options={[
+              { value: 'all', label: 'Todas as fases' },
+              ...PHASE_TAG_OPTIONS.filter((o) => o.value).map((o) => ({
+                value: o.value,
+                label: o.label,
+              })),
+            ]}
+          />
           <div className="flex flex-wrap gap-1 rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-[11px]">
           {(
             [
@@ -936,7 +951,7 @@ export function CampaignSchedulerTab({
           ))}
           </div>
 
-          {/* Lista | Raias view toggle */}
+          {/* Lista | Raias | Fluxo view toggle */}
           <div
             className="inline-flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-[11px]"
             role="group"
@@ -966,14 +981,46 @@ export function CampaignSchedulerTab({
               <Columns3 className="h-3.5 w-3.5" />
               Raias
             </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('flow')}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition ${
+                viewMode === 'flow'
+                  ? 'bg-zinc-800 font-medium text-zinc-100'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <GitBranch className="h-3.5 w-3.5" />
+              Fluxo
+            </button>
           </div>
         </div>
       </div>
 
-      {/* Main Chronological Timeline / Raias */}
+      {/* Main Chronological Timeline / Raias / Fluxo */}
       <section className="overflow-hidden rounded-2xl border border-zinc-800/80 bg-[#111114]">
-        <div className="p-5">
-        {groupedSchedules.length === 0 ? (
+        <div className={viewMode === 'flow' ? 'p-3' : 'p-5'}>
+        {viewMode === 'flow' ? (
+          <CampaignFlowCanvas
+            campaign={campaign}
+            schedules={campaign.scheduledActions.filter((s) => {
+              const matchStatus = statusFilter === 'all' ? true : s.status === statusFilter;
+              const matchPhase =
+                phaseFilter === 'all' ? true : (s.payload?.phaseTag || '') === phaseFilter;
+              return matchStatus && matchPhase;
+            })}
+            onEdit={(item) => loadScheduleForEdit(item)}
+            onDuplicate={(item) => void handleScheduleAction(item.id, 'duplicate_day')}
+            onDelete={(item) => void handleScheduleAction(item.id, 'delete')}
+            onQuickCreate={(kind) => {
+              if (kind === 'update_meta') {
+                onOpenIdentityDrawer({ editing: null });
+              } else {
+                openNewMessage({ type: kind });
+              }
+            }}
+          />
+        ) : groupedSchedules.length === 0 ? (
           <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-zinc-800 bg-zinc-950/60 px-6 py-14 text-center">
             <Calendar className="h-8 w-8 text-zinc-600" />
             <h3 className="mt-3 text-sm font-semibold text-zinc-200">
@@ -1817,36 +1864,112 @@ export function CampaignSchedulerTab({
                                 <button type="button" onClick={() => insertTextToken('{Oi|Olá|Fala}', bIdx)} className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-emerald-400">+ Variação</button>
                               </div>
                             </div>
-                            <textarea
-                              ref={(el) => {
-                                textAreaRefs.current[blk.id] = el;
-                              }}
-                              rows={blk.type === 'text' ? (showFrame ? 3 : 5) : 3}
-                              value={blk.text}
-                              onFocus={() => setFocusedBlockIdx(bIdx)}
-                              onChange={(e) => updateBlock(bIdx, { text: e.target.value })}
-                              placeholder="{Oi|Olá}, pessoal! Hoje às 20h liberamos o link..."
-                              className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
-                            />
+                            <div className="space-y-1">
+                              <textarea
+                                ref={(el) => {
+                                  textAreaRefs.current[blk.id] = el;
+                                }}
+                                style={{
+                                  height: textHeights[blk.id] ? `${textHeights[blk.id]}px` : undefined,
+                                }}
+                                rows={blk.type === 'text' ? (showFrame ? 3 : 5) : 3}
+                                value={blk.text}
+                                onFocus={() => setFocusedBlockIdx(bIdx)}
+                                onChange={(e) => updateBlock(bIdx, { text: e.target.value })}
+                                placeholder="{Oi|Olá}, pessoal! Hoje às 20h liberamos o link..."
+                                className="min-h-[84px] max-h-[520px] w-full resize-none rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+                              />
+                              <div className="flex justify-center">
+                                <button
+                                  type="button"
+                                  title="Arraste para aumentar ou diminuir (duplo clique ajusta ao texto)"
+                                  aria-label="Redimensionar área de texto"
+                                  onDoubleClick={() => {
+                                    const el = textAreaRefs.current[blk.id];
+                                    if (!el) return;
+                                    const next = Math.max(84, Math.min(520, el.scrollHeight + 8));
+                                    setTextHeights((prev) => ({ ...prev, [blk.id]: next }));
+                                  }}
+                                  onPointerDown={(e) => {
+                                    e.preventDefault();
+                                    const startY = e.clientY;
+                                    const el = textAreaRefs.current[blk.id];
+                                    const startH =
+                                      textHeights[blk.id] || el?.getBoundingClientRect().height || 120;
+                                    const onMove = (ev: PointerEvent) => {
+                                      const next = Math.max(
+                                        84,
+                                        Math.min(520, Math.round(startH + (ev.clientY - startY))),
+                                      );
+                                      setTextHeights((prev) => ({ ...prev, [blk.id]: next }));
+                                    };
+                                    const onUp = () => {
+                                      window.removeEventListener('pointermove', onMove);
+                                      window.removeEventListener('pointerup', onUp);
+                                    };
+                                    window.addEventListener('pointermove', onMove);
+                                    window.addEventListener('pointerup', onUp);
+                                  }}
+                                  className="inline-flex h-5 cursor-ns-resize items-center justify-center rounded-full border border-zinc-800/80 bg-zinc-950 px-3 text-zinc-500 transition hover:border-emerald-500/40 hover:text-emerald-400"
+                                >
+                                  <ChevronsUpDown className="h-3 w-3" />
+                                </button>
+                              </div>
+                            </div>
                           </div>
 
                           {blk.type !== 'poll' && (
-                            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-200 transition hover:border-emerald-500/30">
-                              <div>
-                                <p className="font-medium text-zinc-100">
-                                  Marcar todos do grupo (<span className="text-emerald-400">@todos</span>)
-                                </p>
-                                <p className="text-[10.5px] text-zinc-500">
-                                  Usa notificação nativa de grupo compatível com celular e WhatsApp Web.
-                                </p>
-                              </div>
-                              <input
-                                type="checkbox"
-                                checked={blk.mentionAll}
-                                onChange={(e) => updateBlock(bIdx, { mentionAll: e.target.checked })}
-                                className="h-4 w-4 accent-emerald-500"
-                              />
-                            </label>
+                            <div className="space-y-2">
+                              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-200 transition hover:border-emerald-500/30">
+                                <div>
+                                  <p className="font-medium text-zinc-100">
+                                    Marcar todos do grupo (<span className="text-emerald-400">@todos</span>)
+                                  </p>
+                                  <p className="text-[10.5px] text-zinc-500">
+                                    Usa notificação nativa de grupo compatível com celular e WhatsApp Web.
+                                  </p>
+                                </div>
+                                <input
+                                  type="checkbox"
+                                  checked={blk.mentionAll}
+                                  onChange={(e) => updateBlock(bIdx, { mentionAll: e.target.checked })}
+                                  className="h-4 w-4 accent-emerald-500"
+                                />
+                              </label>
+
+                              {bIdx === 0 && (
+                                <div className="space-y-2 rounded-xl border border-zinc-800/90 bg-zinc-950 px-3 py-2.5 text-xs">
+                                  <label className="flex cursor-pointer items-center justify-between gap-3 text-zinc-200">
+                                    <div>
+                                      <p className="font-medium text-zinc-100">
+                                        Rastrear links de checkout por grupo
+                                      </p>
+                                      <p className="text-[10.5px] text-zinc-500">
+                                        Conta cliques de cada grupo automaticamente antes de abrir o destino.
+                                      </p>
+                                    </div>
+                                    <input
+                                      type="checkbox"
+                                      checked={autoTrackLinks}
+                                      onChange={(e) => setAutoTrackLinks(e.target.checked)}
+                                      className="h-4 w-4 accent-emerald-500"
+                                    />
+                                  </label>
+
+                                  {autoTrackLinks && (
+                                    <label className="flex cursor-pointer items-center justify-between gap-3 border-t border-zinc-800/70 pt-2 text-[11px] text-zinc-300">
+                                      <span>Pedir WhatsApp antes de abrir o checkout (identifica quem clicou)</span>
+                                      <input
+                                        type="checkbox"
+                                        checked={requirePhoneConfirm}
+                                        onChange={(e) => setRequirePhoneConfirm(e.target.checked)}
+                                        className="h-3.5 w-3.5 accent-emerald-500"
+                                      />
+                                    </label>
+                                  )}
+                                </div>
+                              )}
+                            </div>
                           )}
 
                           {blk.type === 'poll' && (
@@ -1991,7 +2114,7 @@ export function CampaignSchedulerTab({
                     </div>
                   </div>
                   <div>
-                    <label className="mb-1 block text-[11px] text-zinc-400">Anti-ban</label>
+                    <label className="mb-1 block text-[11px] text-zinc-400">Ritmo de envio</label>
                     <select
                       value={speed}
                       onChange={(e) => setSpeed(e.target.value as 'safe' | 'normal' | 'fast')}

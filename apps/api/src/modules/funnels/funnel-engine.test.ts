@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  computeQuietHoursDelayMs,
   computeSmartDelayMs,
   evaluateConditionNode,
   formatMenuFallbackText,
@@ -265,5 +266,20 @@ describe('FunnelEngine', () => {
     const formatted = formatMenuFallbackText('Escolha:', ['Comprar', 'Dúvidas']);
     assert.match(formatted, /1️⃣ Comprar/);
     assert.match(formatted, /2️⃣ Dúvidas/);
+  });
+
+  it('defers outbound steps during quiet hours and sends immediately inside allowed window', () => {
+    // 14:00 BRT = 17:00 UTC -> inside [08, 21) -> delay 0
+    assert.equal(computeQuietHoursDelayMs(8, 21, new Date('2026-12-28T17:00:00Z'), -3), 0);
+    // 23:00 BRT = 02:00 UTC next day -> waits 9h until 08:00 BRT
+    assert.equal(
+      computeQuietHoursDelayMs(8, 21, new Date('2026-12-29T02:00:00Z'), -3),
+      9 * 3600 * 1000,
+    );
+    // 06:30 BRT = 09:30 UTC -> waits 1h30m until 08:00 BRT
+    assert.equal(
+      computeQuietHoursDelayMs(8, 21, new Date('2026-12-28T09:30:00Z'), -3),
+      90 * 60 * 1000,
+    );
   });
 });
