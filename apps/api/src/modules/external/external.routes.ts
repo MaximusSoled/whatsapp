@@ -5,6 +5,7 @@ import { prisma } from '../../lib/prisma.js';
 import { isValidHttpUrl } from '../../lib/url-safety.js';
 import { getProvider } from '../../providers/provider.factory.js';
 import { EvolutionProvider } from '../../providers/evolution.provider.js';
+import { authenticate } from '../auth/auth.guard.js';
 import { extractRequestedProjectId, resolveOptionalProjectId } from '../projects/project-context.js';
 import { analyzeAzaGroups, getAzaTeamReport, runScheduledAzaMonitor } from './aza-monitor.service.js';
 import {
@@ -43,12 +44,14 @@ async function externalAuthenticate(request: FastifyRequest, reply: FastifyReply
   }
 
   try {
-    await request.jwtVerify();
+    await authenticate(request, reply);
     return;
   } catch {
-    return reply.code(401).send({
-      error: 'Unauthorized. Provide x-api-key (EXTERNAL_API_KEY) or a valid Bearer JWT from POST /api/auth/login.',
-    });
+    if (!reply.sent) {
+      return reply.code(401).send({
+        error: 'Unauthorized. Provide x-api-key (EXTERNAL_API_KEY) or a valid Bearer JWT from POST /api/auth/login.',
+      });
+    }
   }
 }
 

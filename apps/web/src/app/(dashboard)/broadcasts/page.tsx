@@ -471,6 +471,13 @@ export default function BroadcastsPage() {
       return;
     }
 
+    if (autoStart && !scheduledFor) {
+      const ok = window.confirm(
+        `Iniciar disparo imediato para ${contacts.length} contato(s) usando ${selectedInstances.length} chip(s)?`,
+      );
+      if (!ok) return;
+    }
+
     const audienceLabel = (() => {
       if (audienceTab === 'group') {
         const g = groups.find((x) => x.groupJid === selectedGroupJid);
@@ -535,6 +542,7 @@ export default function BroadcastsPage() {
 
       setName('');
       setGoalNote('');
+      setSelectedPhones({});
       await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao criar disparo');

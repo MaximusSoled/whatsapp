@@ -194,7 +194,7 @@ export function CampaignFlowCanvas({
   const hydratedRef = useRef(false);
   const skipNextSaveRef = useRef(true);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [syncStatus, setSyncStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [syncStatus, setSyncStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
 
   const [zoom, setZoom] = useState(0.86);
   const [pan, setPan] = useState<NodePos>({ x: 24, y: 20 });
@@ -362,8 +362,9 @@ export function CampaignFlowCanvas({
             onSynced?.();
           }
         })
-        .catch(() => {
-          setSyncStatus('idle');
+        .catch((err) => {
+          setSyncStatus('error');
+          console.error('Erro ao salvar estado do canvas:', err);
         });
     }, 650);
   }, [campaign.id, storageKey, positions, removedDefaultEdges, customEdges, notes, onSynced]);
@@ -988,10 +989,18 @@ export function CampaignFlowCanvas({
             <>
               <span
                 className={`px-1.5 text-[10px] font-medium ${
-                  syncStatus === 'saving' ? 'text-amber-300' : 'text-emerald-400/90'
+                  syncStatus === 'error'
+                    ? 'text-rose-400'
+                    : syncStatus === 'saving'
+                      ? 'text-amber-300'
+                      : 'text-emerald-400/90'
                 }`}
               >
-                {syncStatus === 'saving' ? 'Salvando...' : 'Salvo'}
+                {syncStatus === 'error'
+                  ? 'Erro ao salvar'
+                  : syncStatus === 'saving'
+                    ? 'Salvando...'
+                    : 'Salvo'}
               </span>
               <span className="mx-0.5 h-3.5 w-px bg-zinc-800" />
             </>

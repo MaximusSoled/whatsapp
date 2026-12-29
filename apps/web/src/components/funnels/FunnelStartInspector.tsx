@@ -400,7 +400,7 @@ export function FunnelStartInspector({
                     onChange={(e) => setSelectedQuickPlatform(e.target.value)}
                     className="rounded border border-zinc-800 bg-[#111113] px-2 py-0.5 text-[10.5px] text-zinc-200"
                   >
-                    {integrations.slice(0, 6).map((p) => (
+                    {integrations.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name}
                       </option>

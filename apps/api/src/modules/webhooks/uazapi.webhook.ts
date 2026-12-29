@@ -116,7 +116,11 @@ export async function uazapiWebhookRoutes(app: FastifyInstance) {
 
         const targetTrigger = isJoin ? 'group_join' : 'group_leave';
         const candidateFunnels = await prisma.funnel.findMany({
-          where: { active: true, triggerType: targetTrigger },
+          where: {
+            active: true,
+            triggerType: targetTrigger,
+            ...(registeredInstance.projectId ? { projectId: registeredInstance.projectId } : {}),
+          },
         });
         const matchingFunnels = candidateFunnels.filter(
           (f) =>
@@ -328,6 +332,7 @@ export async function uazapiWebhookRoutes(app: FastifyInstance) {
             where: {
               active: true,
               triggerType: { in: ['keyword', 'welcome', 'media_fallback', 'default_fallback'] },
+              ...(registeredInstance.projectId ? { projectId: registeredInstance.projectId } : {}),
             },
             orderBy: [{ priority: 'asc' }, { updatedAt: 'desc' }],
           });

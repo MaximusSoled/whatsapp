@@ -395,7 +395,26 @@ function classifyGenericEvent(rawEvent: string, paymentMethod?: string): Checkou
   ) {
     return 'subscription_canceled';
   }
-  if (ev.includes('abandon') || ev.includes('out_of_shopping_cart') || ev.includes('cart')) {
+  if (
+    ev.includes('expired') ||
+    ev.includes('expirado') ||
+    ev.includes('canceled') ||
+    ev.includes('cancelled') ||
+    ev.includes('cancelad') ||
+    ev.includes('refused') ||
+    ev.includes('recusad') ||
+    ev.includes('declined') ||
+    ev.includes('failed') ||
+    ev.includes('falh')
+  ) {
+    return 'unknown';
+  }
+  if (
+    ev.includes('abandon') ||
+    ev.includes('out_of_shopping_cart') ||
+    ev.includes('shopping_cart') ||
+    /(^|[^a-z])cart([^a-z]|$)/.test(ev)
+  ) {
     return 'abandoned_cart';
   }
   if (ev.includes('pix') && !ev.includes('paid') && !ev.includes('approv')) {
@@ -406,7 +425,8 @@ function classifyGenericEvent(rawEvent: string, paymentMethod?: string): Checkou
   }
   if (ev.includes('waiting_payment') || ev.includes('waiting') || ev.includes('delayed') || ev.includes('pending') || ev.includes('invoice.created') || ev.includes('invoice_open')) {
     if (pm.includes('boleto') || pm.includes('billet') || pm.includes('bank_slip')) return 'boleto_pending';
-    return 'pix_pending';
+    if (pm.includes('pix')) return 'pix_pending';
+    return 'unknown';
   }
   if (
     ev.includes('approv') ||
@@ -628,7 +648,8 @@ function normalizeHubla(body: Record<string, unknown>): NormalizedCheckoutEvent 
   const products = Array.isArray(ev.products) ? (ev.products as unknown[]) : [];
   const firstProd = asRecord(products[0]);
 
-  const rawEvent = firstNonEmpty(body.type, ev.status, body.event) || '';
+  const rawEvent =
+    firstNonEmpty(body.type, ev.status, typeof body.event === 'string' ? body.event : undefined) || '';
   const paymentMethod = normalizePaymentMethodLabel(
     firstNonEmpty(ev.paymentMethod, ev.payment_method),
   );

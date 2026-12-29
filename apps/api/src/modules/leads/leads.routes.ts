@@ -7,6 +7,19 @@ import { startFunnelExecution, triggerFunnelsByEvent } from '../funnels/funnel-e
 import { extractTrackingParams, trackLeadEvent } from './tracking.service.js';
 import { resolveRequestProject } from '../projects/project-context.js';
 
+const PUBLIC_TRACK_EVENT_TYPES = [
+  'page_view',
+  'view_content',
+  'scroll_depth',
+  'cta_click',
+  'video_play',
+  'video_progress',
+  'form_start',
+  'form_submit',
+  'checkout_click',
+  'custom_pixel',
+] as const;
+
 const trackEventSchema = z
   .object({
     phone: z.string().max(32).optional(),
@@ -16,7 +29,7 @@ const trackEventSchema = z
       .string()
       .regex(/^[a-zA-Z0-9_-]{8,64}$/)
       .optional(),
-    eventType: z.string().min(1).max(64).default('page_view'),
+    eventType: z.enum(PUBLIC_TRACK_EVENT_TYPES).default('page_view'),
     title: z.string().max(200).optional(),
     metadata: z.record(z.unknown()).optional(),
   })

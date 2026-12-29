@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -104,6 +104,21 @@ export function FunnelBlockInspector({
   const [recordingStepId, setRecordingStepId] = useState<string | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const textareaRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
+
+  useEffect(() => {
+    return () => {
+      const rec = mediaRecorderRef.current;
+      if (rec && rec.state !== 'inactive') {
+        try {
+          rec.stop();
+        } catch {
+          // ignore stop errors on unmount
+        }
+      }
+      rec?.stream?.getTracks().forEach((t) => t.stop());
+      mediaRecorderRef.current = null;
+    };
+  }, []);
   const [delayUnit, setDelayUnit] = useState<'s' | 'm' | 'h' | 'd'>(() => {
     const secs = Number(data.seconds || 300);
     if (secs >= 86400 && secs % 86400 === 0) return 'd';
@@ -1743,7 +1758,7 @@ export function FunnelBlockInspector({
 
                   {op.type === 'pause_bot' && (
                     <p className="text-[10.5px] leading-relaxed text-zinc-500">
-                      Pausa as respostas automáticas para que sua equipe assuma o atendimento.
+                      Pausa este fluxo para este lead (retome ou encerre em Monitoramento Ao Vivo).
                     </p>
                   )}
                 </div>

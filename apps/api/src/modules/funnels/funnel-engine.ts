@@ -152,9 +152,12 @@ export function evaluateConditionNode(
     }
 
     if (r.field === 'survey_completed') {
+      const hasResponses = Array.isArray(custom.surveyResponses)
+        ? custom.surveyResponses.length > 0
+        : Boolean(custom.surveyResponses);
       const completed = Boolean(
-        custom.surveyResponses ||
-          custom.lastSurveyAt ||
+        hasResponses ||
+          custom.surveyCompletedAt ||
           contact.tags.some((t) => t.toLowerCase().includes('pesquisa')),
       );
       return r.operator === 'is_false' ? !completed : completed;
@@ -699,10 +702,15 @@ export async function stepFunnelExecution(
     return;
   }
 
+  if (!execution.funnel.active) {
+    return;
+  }
+
+  const nextCtx: Record<string, unknown> = { ...rawCtx, stepCount: stepCount + 1 };
   await prisma.funnelExecution.update({
     where: { id: execution.id },
     data: {
-      context: { ...rawCtx, stepCount: stepCount + 1 },
+      context: nextCtx as object,
     },
   });
 
@@ -725,21 +733,26 @@ export async function stepFunnelExecution(
       await completeFunnelExecution(execution);
       return;
     }
-    await prisma.funnelExecution.update({
-      where: { id: execution.id },
+    await prisma.funnelExecution.updateMany({
+      where: { id: execution.id, status: 'waiting_reply' },
       data: { status: 'running', currentNodeId: timeoutNext },
     });
     await funnelQueue.add('step-funnel', { executionId: execution.id }, { delay: 500 });
     return;
   }
 
-  const ctx = asRecord(execution.context);
+  const ctx = nextCtx;
   const resolvedInstId = ctx.instanceId
     ? String(ctx.instanceId)
     : execution.funnel.instanceId || undefined;
   const instance = resolvedInstId
     ? await prisma.instance.findUnique({ where: { id: resolvedInstId } })
-    : await prisma.instance.findFirst({ where: { status: 'connected' } });
+    : await prisma.instance.findFirst({
+        where: {
+          status: 'connected',
+          ...(execution.funnel.projectId ? { projectId: execution.funnel.projectId } : {}),
+        },
+      });
 
   // Reply callback for wait_reply, message, menu, or content
   if (incomingReply !== undefined && execution.status === 'waiting_reply') {
@@ -1338,8 +1351,11 @@ export async function stepFunnelExecution(
           await Promise.all(others.map((o) => cancelFunnelExecutionJobs(o.id)));
         }
       } else if (op.type === 'remove_from_campaign_group' && val) {
-        const campaign = await prisma.campaign.findUnique({
-          where: { id: val },
+        const campaign = await prisma.campaign.findFirst({
+          where: {
+            id: val,
+            ...(execution.funnel.projectId ? { projectId: execution.funnel.projectId } : {}),
+          },
           include: { instance: true, groups: true },
         }).catch(() => null);
         if (campaign && campaign.groups.length > 0) {
@@ -1431,7 +1447,11 @@ export async function stepFunnelExecution(
             lastClickedLink: custom.lastClickedLink ?? undefined,
             lastClickedAt: custom.lastClickedAt ?? undefined,
             clickedLinks: Array.isArray(custom.clickedLinks) ? custom.clickedLinks.slice(0, 15) : [],
-            surveyCompleted: Boolean(custom.surveyResponses || custom.lastSurveyAt),
+            surveyCompleted: Boolean(
+              (Array.isArray(custom.surveyResponses)
+                ? custom.surveyResponses.length > 0
+                : Boolean(custom.surveyResponses)) || custom.surveyCompletedAt,
+            ),
             contact: {
               id: execution.contact.id,
               phone: execution.contact.phone,
@@ -1468,12 +1488,21 @@ export async function stepFunnelExecution(
       data: { status: 'completed' },
     });
     if (targetFunnelId && depth < 5) {
-      await startFunnelExecution(
-        targetFunnelId,
-        execution.contactId,
-        ctx.instanceId ? String(ctx.instanceId) : undefined,
-        depth + 1,
-      );
+      const targetFunnel = await prisma.funnel.findFirst({
+        where: {
+          id: targetFunnelId,
+          ...(execution.funnel.projectId ? { projectId: execution.funnel.projectId } : {}),
+        },
+        select: { id: true },
+      });
+      if (targetFunnel) {
+        await startFunnelExecution(
+          targetFunnel.id,
+          execution.contactId,
+          ctx.instanceId ? String(ctx.instanceId) : undefined,
+          depth + 1,
+        );
+      }
     }
     return;
   } else if (currentNode.type === 'group_action') {

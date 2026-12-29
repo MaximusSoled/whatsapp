@@ -414,7 +414,7 @@ export default function LeadsPage() {
           value={utmFilter}
           onChange={(e) => {
             setUtmFilter(e.target.value);
-            loadLeads(search, e.target.value, tempFilter, surveyOnly, sortBy).catch(() => {});
+            loadLeads(search, e.target.value, tempFilter, surveyOnly, sortBy, tagFilter).catch(() => {});
           }}
           className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-200 focus:border-zinc-700 focus:outline-none"
         >
@@ -431,7 +431,7 @@ export default function LeadsPage() {
           onChange={(e) => {
             const next = e.target.value as 'recent' | 'score';
             setSortBy(next);
-            loadLeads(search, utmFilter, tempFilter, surveyOnly, next).catch(() => {});
+            loadLeads(search, utmFilter, tempFilter, surveyOnly, next, tagFilter).catch(() => {});
           }}
           className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-200 focus:border-zinc-700 focus:outline-none"
         >
@@ -512,7 +512,7 @@ export default function LeadsPage() {
             onClick={() => {
               setTempFilter('');
               setSurveyOnly(false);
-              loadLeads(search, utmFilter, '', false, sortBy).catch(() => {});
+              loadLeads(search, utmFilter, '', false, sortBy, tagFilter).catch(() => {});
             }}
             className={`rounded-lg border px-2.5 py-1 font-medium transition ${
               !tempFilter && !surveyOnly
@@ -538,7 +538,7 @@ export default function LeadsPage() {
                 onClick={() => {
                   const next = active ? '' : t.id;
                   setTempFilter(next);
-                  loadLeads(search, utmFilter, next, surveyOnly, sortBy).catch(() => {});
+                  loadLeads(search, utmFilter, next, surveyOnly, sortBy, tagFilter).catch(() => {});
                 }}
                 className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 font-medium transition ${
                   active ? t.activeCls : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
@@ -557,7 +557,7 @@ export default function LeadsPage() {
             onClick={() => {
               const next = !surveyOnly;
               setSurveyOnly(next);
-              loadLeads(search, utmFilter, tempFilter, next, sortBy).catch(() => {});
+              loadLeads(search, utmFilter, tempFilter, next, sortBy, tagFilter).catch(() => {});
             }}
             className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 font-medium transition ${
               surveyOnly

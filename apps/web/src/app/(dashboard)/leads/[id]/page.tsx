@@ -143,24 +143,30 @@ export default function LeadProfilePage() {
   const [editingStage, setEditingStage] = useState('new');
   const [stageDirty, setStageDirty] = useState(false);
   const [msg, setMsg] = useState('');
+  const [loadError, setLoadError] = useState('');
 
   async function loadLead() {
-    const res = await apiFetch<{ lead: LeadDetail; availableFunnels: FunnelOption[] }>(
-      `/api/leads/${id}`,
-    );
-    setLead(res.lead);
-    setFunnels(res.availableFunnels || []);
-    setEditingName(res.lead.name || '');
-    setEditingEmail(res.lead.email || '');
-    setEditingStage(resolveLeadStage(res.lead));
-    setStageDirty(false);
-    if (!selectedFunnelId && res.availableFunnels?.length) {
-      setSelectedFunnelId(res.availableFunnels[0].id);
+    setLoadError('');
+    try {
+      const res = await apiFetch<{ lead: LeadDetail; availableFunnels: FunnelOption[] }>(
+        `/api/leads/${id}`,
+      );
+      setLead(res.lead);
+      setFunnels(res.availableFunnels || []);
+      setEditingName(res.lead.name || '');
+      setEditingEmail(res.lead.email || '');
+      setEditingStage(resolveLeadStage(res.lead));
+      setStageDirty(false);
+      if (!selectedFunnelId && res.availableFunnels?.length) {
+        setSelectedFunnelId(res.availableFunnels[0].id);
+      }
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Lead não encontrado ou erro ao carregar.');
     }
   }
 
   useEffect(() => {
-    loadLead().catch(() => {});
+    void loadLead();
   }, [id]);
 
   async function handleSaveProfile(e: React.FormEvent) {
@@ -277,6 +283,30 @@ export default function LeadProfilePage() {
     }
   }
 
+  if (loadError) {
+    return (
+      <div className="space-y-3 rounded-xl border border-rose-500/30 bg-rose-500/10 p-5 text-xs text-rose-200">
+        <p className="font-semibold">Não foi possível carregar a ficha do lead.</p>
+        <p className="text-rose-300/90">{loadError}</p>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => void loadLead()}
+            className="rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 font-medium text-rose-200 hover:bg-rose-500/25"
+          >
+            Tentar novamente
+          </button>
+          <Link
+            href="/leads"
+            className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 font-medium text-zinc-200 hover:bg-zinc-800"
+          >
+            Voltar para Leads
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
   if (!lead) return <p className="text-sm text-zinc-500">Carregando ficha do lead...</p>;
 
   const purchases = Array.isArray(lead.metadata?.purchases)
@@ -342,7 +372,13 @@ export default function LeadProfilePage() {
       </div>
 
       {msg && (
-        <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/10 px-4 py-2 text-xs text-emerald-400">
+        <div
+          className={`rounded-xl border px-4 py-2 text-xs ${
+            msg.toLowerCase().startsWith('erro')
+              ? 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+              : 'border-emerald-500/20 bg-emerald-500/10 text-emerald-400'
+          }`}
+        >
           {msg}
         </div>
       )}

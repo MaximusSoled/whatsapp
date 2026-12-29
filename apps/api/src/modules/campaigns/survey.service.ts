@@ -364,6 +364,14 @@ export async function processSurveySubmission(params: {
   const existing = await prisma.contact.findFirst({
     where: { phone: { in: variants } },
   });
+  if (
+    existing &&
+    campaign.projectId &&
+    existing.projectId &&
+    existing.projectId !== campaign.projectId
+  ) {
+    throw new Error('Este número já está vinculado a outro projeto/cliente.');
+  }
 
   const result = calculateSurveyResult(campaign.surveyConfig, answers);
 

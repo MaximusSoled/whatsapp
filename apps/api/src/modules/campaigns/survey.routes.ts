@@ -1,9 +1,11 @@
 import type { FastifyInstance } from 'fastify';
 import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
+import { timingSafeStringEqual } from '../../lib/crypto.js';
 import { prisma } from '../../lib/prisma.js';
 import { sanitizeCsvCell } from '../../lib/text-utils.js';
 import { authenticate } from '../auth/auth.guard.js';
+import { isValidUuid, resolveRequestProject } from '../projects/project-context.js';
 import {
   createDefaultLaunchSurveyConfig,
   extractExternalSurveyPayload,
@@ -58,14 +60,24 @@ function readCustomFields(raw: unknown): Record<string, unknown> {
 export async function surveyRoutes(app: FastifyInstance) {
   // ── Protected Campaign Survey Endpoints ──────────────────────────
   app.get('/api/campaigns/:id/survey', { preHandler: [authenticate] }, async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
     const { id } = request.params as { id: string };
-    const campaign = await prisma.campaign.findUnique({
-      where: { id },
+    if (!isValidUuid(id)) return reply.code(400).send({ error: 'Identificador de campanha inválido.' });
+
+    const campaign = await prisma.campaign.findFirst({
+      where: { id, projectId: project.id },
       select: { id: true, name: true, surveySlug: true, surveyConfig: true },
     });
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
 
-    const surveyConfig = parseStoredSurveyConfig(campaign.surveyConfig, campaign.name);
+    const rawSurveyConfig = parseStoredSurveyConfig(campaign.surveyConfig, campaign.name);
+    const hasWebhookSecret = Boolean(rawSurveyConfig.webhookSecret?.trim());
+    const surveyConfig = {
+      ...rawSurveyConfig,
+      webhookSecret: hasWebhookSecret ? '********' : undefined,
+      hasWebhookSecret,
+    };
     const suggestedSlug = campaign.surveySlug || `${slugifySurveyBase(campaign.name)}-${campaign.id.slice(0, 4)}`;
 
     const surveyEvents = await prisma.leadEvent.findMany({
@@ -111,15 +123,24 @@ export async function surveyRoutes(app: FastifyInstance) {
   });
 
   app.put('/api/campaigns/:id/survey', { preHandler: [authenticate] }, async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
     const { id } = request.params as { id: string };
+    if (!isValidUuid(id)) return reply.code(400).send({ error: 'Identificador de campanha inválido.' });
+
     const parsed = saveSurveySchema.safeParse(request.body || {});
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
 
-    const campaign = await prisma.campaign.findUnique({
-      where: { id },
-      select: { id: true, name: true, surveySlug: true },
+    const campaign = await prisma.campaign.findFirst({
+      where: { id, projectId: project.id },
+      select: { id: true, name: true, surveySlug: true, surveyConfig: true },
     });
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
+
+    const prevConfig = parseStoredSurveyConfig(campaign.surveyConfig, campaign.name);
+    const incomingSecret = parsed.data.surveyConfig.webhookSecret?.trim();
+    const preservedSecret =
+      incomingSecret === '********' ? prevConfig.webhookSecret : parsed.data.surveyConfig.webhookSecret;
 
     const targetSlug = (
       parsed.data.surveySlug ||
@@ -141,20 +162,34 @@ export async function surveyRoutes(app: FastifyInstance) {
       where: { id },
       data: {
         surveySlug: targetSlug,
-        surveyConfig: parsed.data.surveyConfig as unknown as Prisma.InputJsonValue,
+        surveyConfig: {
+          ...parsed.data.surveyConfig,
+          webhookSecret: preservedSecret,
+        } as unknown as Prisma.InputJsonValue,
       },
       select: { id: true, surveySlug: true, surveyConfig: true },
     });
 
+    const savedCfg = parseStoredSurveyConfig(updated.surveyConfig, campaign.name);
     return {
       surveySlug: updated.surveySlug,
-      surveyConfig: updated.surveyConfig,
+      surveyConfig: {
+        ...savedCfg,
+        webhookSecret: savedCfg.webhookSecret?.trim() ? '********' : undefined,
+      },
     };
   });
 
   app.get('/api/campaigns/:id/survey/responses', { preHandler: [authenticate] }, async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
     const { id } = request.params as { id: string };
-    const campaign = await prisma.campaign.findUnique({ where: { id }, select: { id: true } });
+    if (!isValidUuid(id)) return reply.code(400).send({ error: 'Identificador de campanha inválido.' });
+
+    const campaign = await prisma.campaign.findFirst({
+      where: { id, projectId: project.id },
+      select: { id: true },
+    });
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
 
     const events = await prisma.leadEvent.findMany({
@@ -312,9 +347,13 @@ export async function surveyRoutes(app: FastifyInstance) {
   });
 
   app.get('/api/campaigns/:id/survey/export', { preHandler: [authenticate] }, async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
     const { id } = request.params as { id: string };
-    const campaign = await prisma.campaign.findUnique({
-      where: { id },
+    if (!isValidUuid(id)) return reply.code(400).send({ error: 'Identificador de campanha inválido.' });
+
+    const campaign = await prisma.campaign.findFirst({
+      where: { id, projectId: project.id },
       select: { id: true, name: true, surveyConfig: true },
     });
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
@@ -511,7 +550,7 @@ export async function surveyRoutes(app: FastifyInstance) {
         const query = (request.query || {}) as Record<string, unknown>;
         const providedSecret =
           String(request.headers['x-webhook-secret'] || query.secret || '').trim();
-        if (providedSecret !== config.webhookSecret.trim()) {
+        if (!providedSecret || !timingSafeStringEqual(providedSecret, config.webhookSecret.trim())) {
           return reply.code(401).send({ error: 'Segredo do webhook inválido.' });
         }
       }

@@ -98,6 +98,9 @@ function resolveStagePatch(
   currentStage: string | undefined,
 ): string | undefined {
   if (eventType === 'purchase_approved') return 'buyer';
+  if (eventType === 'purchase_refunded' || eventType === 'subscription_canceled') {
+    return currentStage === 'buyer' ? 'lost' : undefined;
+  }
   if (eventType === 'pix_pending' || eventType === 'boleto_pending') {
     return currentStage === 'buyer' ? undefined : 'pending_pay';
   }
@@ -145,8 +148,10 @@ function computeAutoTags(
     add('carrinho-abandonado');
   } else if (eventType === 'purchase_refunded') {
     add('reembolso');
+    remove('comprador');
   } else if (eventType === 'subscription_canceled') {
     add('assinatura-cancelada');
+    remove('comprador');
   }
 
   return { nextTags: tags, addedTags };
@@ -196,7 +201,10 @@ export function shouldCancelFunnelOnCheckoutEvent(params: {
   } = params;
 
   // Never cancel executions belonging to a different client/project
-  if (eventProjectId && funnelProjectId && funnelProjectId !== eventProjectId) {
+  if (eventProjectId && funnelProjectId !== eventProjectId) {
+    return false;
+  }
+  if (funnelProjectId && !eventProjectId) {
     return false;
   }
 
@@ -337,7 +345,7 @@ export async function processCheckoutEvent(options: {
 
   // Idempotency / deduplication per (provider, eventType, transactionId)
   let isDuplicate = false;
-  if (normalized.transactionId && normalized.eventType !== 'unknown') {
+  if (!isSimulation && normalized.transactionId && normalized.eventType !== 'unknown') {
     const alreadyInHistory = existingPurchases.some(
       (p) =>
         p.transactionId === normalized.transactionId &&
@@ -729,7 +737,7 @@ export async function checkoutWebhookRoutes(app: FastifyInstance) {
         configuredSecrets.some((expected) => timingSafeStringEqual(candidate, expected)),
       );
       if (!matched) {
-        request.log.warn({ provider: providerId, url: request.url }, 'Rejected checkout webhook with invalid secret');
+        request.log.warn({ provider: providerId }, 'Rejected checkout webhook with invalid secret');
         await recordIntegrationEvent({
           provider: providerId,
           eventType: 'unknown',

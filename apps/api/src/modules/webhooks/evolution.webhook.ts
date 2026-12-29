@@ -182,7 +182,11 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
 
         const targetTrigger = isJoin ? 'group_join' : 'group_leave';
         const candidateFunnels = await prisma.funnel.findMany({
-          where: { active: true, triggerType: targetTrigger },
+          where: {
+            active: true,
+            triggerType: targetTrigger,
+            ...(registeredInstance.projectId ? { projectId: registeredInstance.projectId } : {}),
+          },
         });
         // Scope: only fire group funnels for registered campaign groups (unless funnel explicitly targets this groupJid)
         const matchingFunnels = candidateFunnels.filter(
@@ -302,9 +306,14 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
     ) => {
       if (pollMsgId) {
         const waitingForInstance = await prisma.funnelExecution.findMany({
-          where: { status: 'waiting_reply' },
+          where: {
+            status: 'waiting_reply',
+            ...(registeredInstance.projectId
+              ? { funnel: { projectId: registeredInstance.projectId } }
+              : {}),
+          },
           orderBy: { updatedAt: 'desc' },
-          take: 50,
+          take: 250,
           include: { funnel: { select: { instanceId: true } } },
         });
         const byPollId = waitingForInstance.find((ex) => {
@@ -889,7 +898,13 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
           }).catch(() => {});
 
           const waitingExecution = await prisma.funnelExecution.findFirst({
-            where: { contactId: contact.id, status: 'waiting_reply' },
+            where: {
+              contactId: contact.id,
+              status: 'waiting_reply',
+              ...(registeredInstance.projectId
+                ? { funnel: { projectId: registeredInstance.projectId } }
+                : {}),
+            },
             orderBy: { updatedAt: 'desc' },
           });
 
@@ -900,6 +915,7 @@ export async function evolutionWebhookRoutes(app: FastifyInstance) {
               where: {
                 active: true,
                 triggerType: { in: ['keyword', 'welcome', 'media_fallback', 'default_fallback'] },
+                ...(registeredInstance.projectId ? { projectId: registeredInstance.projectId } : {}),
               },
               orderBy: [{ priority: 'asc' }, { updatedAt: 'desc' }],
             });

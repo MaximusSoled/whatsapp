@@ -533,6 +533,8 @@ export default function FunnelEditorPage() {
     try {
       const res = await apiFetch<{ executions: typeof executions }>(`/api/funnels/${id}/executions`);
       setExecutions(res.executions || []);
+    } catch (err) {
+      notify(err instanceof Error ? `Erro ao carregar execuções: ${err.message}` : 'Erro ao carregar execuções.');
     } finally {
       setLoadingExecs(false);
     }
@@ -699,7 +701,7 @@ export default function FunnelEditorPage() {
       } else if (d.nodeType === 'randomizer') {
         const branch = edges.find((e) => e.source === node.id && e.sourceHandle === 'path_a');
         newMsgs.push({ from: 'bot', text: '[Teste A/B → Caminho A]' });
-        cursor = branch?.target || edges.find((e) => e.source === node.id)?.target;
+        cursor = branch?.target;
         continue;
       } else if (d.nodeType === 'end') {
         setSimNodeId(null);
@@ -767,7 +769,9 @@ export default function FunnelEditorPage() {
       }
     }
 
-    const nextEdge = outgoing.find((ed) => ed.sourceHandle === 'replied') || outgoing[0];
+    const nextEdge =
+      outgoing.find((ed) => ed.sourceHandle === 'replied') ||
+      outgoing.find((ed) => !ed.sourceHandle);
     if (nextEdge) {
       advanceSimulator(nextEdge.target, reply);
     } else {
@@ -831,7 +835,13 @@ export default function FunnelEditorPage() {
 
         <div className="flex shrink-0 items-center gap-1.5">
           {feedback && (
-            <span className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[11px] text-emerald-300">
+            <span
+              className={`rounded-md border px-2 py-1 text-[11px] ${
+                /erro|falha/i.test(feedback)
+                  ? 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+                  : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+              }`}
+            >
               {feedback}
             </span>
           )}
@@ -874,6 +884,8 @@ export default function FunnelEditorPage() {
 
           <Link
             href="/integrations"
+            target="_blank"
+            rel="noopener noreferrer"
             className="hidden items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 hover:bg-zinc-900 xl:inline-flex"
           >
             <Plug className="h-3.5 w-3.5 text-amber-400" />

@@ -205,6 +205,38 @@ describe('CheckoutPlatforms', () => {
     assert.equal(generic.phone, '5567996307507');
     assert.equal(generic.amountCents, 129700);
   });
+
+  it('never classifies pix_expired, boleto_expired, cartao_recusado, or pending credit card as recovery triggers', () => {
+    const pixExp = normalizeCheckoutPayload('generic', {
+      event: 'pix_expired',
+      phone: '11999999999',
+    });
+    assert.equal(pixExp.eventType, 'unknown');
+
+    const boletoExp = normalizeCheckoutPayload('generic', {
+      event: 'boleto_expired',
+      phone: '11999999999',
+    });
+    assert.equal(boletoExp.eventType, 'unknown');
+
+    const cardRefused = normalizeCheckoutPayload('generic', {
+      event: 'compra_cartao_recusado',
+      phone: '11999999999',
+    });
+    assert.equal(cardRefused.eventType, 'unknown');
+
+    const cardPending = normalizeCheckoutPayload('generic', {
+      event: 'waiting_payment',
+      payment_method: 'credit_card',
+      phone: '11999999999',
+    });
+    assert.equal(cardPending.eventType, 'unknown');
+
+    const hublaObj = normalizeCheckoutPayload('hubla', {
+      event: { status: 'pix_expired', userPhone: '11999999999' },
+    });
+    assert.equal(hublaObj.eventType, 'unknown');
+  });
 });
 
 describe('IntegrationsService', () => {

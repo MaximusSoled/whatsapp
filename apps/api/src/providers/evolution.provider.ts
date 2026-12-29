@@ -121,6 +121,7 @@ export class EvolutionProvider implements WhatsAppProvider {
       const webhookUrl = process.env.APP_PUBLIC_URL
         ? `${process.env.APP_PUBLIC_URL.replace(/\/$/, '')}/api/webhooks/evolution`
         : undefined;
+      const webhookSecret = (process.env.EVOLUTION_WEBHOOK_SECRET || '').trim();
 
       await this.request('/instance/create', {
         method: 'POST',
@@ -135,6 +136,7 @@ export class EvolutionProvider implements WhatsAppProvider {
                   byEvents: false,
                   base64: false,
                   events: [...EVOLUTION_WEBHOOK_EVENTS],
+                  ...(webhookSecret ? { headers: { 'x-webhook-secret': webhookSecret } } : {}),
                 },
               }
             : {}),
@@ -197,7 +199,7 @@ export class EvolutionProvider implements WhatsAppProvider {
                 item.name === instanceToken ||
                 item.instanceName === instanceToken ||
                 item.instance?.instanceName === instanceToken,
-            ) || list[0]
+            )
           : undefined;
         const rawOwner =
           match?.ownerJid ||
@@ -395,12 +397,14 @@ export class EvolutionProvider implements WhatsAppProvider {
     }
 
     const fallbackSecret = (process.env.EVOLUTION_WEBHOOK_SECRET || '').trim();
-    const headers =
-      rec.headers && typeof rec.headers === 'object'
-        ? rec.headers
-        : fallbackSecret
-          ? { 'x-webhook-secret': fallbackSecret }
-          : undefined;
+    const existingHeaders =
+      rec.headers && typeof rec.headers === 'object' ? (rec.headers as Record<string, string>) : undefined;
+    const hasExistingHeaders = Boolean(existingHeaders && Object.keys(existingHeaders).length > 0);
+    const headers = hasExistingHeaders
+      ? existingHeaders
+      : fallbackSecret
+        ? { 'x-webhook-secret': fallbackSecret }
+        : undefined;
 
     const mergedEvents = Array.from(
       new Set([

@@ -47,8 +47,14 @@ export async function instancesRoutes(app: FastifyInstance) {
     const project = await resolveRequestProject(request, reply);
     if (!project) return;
 
+    const projectInstances = await prisma.instance.findMany({
+      where: { projectId: project.id },
+      select: { apiToken: true },
+    });
+    const allowedTokens = new Set(projectInstances.map((i) => i.apiToken));
+
     const { redis } = await import('../../lib/redis.js');
-    const raw = await redis.lrange('debug:evolution:poll_events', 0, 19).catch(() => [] as string[]);
+    const raw = await redis.lrange('debug:evolution:poll_events', 0, 49).catch(() => [] as string[]);
     const events = raw
       .map((item) => {
         try {
@@ -57,7 +63,12 @@ export async function instancesRoutes(app: FastifyInstance) {
           return null;
         }
       })
-      .filter(Boolean);
+      .filter((ev): ev is Record<string, unknown> => {
+        if (!ev) return false;
+        const inst = typeof ev.instance === 'string' ? ev.instance : '';
+        return Boolean(inst && allowedTokens.has(inst));
+      })
+      .slice(0, 20);
     return { count: events.length, events };
   });
 
