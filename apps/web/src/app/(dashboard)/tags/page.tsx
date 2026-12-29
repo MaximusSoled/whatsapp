@@ -331,7 +331,7 @@ export default function TagsPage() {
                       <span
                         className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium ${meta.pillClass}`}
                       >
-                        <span className={`h-2 w-2 rounded-full ${meta.dotClass}`} />
+                        <span className={`h-2 w-2 shrink-0 rounded-full ${meta.dotClass}`} />
                         {tag.name}
                       </span>
                     </td>

@@ -651,7 +651,7 @@ export default function BroadcastsPage() {
         {/* Left Builder (8 cols) */}
         <form
           onSubmit={(e) => handleCreate(e, true)}
-          className="space-y-5 xl:col-span-8"
+          className="min-w-0 space-y-5 xl:col-span-8"
         >
           {/* Card 1: Campanha & Chips */}
           <div className="rounded-2xl border border-zinc-800/80 bg-[#111113] p-5 shadow-sm">

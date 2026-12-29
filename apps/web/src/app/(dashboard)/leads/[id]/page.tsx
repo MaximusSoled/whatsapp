@@ -352,7 +352,7 @@ export default function LeadProfilePage() {
               <select
                 value={selectedFunnelId}
                 onChange={(e) => setSelectedFunnelId(e.target.value)}
-                className="rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-200 focus:border-zinc-700 focus:outline-none"
+                className="w-full min-w-0 max-w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-200 focus:border-zinc-700 focus:outline-none sm:w-auto"
               >
                 {funnels.map((f) => (
                   <option key={f.id} value={f.id}>

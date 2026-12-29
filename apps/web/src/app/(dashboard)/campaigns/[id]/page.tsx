@@ -167,8 +167,8 @@ export default function CampaignDetailPage() {
 
   return (
     <div className="min-w-0 space-y-5">
-      {/* Sticky Mission Control Command Bar */}
-      <header className="sticky top-14 md:top-0 z-20 -mx-1 rounded-2xl border border-zinc-800/80 bg-[#0d0d10]/95 px-4 py-3 backdrop-blur-md">
+      {/* Sticky Mission Control Command Bar (desktop) */}
+      <header className="z-20 -mx-1 rounded-2xl border border-zinc-800/80 bg-[#0d0d10]/95 px-4 py-3 backdrop-blur-md md:sticky md:top-0">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex min-w-0 items-center gap-3">
             <Link

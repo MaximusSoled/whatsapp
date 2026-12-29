@@ -25,6 +25,7 @@
 | **NO-12** | **NÃO encher a UI de abas/formulários manuais burocráticos** | Simplificar a experiência mantendo o motor de automação poderoso para casos complexos. |
 | **NO-13** | **NÃO expor jargões de programador, slugs técnicos ou IDs internos na UI** | Usar sempre linguagem simples e humana em PT-BR: **`Campanha`** (não `Smart Link`/`/g/...`), **`Horário`** (não `Timer`), **`Áudio`** (não `PTT`), **`Modelos salvos`** (não `presets`), **`Ritmo de envio`** (não `anti-ban`), **`Enviar para`** (não `filtro`), e nunca exibir `NO-XX`/`MUST-XX`/`ID - LINK`/`tag:` na interface. Links técnicos aparecem só como ação secundária (ex.: `Copiar link`). |
 | **NO-14** | **NÃO criar Inbox ou fila de atendimento humano agora** | Decisão do dono (2026-12-28): foco atual é **exclusivamente** automação de grupo e fluxo X1. O bloco `pause_bot` deve ser descrito honestamente como *"Pausa este fluxo para este lead"* (sem prometer fila humana inexistente). |
+| **NO-15** | **NÃO propor, configurar ou desenvolver apps nativos Android/iOS** | O ZapLaunch é usado **exclusivamente na Web** (desktop e mobile web). Auditorias, testes e entregas devem focar apenas em navegadores web. |
 
 ---
 

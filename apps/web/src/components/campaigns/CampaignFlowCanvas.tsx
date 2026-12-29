@@ -9,6 +9,7 @@ import {
   Maximize2,
   MessageCircle,
   Minus,
+  PanelLeftOpen,
   Pencil,
   Play,
   Plus,
@@ -17,6 +18,7 @@ import {
   Trash2,
   Type,
   Unlock,
+  X,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import type { CampaignDetail, ScheduleItem } from './types';
@@ -257,6 +259,8 @@ export function CampaignFlowCanvas({
     x: number;
     y: number;
   } | null>(null);
+
+  const [mobileRailOpen, setMobileRailOpen] = useState(false);
 
   // Persist strictly per campaignId (MUST-16)
   const snapshotNow = useCallback(
@@ -802,9 +806,34 @@ export function CampaignFlowCanvas({
           : 'relative flex min-h-[600px] overflow-hidden rounded-2xl border border-zinc-800/80 bg-[#09090b] select-none'
       }
     >
+      {/* MOBILE TOGGLE BUTTON FOR LEFT RAIL */}
+      {!mobileRailOpen && (
+        <button
+          type="button"
+          onClick={() => setMobileRailOpen(true)}
+          aria-label="Abrir barra de etapas"
+          className="absolute left-3 top-3 z-20 inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-[#0c0c0e]/95 px-3 py-2 text-xs font-medium text-zinc-200 shadow-lg backdrop-blur-md transition hover:border-emerald-500/40 hover:text-emerald-300 md:hidden"
+        >
+          <PanelLeftOpen className="h-3.5 w-3.5 text-emerald-400" />
+          Etapas
+        </button>
+      )}
+
       {/* SLIM ICONIC LEFT RAIL (exact match to prototype image_2.png) */}
-      <aside className="z-20 flex w-[82px] shrink-0 flex-col items-center justify-between border-r border-zinc-800/80 bg-[#0c0c0e] px-1.5 py-3 sm:w-[90px]">
+      <aside
+        className={`z-20 w-[82px] shrink-0 flex-col items-center justify-between border-r border-zinc-800/80 bg-[#0c0c0e] px-1.5 py-3 sm:w-[90px] ${
+          mobileRailOpen ? 'flex' : 'hidden md:flex'
+        }`}
+      >
         <div className="flex w-full flex-col items-center space-y-2 overflow-y-auto">
+          <button
+            type="button"
+            onClick={() => setMobileRailOpen(false)}
+            aria-label="Recolher barra de etapas"
+            className="mb-0.5 flex h-7 w-full items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:text-zinc-100 md:hidden"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
           <p className="text-center text-[9.5px] leading-tight text-zinc-500">
             Arraste p/
             <br />o fluxo
