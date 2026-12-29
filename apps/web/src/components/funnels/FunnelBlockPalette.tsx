@@ -1,6 +1,5 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
 import {
   MessageSquare,
   ListChecks,
@@ -9,10 +8,12 @@ import {
   GitBranch,
   Shuffle,
   Tag,
+  SlidersHorizontal,
   Link2,
   Users,
   Globe,
   OctagonX,
+  GripVertical,
   X,
 } from 'lucide-react';
 import {
@@ -22,13 +23,16 @@ import {
 } from './funnel-catalog';
 import type { CustomNodeData } from './FunnelNodeCard';
 
+export const FUNNEL_NODE_DRAG_MIME = 'application/x-zaplaunch-node';
+
 interface FunnelBlockPaletteProps {
-  onSelect: (type: CustomNodeData['nodeType']) => void;
+  onSelect: (type: CustomNodeData['nodeType'], variant?: 'tags' | 'crm') => void;
   onClose: () => void;
 }
 
-function getBlockIcon(type: BlockCatalogItem['type']) {
-  switch (type) {
+function getBlockIcon(item: BlockCatalogItem) {
+  if (item.key === 'crm') return <SlidersHorizontal className="h-3.5 w-3.5" />;
+  switch (item.type) {
     case 'content':
       return <MessageSquare className="h-3.5 w-3.5" />;
     case 'menu':
@@ -55,76 +59,72 @@ function getBlockIcon(type: BlockCatalogItem['type']) {
 }
 
 export function FunnelBlockPalette({ onSelect, onClose }: FunnelBlockPaletteProps) {
-  const ref = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    function handleKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') onClose();
-    }
-    function handleClickOutside(e: MouseEvent) {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        onClose();
-      }
-    }
-    document.addEventListener('keydown', handleKey);
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => {
-      document.removeEventListener('keydown', handleKey);
-      document.removeEventListener('mousedown', handleClickOutside);
-    };
-  }, [onClose]);
+  function handleDragStart(e: React.DragEvent, item: BlockCatalogItem) {
+    e.dataTransfer.setData(
+      FUNNEL_NODE_DRAG_MIME,
+      JSON.stringify({ type: item.type, variant: item.variant }),
+    );
+    e.dataTransfer.effectAllowed = 'copy';
+  }
 
   return (
-    <div
-      ref={ref}
-      className="fixed bottom-16 left-4 z-40 max-h-[82vh] w-[min(820px,calc(100vw-2rem))] overflow-y-auto rounded-2xl border border-zinc-800 bg-[#111114]/98 p-3.5 shadow-2xl backdrop-blur-md"
+    <aside
+      aria-label="Paleta de blocos"
+      className="fixed inset-y-0 left-0 z-40 flex w-[224px] shrink-0 flex-col border-r border-zinc-800/90 bg-[#111113]/98 shadow-2xl backdrop-blur-md lg:static lg:z-20 lg:w-[216px] lg:bg-[#111113] lg:shadow-none"
     >
-      <div className="mb-2.5 flex items-center justify-between border-b border-zinc-800/80 pb-2">
-        <div>
-          <h3 className="text-xs font-semibold text-zinc-100">Adicionar Bloco ao Fluxo</h3>
-          <p className="text-[10.5px] text-zinc-500">
-            Escolha uma etapa e conecte arrastando da bolinha verde até a cinza.
-          </p>
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-zinc-800/80 px-3 py-2.5">
+        <div className="min-w-0">
+          <h3 className="text-[11.5px] font-semibold tracking-tight text-zinc-100">Blocos</h3>
+          <p className="truncate text-[10px] text-zinc-500">Arraste para o fluxo</p>
         </div>
         <button
           type="button"
           onClick={onClose}
-          className="rounded-lg p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+          title="Recolher paleta"
+          className="rounded-md p-1 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200"
         >
-          <X className="h-4 w-4" />
+          <X className="h-3.5 w-3.5" />
         </button>
       </div>
 
-      <div className="space-y-3">
+      <div className="flex-1 space-y-3 overflow-y-auto px-2 py-2.5">
         {BLOCK_CATEGORIES.map((cat) => {
           const items = BLOCK_CATALOG.filter((b) => b.category === cat.id);
           return (
-            <div key={cat.id} className="space-y-1.5">
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+            <div key={cat.id} className="space-y-1">
+              <div className="px-1 text-[9.5px] font-semibold uppercase tracking-wider text-zinc-500">
                 {cat.label}
               </div>
-              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="space-y-1">
                 {items.map((item) => (
                   <button
-                    key={item.type}
+                    key={item.key}
                     type="button"
+                    draggable
+                    onDragStart={(e) => handleDragStart(e, item)}
                     onClick={() => {
-                      onSelect(item.type);
-                      onClose();
+                      onSelect(item.type, item.variant);
+                      if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+                        onClose();
+                      }
                     }}
-                    className="flex min-w-0 items-start gap-2 rounded-xl border border-zinc-800/80 bg-[#0b0b0e] p-2 text-left transition hover:border-emerald-500/40 hover:bg-zinc-900/70"
+                    title={`Arraste ou clique para adicionar ${item.label}`}
+                    className="group flex w-full cursor-grab items-center gap-2 rounded-lg border border-zinc-800/70 bg-[#0b0b0e] px-2 py-1.5 text-left transition hover:border-emerald-500/40 hover:bg-zinc-900/80 active:cursor-grabbing"
                   >
                     <div
-                      className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border ${item.accentClass}`}
+                      className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border ${item.accentClass}`}
                     >
-                      {getBlockIcon(item.type)}
+                      {getBlockIcon(item)}
                     </div>
-                    <div className="min-w-0">
-                      <p className="truncate text-[11.5px] font-semibold text-zinc-100">{item.label}</p>
-                      <p className="mt-0.5 line-clamp-2 text-[10px] leading-snug text-zinc-500">
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[11px] font-medium leading-tight text-zinc-100">
+                        {item.label}
+                      </p>
+                      <p className="truncate text-[9.5px] leading-tight text-zinc-500">
                         {item.desc}
                       </p>
                     </div>
+                    <GripVertical className="h-3 w-3 shrink-0 text-zinc-700 opacity-0 transition group-hover:opacity-100" />
                   </button>
                 ))}
               </div>
@@ -132,6 +132,6 @@ export function FunnelBlockPalette({ onSelect, onClose }: FunnelBlockPaletteProp
           );
         })}
       </div>
-    </div>
+    </aside>
   );
 }

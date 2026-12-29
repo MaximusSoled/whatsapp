@@ -172,7 +172,9 @@ export const TRIGGER_CATALOG: readonly TriggerCatalogItem[] = [
 export const TRIGGER_MAP = new Map(TRIGGER_CATALOG.map((t) => [t.id, t]));
 
 export interface BlockCatalogItem {
+  key: string;
   type: Exclude<CustomNodeData['nodeType'], 'start' | 'audio' | 'message'>;
+  variant?: 'tags' | 'crm';
   category: 'communication' | 'logic' | 'crm' | 'groups_api';
   label: string;
   desc: string;
@@ -182,89 +184,156 @@ export interface BlockCatalogItem {
 export const BLOCK_CATEGORIES: readonly { id: BlockCatalogItem['category']; label: string }[] = [
   { id: 'communication', label: 'Comunicação' },
   { id: 'logic', label: 'Lógica & Tempo' },
-  { id: 'crm', label: 'CRM & Ações' },
+  { id: 'crm', label: 'Etiquetas & CRM' },
   { id: 'groups_api', label: 'Grupos & API' },
 ] as const;
 
 export const BLOCK_CATALOG: readonly BlockCatalogItem[] = [
   {
+    key: 'content',
     type: 'content',
     category: 'communication',
     label: 'Bloco WhatsApp',
-    desc: 'Texto, áudio, imagem, vídeo, PDF, pausas e botões no mesmo card',
+    desc: 'Texto, áudio, mídia e botões',
     accentClass: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/25',
   },
   {
+    key: 'menu',
     type: 'menu',
     category: 'communication',
     label: 'Enquete / Botões',
-    desc: 'Opções clicáveis com caminhos diferentes por escolha',
+    desc: 'Opções com caminhos',
     accentClass: 'bg-sky-500/15 text-sky-400 border-sky-500/25',
   },
   {
+    key: 'delay',
     type: 'delay',
     category: 'logic',
     label: 'Espera Inteligente',
-    desc: 'Aguardar seg/min/hrs/dias com horário comercial e seg–sex',
+    desc: 'Seg, min, hrs ou dias',
     accentClass: 'bg-amber-500/15 text-amber-400 border-amber-500/25',
   },
   {
+    key: 'wait_reply',
     type: 'wait_reply',
     category: 'logic',
     label: 'Capturar Resposta',
-    desc: 'Aguarda o lead responder, valida (e-mail/CPF) e salva no CRM',
+    desc: 'Salva resposta no CRM',
     accentClass: 'bg-orange-500/15 text-orange-400 border-orange-500/25',
   },
   {
+    key: 'condition',
     type: 'condition',
     category: 'logic',
-    label: 'Condição (Se / Senão)',
-    desc: 'Desvia por pontuação, pesquisa, compra, etiqueta, etapa ou resposta',
+    label: 'Condição (Se/Senão)',
+    desc: 'Desvia por regra',
     accentClass: 'bg-sky-500/15 text-sky-400 border-sky-500/25',
   },
   {
+    key: 'randomizer',
     type: 'randomizer',
     category: 'logic',
     label: 'Teste A/B',
-    desc: 'Divide leads entre Caminho A e Caminho B por percentual',
+    desc: 'Divide tráfego (%)',
     accentClass: 'bg-cyan-500/15 text-cyan-400 border-cyan-500/25',
   },
   {
+    key: 'end',
     type: 'end',
     category: 'logic',
     label: 'Fim do Fluxo',
-    desc: 'Para e encerra a execução do funil para este lead',
+    desc: 'Encerra para o lead',
     accentClass: 'bg-rose-500/15 text-rose-400 border-rose-500/25',
   },
   {
+    key: 'tags',
     type: 'tag',
+    variant: 'tags',
     category: 'crm',
-    label: 'Etiquetas & Ações CRM',
-    desc: 'Adicionar ou remover etiqueta, pontuação, temperatura e etapa',
+    label: 'Etiquetas',
+    desc: 'Aplicar ou remover',
     accentClass: 'bg-teal-500/15 text-teal-400 border-teal-500/25',
   },
   {
+    key: 'crm',
+    type: 'tag',
+    variant: 'crm',
+    category: 'crm',
+    label: 'Ações CRM',
+    desc: 'Etapa, score e campos',
+    accentClass: 'bg-sky-500/15 text-sky-400 border-sky-500/25',
+  },
+  {
+    key: 'subfunnel',
     type: 'subfunnel',
     category: 'crm',
-    label: 'Conectar Outro Fluxo',
-    desc: 'Encaminha o lead automaticamente para outro funil ativo',
+    label: 'Outro Fluxo',
+    desc: 'Encaminha para funil',
     accentClass: 'bg-cyan-500/15 text-cyan-400 border-cyan-500/25',
   },
   {
+    key: 'group_action',
     type: 'group_action',
     category: 'groups_api',
     label: 'Ação em Grupos',
-    desc: 'Envia aviso, abre/fecha grupos ou remove comprador da campanha',
+    desc: 'Aviso, abrir ou remover',
     accentClass: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/25',
   },
   {
+    key: 'webhook',
     type: 'webhook',
     category: 'groups_api',
     label: 'Webhook Externo',
-    desc: 'Envia POST JSON com lead e dados de compra (n8n / Make / API)',
+    desc: 'Envia dados via POST',
     accentClass: 'bg-amber-500/15 text-amber-400 border-amber-500/25',
   },
 ];
+
+export const TAG_ACTION_TYPES = ['add_tag', 'remove_tag'] as const;
+
+export const TAG_PRESETS = ['comprador', 'vip', 'reembolso', 'interessado'] as const;
+
+export const TEMPERATURE_OPTIONS = [
+  { value: 'hot', label: 'Quente', activeClass: 'border-rose-500/50 bg-rose-500/15 text-rose-300' },
+  { value: 'warm', label: 'Morno', activeClass: 'border-amber-500/50 bg-amber-500/15 text-amber-300' },
+  { value: 'cold', label: 'Frio', activeClass: 'border-sky-500/50 bg-sky-500/15 text-sky-300' },
+] as const;
+
+export const CRM_ACTION_OPTIONS = [
+  { value: 'set_stage', label: 'Mover etapa no funil', hint: 'Atualiza a coluna no CRM' },
+  { value: 'set_field', label: 'Preencher campo', hint: 'Salva valor personalizado no lead' },
+  { value: 'clear_field', label: 'Limpar campo', hint: 'Remove valor salvo no lead' },
+  { value: 'add_lead_score', label: 'Somar ou subtrair pontos', hint: 'Ajusta o Lead Score' },
+  { value: 'set_temperature', label: 'Definir temperatura', hint: 'Quente, Morno ou Frio' },
+  { value: 'remove_from_campaign_group', label: 'Remover lead de grupos', hint: 'Tira dos grupos da campanha' },
+  { value: 'stop_other_funnels', label: 'Encerrar outros fluxos', hint: 'Cancela sequências paralelas' },
+  { value: 'pause_bot', label: 'Pausar automação', hint: 'Passa para atendimento humano' },
+  { value: 'notify_team', label: 'Avisar equipe', hint: 'Envia alerta no WhatsApp' },
+] as const;
+
+export const LEGACY_TAG_ACTION_OPTIONS = [
+  { value: 'add_tag', label: 'Aplicar etiqueta', hint: 'Adiciona etiqueta ao lead' },
+  { value: 'remove_tag', label: 'Remover etiqueta', hint: 'Retira etiqueta do lead' },
+] as const;
+
+export function inferTagNodeVariant(data: {
+  variant?: unknown;
+  actions?: unknown;
+  tag?: unknown;
+}): 'tags' | 'crm' {
+  if (data.variant === 'tags') return 'tags';
+  if (data.variant === 'crm') return 'crm';
+  const actions = Array.isArray(data.actions)
+    ? (data.actions as Array<{ type?: string }>)
+    : [];
+  if (actions.length === 0) {
+    return data.tag ? 'tags' : 'crm';
+  }
+  const allTags = actions.every(
+    (op) => op.type === 'add_tag' || op.type === 'remove_tag',
+  );
+  return allTags ? 'tags' : 'crm';
+}
 
 export const CRM_STAGES = [
   { id: 'new', label: 'Novo Lead' },

@@ -19,7 +19,17 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import { MediaUploadField } from '@/components/campaigns/MediaUploadField';
-import { CRM_STAGES, formatDurationPtBr } from './funnel-catalog';
+import { ObsidianSelect } from '@/components/ui/ObsidianSelect';
+import {
+  CRM_ACTION_OPTIONS,
+  CRM_STAGES,
+  formatDurationPtBr,
+  inferTagNodeVariant,
+  LEGACY_TAG_ACTION_OPTIONS,
+  TAG_ACTION_TYPES,
+  TAG_PRESETS,
+  TEMPERATURE_OPTIONS,
+} from './funnel-catalog';
 import { VariablePicker } from './VariablePicker';
 import type { ContentStepItem, CustomNodeData } from './FunnelNodeCard';
 
@@ -233,7 +243,7 @@ export function FunnelBlockInspector({
               fileName: `Áudio gravado.${ext}`,
             });
           }
-          onNotify('Áudio PTT gravado!');
+          onNotify('Áudio gravado!');
         } catch (err) {
           onNotify(err instanceof Error ? err.message : 'Erro ao salvar áudio gravado.');
         } finally {
@@ -279,7 +289,7 @@ export function FunnelBlockInspector({
                       {item.kind === 'text'
                         ? 'Texto'
                         : item.kind === 'ptt'
-                          ? 'Áudio PTT'
+                          ? 'Áudio'
                           : item.kind === 'image'
                             ? 'Imagem'
                             : item.kind === 'video'
@@ -490,7 +500,7 @@ export function FunnelBlockInspector({
                               </>
                             ) : (
                               <>
-                                <Mic className="h-3 w-3" /> Gravar PTT
+                                <Mic className="h-3 w-3" /> Gravar áudio
                               </>
                             )}
                           </button>
@@ -1399,156 +1409,221 @@ export function FunnelBlockInspector({
         </div>
       )}
 
-      {/* CRM ACTIONS (tag node) */}
+      {/* ETIQUETAS & AÇÕES CRM (nodeType === 'tag' with visual variant separation) */}
       {data.nodeType === 'tag' && (() => {
         const actions: CrmActionItem[] = Array.isArray(data.actions)
           ? (data.actions as CrmActionItem[])
           : [{ type: 'add_tag', value: String(data.tag || '') }];
+        const variant = inferTagNodeVariant(data);
+        const isTagsVariant = variant === 'tags';
+        const isTagOp = (t: string) =>
+          (TAG_ACTION_TYPES as readonly string[]).includes(t);
+        const stageLabelById = new Map<string, string>(
+          CRM_STAGES.map((st) => [st.id, st.label]),
+        );
         const updateActions = (next: CrmActionItem[]) => onUpdateData('actions', next);
 
         return (
           <div className="space-y-3">
-            <p className="text-[11px] text-zinc-400">
-              Ações silenciosas executadas no CRM e grupos sem enviar mensagem ao lead:
+            <p className="text-[11px] leading-relaxed text-zinc-400">
+              {isTagsVariant
+                ? 'Aplique ou remova etiquetas do lead silenciosamente, sem enviar mensagem:'
+                : 'Execute ações silenciosas no CRM, pontuação e grupos sem enviar mensagem:'}
             </p>
-            {actions.map((op, idx) => (
-              <div
-                key={idx}
-                className="space-y-2 rounded-xl border border-zinc-800 bg-[#09090b] p-2.5"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <select
-                    value={op.type}
-                    onChange={(e) => {
-                      const next = [...actions];
-                      next[idx] = { type: e.target.value, key: '', value: '' };
-                      updateActions(next);
-                    }}
-                    className="min-w-0 flex-1 rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1 text-xs font-medium text-teal-300"
-                  >
-                    <optgroup label="Tags & CRM">
-                      <option value="add_tag">+ Aplicar Etiqueta</option>
-                      <option value="remove_tag">- Remover Etiqueta</option>
-                      <option value="set_stage">Mover Etapa no Kanban</option>
-                      <option value="set_field">Preencher Campo</option>
-                      <option value="clear_field">Limpar Campo</option>
-                    </optgroup>
-                    <optgroup label="Pesquisa & Lead Score">
-                      <option value="add_lead_score">Somar/Subtrair Lead Score</option>
-                      <option value="set_temperature">Definir Temperatura</option>
-                    </optgroup>
-                    <optgroup label="Fluxo & Grupos">
-                      <option value="remove_from_campaign_group">Remover Lead de Grupos</option>
-                      <option value="stop_other_funnels">Encerrar Outros Funis</option>
-                      <option value="pause_bot">Pausar Bot (Atendimento Humano)</option>
-                      <option value="notify_team">Notificar Equipe (WhatsApp)</option>
-                    </optgroup>
-                  </select>
-                  {actions.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => updateActions(actions.filter((_, i) => i !== idx))}
-                      className="shrink-0 text-[10px] text-rose-400 hover:underline"
-                    >
-                      Remover
-                    </button>
+
+            {actions.map((op, idx) => {
+              const rowIsTag = isTagOp(op.type);
+              const crmOptions = rowIsTag
+                ? [...LEGACY_TAG_ACTION_OPTIONS, ...CRM_ACTION_OPTIONS]
+                : [...CRM_ACTION_OPTIONS];
+
+              return (
+                <div
+                  key={idx}
+                  className="space-y-2.5 rounded-xl border border-zinc-800/90 bg-[#09090b] p-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    {isTagsVariant && rowIsTag ? (
+                      <div className="inline-flex flex-1 rounded-lg border border-zinc-800 bg-[#111113] p-0.5 text-[11px] font-medium">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = [...actions];
+                            next[idx] = { ...op, type: 'add_tag' };
+                            updateActions(next);
+                          }}
+                          className={`flex-1 rounded-md px-2 py-1 transition ${
+                            op.type === 'add_tag'
+                              ? 'bg-emerald-500/20 text-emerald-300 shadow-sm'
+                              : 'text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          + Aplicar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = [...actions];
+                            next[idx] = { ...op, type: 'remove_tag' };
+                            updateActions(next);
+                          }}
+                          className={`flex-1 rounded-md px-2 py-1 transition ${
+                            op.type === 'remove_tag'
+                              ? 'bg-rose-500/20 text-rose-300 shadow-sm'
+                              : 'text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          − Remover
+                        </button>
+                      </div>
+                    ) : (
+                      <ObsidianSelect
+                        compact
+                        ariaLabel="Tipo de ação CRM"
+                        className="min-w-0 flex-1"
+                        value={op.type}
+                        onChange={(nextType) => {
+                          const next = [...actions];
+                          next[idx] = {
+                            type: nextType,
+                            key: '',
+                            value:
+                              nextType === 'set_stage'
+                                ? 'qualified'
+                                : nextType === 'set_temperature'
+                                  ? 'hot'
+                                  : '',
+                          };
+                          updateActions(next);
+                        }}
+                        options={crmOptions.map((item) => ({
+                          value: item.value,
+                          label: item.label,
+                          hint: item.hint,
+                        }))}
+                      />
+                    )}
+
+                    {actions.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => updateActions(actions.filter((_, i) => i !== idx))}
+                        title="Remover ação"
+                        className="shrink-0 rounded-lg border border-zinc-800/80 p-1.5 text-zinc-500 transition hover:border-rose-500/30 hover:bg-rose-500/10 hover:text-rose-400"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  {isTagsVariant && !rowIsTag && (
+                    <p className="rounded-lg border border-amber-500/25 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-300">
+                      Ação CRM legada preservada neste bloco ({op.type === 'set_stage' ? (stageLabelById.get(op.value || '') || op.value || 'etapa') : op.type}).
+                    </p>
                   )}
-                </div>
 
-                {op.type === 'add_lead_score' && (
-                  <input
-                    type="number"
-                    value={op.value || ''}
-                    onChange={(e) => {
-                      const next = [...actions];
-                      next[idx] = { ...op, value: e.target.value };
-                      updateActions(next);
-                    }}
-                    placeholder="Ex: 20 ou -10"
-                    className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs tabular-nums text-zinc-100"
-                  />
-                )}
+                  {op.type === 'add_lead_score' && (
+                    <div className="space-y-1.5">
+                      <input
+                        type="number"
+                        value={op.value || ''}
+                        onChange={(e) => {
+                          const next = [...actions];
+                          next[idx] = { ...op, value: e.target.value };
+                          updateActions(next);
+                        }}
+                        placeholder="Ex: 20 ou -10"
+                        className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs tabular-nums text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+                      />
+                      <div className="flex flex-wrap gap-1">
+                        {[-20, -10, 10, 20, 50].map((delta) => {
+                          const lbl = delta > 0 ? `+${delta}` : String(delta);
+                          const active = Number(op.value) === delta;
+                          return (
+                            <button
+                              key={delta}
+                              type="button"
+                              onClick={() => {
+                                const next = [...actions];
+                                next[idx] = { ...op, value: String(delta) };
+                                updateActions(next);
+                              }}
+                              className={`rounded-md border px-2 py-0.5 text-[10px] font-medium tabular-nums transition ${
+                                active
+                                  ? delta > 0
+                                    ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                                    : 'border-rose-500/50 bg-rose-500/15 text-rose-300'
+                                  : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                              }`}
+                            >
+                              {lbl} pts
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
 
-                {op.type === 'set_temperature' && (
-                  <select
-                    value={op.value || 'hot'}
-                    onChange={(e) => {
-                      const next = [...actions];
-                      next[idx] = { ...op, value: e.target.value };
-                      updateActions(next);
-                    }}
-                    className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
-                  >
-                    <option value="hot">Quente (hot)</option>
-                    <option value="warm">Morno (warm)</option>
-                    <option value="cold">Frio (cold)</option>
-                  </select>
-                )}
+                  {op.type === 'set_temperature' && (
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {TEMPERATURE_OPTIONS.map((t) => {
+                        const active = (op.value || 'hot') === t.value;
+                        return (
+                          <button
+                            key={t.value}
+                            type="button"
+                            onClick={() => {
+                              const next = [...actions];
+                              next[idx] = { ...op, value: t.value };
+                              updateActions(next);
+                            }}
+                            className={`rounded-lg border px-2 py-1.5 text-[11px] font-medium transition ${
+                              active
+                                ? t.activeClass
+                                : 'border-zinc-800 bg-[#111113] text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                            }`}
+                          >
+                            {t.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
 
-                {op.type === 'set_stage' && (
-                  <select
-                    value={op.value || 'buyer'}
-                    onChange={(e) => {
-                      const next = [...actions];
-                      next[idx] = { ...op, value: e.target.value };
-                      updateActions(next);
-                    }}
-                    className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
-                  >
-                    {CRM_STAGES.map((st) => (
-                      <option key={st.id} value={st.id}>
-                        {st.label}
-                      </option>
-                    ))}
-                  </select>
-                )}
-
-                {op.type === 'remove_from_campaign_group' && (
-                  <select
-                    value={op.value || ''}
-                    onChange={(e) => {
-                      const next = [...actions];
-                      next[idx] = { ...op, value: e.target.value };
-                      updateActions(next);
-                    }}
-                    className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
-                  >
-                    <option value="">Selecione a campanha...</option>
-                    {campaigns.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                )}
-
-                {(op.type === 'set_field' || op.type === 'clear_field') && (
-                  <input
-                    type="text"
-                    value={op.key || ''}
-                    onChange={(e) => {
-                      const next = [...actions];
-                      next[idx] = { ...op, key: e.target.value };
-                      updateActions(next);
-                    }}
-                    placeholder="Nome do campo (ex: plano)"
-                    className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
-                  />
-                )}
-
-                {op.type === 'notify_team' && (
-                  <div className="space-y-2">
-                    <input
-                      type="text"
-                      value={op.value || ''}
-                      onChange={(e) => {
+                  {op.type === 'set_stage' && (
+                    <ObsidianSelect
+                      ariaLabel="Etapa do funil no CRM"
+                      value={op.value || 'buyer'}
+                      onChange={(val) => {
                         const next = [...actions];
-                        next[idx] = { ...op, value: e.target.value };
+                        next[idx] = { ...op, value: val };
                         updateActions(next);
                       }}
-                      placeholder="WhatsApp do atendente (5511...)"
-                      className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
+                      options={CRM_STAGES.map((st) => ({
+                        value: st.id,
+                        label: st.label,
+                      }))}
                     />
+                  )}
+
+                  {op.type === 'remove_from_campaign_group' && (
+                    <ObsidianSelect
+                      ariaLabel="Campanha para remover o lead"
+                      value={op.value || ''}
+                      placeholder="Selecione a campanha..."
+                      onChange={(val) => {
+                        const next = [...actions];
+                        next[idx] = { ...op, value: val };
+                        updateActions(next);
+                      }}
+                      options={campaigns.map((c) => ({
+                        value: c.id,
+                        label: c.name,
+                      }))}
+                    />
+                  )}
+
+                  {(op.type === 'set_field' || op.type === 'clear_field') && (
                     <input
                       type="text"
                       value={op.key || ''}
@@ -1557,86 +1632,133 @@ export function FunnelBlockInspector({
                         next[idx] = { ...op, key: e.target.value };
                         updateActions(next);
                       }}
-                      placeholder="Nota (ex: Comprou {{produto}} - {{valor}})"
-                      className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
+                      placeholder="Nome do campo (ex: plano)"
+                      className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
                     />
-                    <VariablePicker
-                      compact
-                      onInsert={(tok) => {
-                        const next = [...actions];
-                        next[idx] = { ...op, key: `${op.key || ''}${tok}` };
-                        updateActions(next);
-                      }}
-                    />
-                  </div>
-                )}
+                  )}
 
-                {(op.type === 'add_tag' || op.type === 'remove_tag' || op.type === 'set_field') && (
-                  <div className="space-y-1.5">
-                    <input
-                      type="text"
-                      value={op.value || ''}
-                      onChange={(e) => {
-                        const next = [...actions];
-                        next[idx] = { ...op, value: e.target.value };
-                        updateActions(next);
-                      }}
-                      placeholder={
-                        op.type === 'set_field'
-                          ? 'Valor (ex: VIP ou {{produto}})'
-                          : 'Nome da etiqueta'
-                      }
-                      className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
-                    />
-                    {(op.type === 'add_tag' || op.type === 'remove_tag') && (
-                      <div className="flex flex-wrap gap-1">
-                        {['comprador', 'vip', 'reembolso', 'interessado'].map((preset) => (
-                          <button
-                            key={preset}
-                            type="button"
-                            onClick={() => {
-                              const next = [...actions];
-                              next[idx] = { ...op, value: preset };
-                              updateActions(next);
-                            }}
-                            className={`rounded-md border px-1.5 py-0.5 text-[10px] transition ${
-                              (op.value || '').trim().toLowerCase() === preset
-                                ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
-                                : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
-                            }`}
-                          >
-                            {preset}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    {op.type === 'set_field' && (
+                  {op.type === 'notify_team' && (
+                    <div className="space-y-2">
+                      <input
+                        type="text"
+                        value={op.value || ''}
+                        onChange={(e) => {
+                          const next = [...actions];
+                          next[idx] = { ...op, value: e.target.value };
+                          updateActions(next);
+                        }}
+                        placeholder="WhatsApp do atendente (5511...)"
+                        className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+                      />
+                      <input
+                        type="text"
+                        value={op.key || ''}
+                        onChange={(e) => {
+                          const next = [...actions];
+                          next[idx] = { ...op, key: e.target.value };
+                          updateActions(next);
+                        }}
+                        placeholder="Nota (ex: Comprou {{produto}} - {{valor}})"
+                        className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+                      />
                       <VariablePicker
                         compact
                         onInsert={(tok) => {
                           const next = [...actions];
-                          next[idx] = { ...op, value: `${op.value || ''}${tok}` };
+                          next[idx] = { ...op, key: `${op.key || ''}${tok}` };
                           updateActions(next);
                         }}
                       />
-                    )}
-                  </div>
-                )}
+                    </div>
+                  )}
 
-                {op.type === 'stop_other_funnels' && (
-                  <p className="text-[10.5px] text-zinc-500">
-                    Cancela automaticamente qualquer outro funil de recuperação/sequência rodando para este lead.
-                  </p>
-                )}
-              </div>
-            ))}
+                  {(rowIsTag || op.type === 'set_field') && (
+                    <div className="space-y-1.5">
+                      <input
+                        type="text"
+                        value={op.value || ''}
+                        onChange={(e) => {
+                          const next = [...actions];
+                          next[idx] = { ...op, value: e.target.value };
+                          updateActions(next);
+                        }}
+                        placeholder={
+                          op.type === 'set_field'
+                            ? 'Valor (ex: VIP ou {{produto}})'
+                            : 'Nome da etiqueta (ex: vip)'
+                        }
+                        className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+                      />
+                      {rowIsTag && (
+                        <div className="flex flex-wrap gap-1">
+                          {TAG_PRESETS.map((preset) => (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() => {
+                                const next = [...actions];
+                                next[idx] = { ...op, value: preset };
+                                updateActions(next);
+                              }}
+                              className={`rounded-md border px-2 py-0.5 text-[10px] font-medium transition ${
+                                (op.value || '').trim().toLowerCase() === preset
+                                  ? op.type === 'remove_tag'
+                                    ? 'border-rose-500/50 bg-rose-500/15 text-rose-300'
+                                    : 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                                  : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                              }`}
+                            >
+                              {preset}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {op.type === 'set_field' && (
+                        <VariablePicker
+                          compact
+                          onInsert={(tok) => {
+                            const next = [...actions];
+                            next[idx] = { ...op, value: `${op.value || ''}${tok}` };
+                            updateActions(next);
+                          }}
+                        />
+                      )}
+                    </div>
+                  )}
+
+                  {op.type === 'stop_other_funnels' && (
+                    <p className="text-[10.5px] leading-relaxed text-zinc-500">
+                      Encerra automaticamente qualquer outro fluxo paralelo rodando para este lead.
+                    </p>
+                  )}
+
+                  {op.type === 'pause_bot' && (
+                    <p className="text-[10.5px] leading-relaxed text-zinc-500">
+                      Pausa as respostas automáticas para que sua equipe assuma o atendimento.
+                    </p>
+                  )}
+                </div>
+              );
+            })}
 
             <button
               type="button"
-              onClick={() => updateActions([...actions, { type: 'add_tag', value: '' }])}
-              className="flex w-full items-center justify-center gap-1 rounded-lg border border-dashed border-zinc-700 py-1.5 text-[11px] font-medium text-teal-300 hover:border-teal-500/50"
+              onClick={() =>
+                updateActions([
+                  ...actions,
+                  isTagsVariant
+                    ? { type: 'add_tag', value: '' }
+                    : { type: 'set_stage', value: 'qualified' },
+                ])
+              }
+              className={`flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed py-2 text-[11px] font-medium transition ${
+                isTagsVariant
+                  ? 'border-zinc-700 text-teal-300 hover:border-teal-500/50 hover:bg-teal-500/5'
+                  : 'border-zinc-700 text-sky-300 hover:border-sky-500/50 hover:bg-sky-500/5'
+              }`}
             >
-              <Plus className="h-3 w-3" /> Adicionar Ação
+              <Plus className="h-3.5 w-3.5" />
+              {isTagsVariant ? 'Adicionar Etiqueta' : 'Adicionar Ação CRM'}
             </button>
           </div>
         );
@@ -1797,7 +1919,7 @@ export function FunnelBlockInspector({
                 >
                   <option value="image">Imagem</option>
                   <option value="video">Vídeo</option>
-                  <option value="ptt">Áudio PTT</option>
+                  <option value="ptt">Áudio</option>
                   <option value="document">Documento (PDF)</option>
                 </select>
                 <MediaUploadField

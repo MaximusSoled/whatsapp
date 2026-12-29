@@ -307,9 +307,9 @@ export function FunnelStartInspector({
               className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-2 text-xs text-zinc-100"
             >
               <option value="">Qualquer resultado da pesquisa</option>
-              <option value="hot">Quente (hot)</option>
-              <option value="warm">Morno (warm)</option>
-              <option value="cold">Frio (cold)</option>
+              <option value="hot">Quente</option>
+              <option value="warm">Morno</option>
+              <option value="cold">Frio</option>
             </select>
             <p className="text-[10px] text-zinc-500">
               Libera {'{{lead_score}}'}, {'{{temperatura}}'} e {'{{resumo_pesquisa}}'}.

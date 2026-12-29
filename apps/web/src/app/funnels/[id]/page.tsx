@@ -41,7 +41,10 @@ import {
   FunnelNodeCard,
   type CustomNodeData,
 } from '@/components/funnels/FunnelNodeCard';
-import { FunnelBlockPalette } from '@/components/funnels/FunnelBlockPalette';
+import {
+  FUNNEL_NODE_DRAG_MIME,
+  FunnelBlockPalette,
+} from '@/components/funnels/FunnelBlockPalette';
 import { FunnelStartInspector } from '@/components/funnels/FunnelStartInspector';
 import { FunnelBlockInspector } from '@/components/funnels/FunnelBlockInspector';
 import {
@@ -52,6 +55,7 @@ import {
 import {
   TRIGGER_MAP,
   formatDurationPtBr,
+  inferTagNodeVariant,
   type IntegrationSummaryItem,
 } from '@/components/funnels/funnel-catalog';
 
@@ -120,6 +124,12 @@ export default function FunnelEditorPage() {
   const [showAddMenu, setShowAddMenu] = useState(false);
   const [rfInstance, setRfInstance] =
     useState<ReactFlowInstance<Node<CustomNodeData>, Edge> | null>(null);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
+      setShowAddMenu(true);
+    }
+  }, []);
 
   const [execModalOpen, setExecModalOpen] = useState(false);
   const [loadingExecs, setLoadingExecs] = useState(false);
@@ -298,8 +308,12 @@ export default function FunnelEditorPage() {
     }
   }
 
-  function addBlock(nodeType: CustomNodeData['nodeType']) {
-    const nid = `n_${Date.now().toString(36)}`;
+  function addBlock(
+    nodeType: CustomNodeData['nodeType'],
+    variant?: 'tags' | 'crm',
+    positionOverride?: { x: number; y: number },
+  ) {
+    const nid = `n_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
     const defaults: Record<CustomNodeData['nodeType'], Partial<CustomNodeData>> = {
       start: { label: 'Início' },
       content: {
@@ -313,7 +327,7 @@ export default function FunnelEditorPage() {
         ],
       },
       message: { label: 'Mensagem rápida', text: '{Oi|Olá} {{primeiro_nome}}!' },
-      audio: { label: 'Áudio PTT', fileUrl: '' },
+      audio: { label: 'Áudio', fileUrl: '' },
       menu: {
         label: 'Enquete / Botões',
         text: 'Escolha uma opção:',
@@ -333,10 +347,18 @@ export default function FunnelEditorPage() {
         rules: [{ field: 'is_buyer', operator: 'is_false' }],
       },
       randomizer: { label: 'Teste A/B', splitPercent: 50 },
-      tag: {
-        label: 'Ações CRM',
-        actions: [{ type: 'add_tag', value: 'lead-quente' }],
-      },
+      tag:
+        variant === 'crm'
+          ? {
+              label: 'Ações CRM',
+              variant: 'crm',
+              actions: [{ type: 'set_stage', value: 'qualified' }],
+            }
+          : {
+              label: 'Etiquetas',
+              variant: 'tags',
+              actions: [{ type: 'add_tag', value: 'interessado' }],
+            },
       subfunnel: { label: 'Conectar Fluxo', targetFunnelId: '' },
       webhook: { label: 'Webhook Externo', webhookUrl: '' },
       group_action: {
@@ -353,9 +375,11 @@ export default function FunnelEditorPage() {
     const anchorNode = nodes.find((n) => n.id === selectedNodeId) || nodes[nodes.length - 1];
     const outgoingIndex = anchorNode ? edges.filter((e) => e.source === anchorNode.id).length : 0;
 
-    const pos = anchorNode
-      ? { x: anchorNode.position.x + 350, y: anchorNode.position.y + outgoingIndex * 180 }
-      : { x: 80 + nodes.length * 320, y: 140 };
+    const pos =
+      positionOverride ??
+      (anchorNode
+        ? { x: anchorNode.position.x + 350, y: anchorNode.position.y + outgoingIndex * 180 }
+        : { x: 80 + nodes.length * 320, y: 140 });
 
     setNodes((nds) => [
       ...nds,
@@ -370,6 +394,32 @@ export default function FunnelEditorPage() {
     setIsDirty(true);
     setSelectedNodeId(null);
     setInspectorOpen(false);
+  }
+
+  function handleCanvasDragOver(e: React.DragEvent) {
+    if (!e.dataTransfer.types.includes(FUNNEL_NODE_DRAG_MIME)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  }
+
+  function handleCanvasDrop(e: React.DragEvent) {
+    const raw = e.dataTransfer.getData(FUNNEL_NODE_DRAG_MIME);
+    if (!raw || !rfInstance) return;
+    e.preventDefault();
+    try {
+      const parsed = JSON.parse(raw) as {
+        type?: CustomNodeData['nodeType'];
+        variant?: 'tags' | 'crm';
+      };
+      if (!parsed.type) return;
+      const flowPos = rfInstance.screenToFlowPosition({ x: e.clientX, y: e.clientY });
+      addBlock(parsed.type, parsed.variant, {
+        x: Math.round(flowPos.x - 152),
+        y: Math.round(flowPos.y - 28),
+      });
+    } catch {
+      // ignore invalid drag payload
+    }
   }
 
   const selectedNode = nodes.find((n) => n.id === selectedNodeId);
@@ -591,7 +641,7 @@ export default function FunnelEditorPage() {
           if (item.kind === 'text' && item.text) {
             newMsgs.push({ from: 'bot', text: resolveSimTemplate(item.text, simContext) });
           } else if (item.kind === 'ptt') {
-            newMsgs.push({ from: 'bot', text: `[Áudio PTT: ${item.fileName || 'gravado'}]` });
+            newMsgs.push({ from: 'bot', text: `[Áudio: ${item.fileName || 'gravado'}]` });
           } else if (item.kind === 'image') {
             newMsgs.push({ from: 'bot', text: `[Imagem: ${item.text || item.fileName || 'anexo'}]` });
           } else if (item.kind === 'link') {
@@ -616,7 +666,7 @@ export default function FunnelEditorPage() {
       } else if (d.nodeType === 'message' && d.text) {
         newMsgs.push({ from: 'bot', text: resolveSimTemplate(d.text, simContext) });
       } else if (d.nodeType === 'audio') {
-        newMsgs.push({ from: 'bot', text: `[Áudio PTT: ${d.fileName || 'anexo'}]` });
+        newMsgs.push({ from: 'bot', text: `[Áudio: ${d.fileName || 'anexo'}]` });
       } else if (d.nodeType === 'menu') {
         const opts = (d.choices || []).map((c, i) => `${i + 1}. ${c}`).join('\n');
         newMsgs.push({
@@ -626,7 +676,13 @@ export default function FunnelEditorPage() {
       } else if (d.nodeType === 'delay') {
         newMsgs.push({ from: 'bot', text: `[Atraso de ${formatDurationPtBr(d.seconds || 60)}]` });
       } else if (d.nodeType === 'tag') {
-        newMsgs.push({ from: 'bot', text: `[Ação CRM silenciosa executada]` });
+        newMsgs.push({
+          from: 'bot',
+          text:
+            inferTagNodeVariant(d) === 'tags'
+              ? `[Etiquetas atualizadas silenciosamente]`
+              : `[Ação CRM silenciosa executada]`,
+        });
       } else if (d.nodeType === 'group_action') {
         newMsgs.push({ from: 'bot', text: `[Ação em grupos: ${d.groupAction || 'send_message'}]` });
       } else if (d.nodeType === 'condition') {
@@ -868,11 +924,29 @@ export default function FunnelEditorPage() {
 
       {/* Main Split Workspace */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* Compact Draggable Left Block Palette */}
+        {showAddMenu && (
+          <>
+            <div
+              className="fixed inset-0 z-30 bg-black/50 backdrop-blur-[1px] lg:hidden"
+              onClick={() => setShowAddMenu(false)}
+            />
+            <FunnelBlockPalette
+              onSelect={(type, variant) => addBlock(type, variant)}
+              onClose={() => setShowAddMenu(false)}
+            />
+          </>
+        )}
+
         {/* React Flow Canvas */}
-        <div className="relative min-w-0 flex-1 bg-[#09090b]">
+        <div
+          onDragOver={handleCanvasDragOver}
+          onDrop={handleCanvasDrop}
+          className="relative min-w-0 flex-1 bg-[#09090b]"
+        >
           {nodes.length <= 2 && (
             <div className="pointer-events-none absolute left-1/2 top-3 z-20 hidden -translate-x-1/2 rounded-full border border-zinc-800/90 bg-[#111113]/90 px-3.5 py-1.5 text-[11px] text-zinc-400 backdrop-blur-sm sm:block">
-              Clique em um bloco para editar · Arraste da bolinha verde até a cinza para conectar
+              Arraste blocos da esquerda · Clique em um card para editar · Conecte pelas bolinhas
             </div>
           )}
 
@@ -959,33 +1033,28 @@ export default function FunnelEditorPage() {
           )}
 
           {/* Bottom Left Action Dock */}
-          <div className="fixed bottom-4 left-4 z-30 flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setShowAddMenu((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2.5 text-xs font-semibold text-zinc-950 shadow-lg hover:bg-emerald-400"
-            >
-              <Plus className="h-4 w-4" />
-              Adicionar Bloco
-            </button>
+          <div className="absolute bottom-4 left-4 z-30 flex items-center gap-2">
+            {!showAddMenu && (
+              <button
+                type="button"
+                onClick={() => setShowAddMenu(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3 py-2 text-xs font-semibold text-zinc-950 shadow-lg hover:bg-emerald-400"
+              >
+                <Plus className="h-4 w-4" />
+                Blocos
+              </button>
+            )}
 
             <button
               type="button"
               onClick={autoOrganizeNodes}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-[#111113]/95 px-3 py-2.5 text-xs font-medium text-zinc-300 shadow-lg backdrop-blur-sm hover:border-zinc-700 hover:text-zinc-100"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-[#111113]/95 px-3 py-2 text-xs font-medium text-zinc-300 shadow-lg backdrop-blur-sm hover:border-zinc-700 hover:text-zinc-100"
               title="Organizar blocos automaticamente"
             >
               <LayoutGrid className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Organizar</span>
             </button>
           </div>
-
-          {showAddMenu && (
-            <FunnelBlockPalette
-              onSelect={(type) => addBlock(type)}
-              onClose={() => setShowAddMenu(false)}
-            />
-          )}
         </div>
 
         {/* Right Inspector / Simulator Drawer */}

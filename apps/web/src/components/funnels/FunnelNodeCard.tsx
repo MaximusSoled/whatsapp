@@ -23,8 +23,15 @@ import {
   Users,
   OctagonX,
   QrCode,
+  SlidersHorizontal,
 } from 'lucide-react';
-import { formatDurationPtBr, TRIGGER_MAP } from './funnel-catalog';
+import {
+  CRM_STAGES,
+  formatDurationPtBr,
+  inferTagNodeVariant,
+  TEMPERATURE_OPTIONS,
+  TRIGGER_MAP,
+} from './funnel-catalog';
 
 export interface ContentStepItem {
   id: string;
@@ -83,6 +90,7 @@ export interface CustomNodeData extends Record<string, unknown> {
   checkoutConnected?: boolean;
   expectedReply?: string;
   tag?: string;
+  variant?: 'tags' | 'crm';
   choices?: string[];
   items?: ContentStepItem[];
 }
@@ -131,7 +139,7 @@ function WhatsAppAudioBubble({ fileName }: { fileName?: string }) {
         </div>
       </div>
       <div className="mt-1 flex items-center justify-between text-[9.5px] text-[#8696a0]">
-        <span className="max-w-[140px] truncate">{fileName || '0:14 · Áudio PTT'}</span>
+        <span className="max-w-[140px] truncate">{fileName || '0:14 · Áudio'}</span>
         <span className="flex items-center gap-1">
           agora <CheckCheck className="h-3 w-3 text-[#53bdeb]" />
         </span>
@@ -364,7 +372,11 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
           ) : nodeData.nodeType === 'randomizer' ? (
             <Shuffle className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
           ) : nodeData.nodeType === 'tag' ? (
-            <Tag className="h-3.5 w-3.5 shrink-0 text-teal-400" />
+            inferTagNodeVariant(nodeData) === 'tags' ? (
+              <Tag className="h-3.5 w-3.5 shrink-0 text-teal-400" />
+            ) : (
+              <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+            )
           ) : nodeData.nodeType === 'subfunnel' ? (
             <Link2 className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
           ) : nodeData.nodeType === 'group_action' ? (
@@ -624,34 +636,72 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
             </div>
           )}
 
-          {nodeData.nodeType === 'tag' && (
-            <div className="space-y-1 rounded-lg border border-white/[0.08] bg-[#232329] p-2.5 text-[11px] text-teal-300">
-              {actionsList.length > 0 ? (
-                <div className="space-y-0.5 font-mono text-[10.5px]">
-                  {actionsList.slice(0, 3).map((op, i) => (
-                    <div key={i} className="truncate">
-                      {op.type === 'add_tag' && `+ etiqueta: ${op.value || '...'}`}
-                      {op.type === 'remove_tag' && `- etiqueta: ${op.value || '...'}`}
-                      {op.type === 'set_stage' && `→ etapa: ${op.value || '...'}`}
-                      {op.type === 'add_lead_score' && `★ score: ${Number(op.value || 0) >= 0 ? `+${op.value || 0}` : op.value}`}
-                      {op.type === 'set_temperature' && `● temp: ${op.value || '...'}`}
-                      {op.type === 'set_field' && `= ${op.key || 'campo'}`}
-                      {op.type === 'clear_field' && `× limpar ${op.key || 'campo'}`}
-                      {op.type === 'remove_from_campaign_group' && '− remover de grupos'}
-                      {op.type === 'stop_other_funnels' && '■ parar outros funis'}
-                      {op.type === 'pause_bot' && '⏸ pausar bot (humano)'}
-                      {op.type === 'notify_team' && '🔔 notificar equipe'}
-                    </div>
-                  ))}
-                  {actionsList.length > 3 && (
-                    <div className="text-zinc-500">+{actionsList.length - 3} ação(ões)</div>
-                  )}
-                </div>
-              ) : (
-                <span className="font-mono">+{nodeData.tag || 'lead-quente'}</span>
-              )}
-            </div>
-          )}
+          {nodeData.nodeType === 'tag' && (() => {
+            const isTags = inferTagNodeVariant(nodeData) === 'tags';
+            const stageLabel = new Map<string, string>(CRM_STAGES.map((s) => [s.id, s.label]));
+            const tempLabel = new Map<string, string>(
+              TEMPERATURE_OPTIONS.map((t) => [t.value, t.label]),
+            );
+            return (
+              <div
+                className={`space-y-1.5 rounded-lg border border-white/[0.08] bg-[#232329] p-2.5 text-[11px] ${
+                  isTags ? 'text-teal-300' : 'text-sky-300'
+                }`}
+              >
+                {actionsList.length > 0 ? (
+                  <div className="flex flex-wrap gap-1">
+                    {actionsList.slice(0, 4).map((op, i) => {
+                      if (op.type === 'add_tag') {
+                        return (
+                          <span
+                            key={i}
+                            className="inline-flex max-w-full items-center truncate rounded-md border border-emerald-500/30 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300"
+                          >
+                            + {op.value || 'etiqueta'}
+                          </span>
+                        );
+                      }
+                      if (op.type === 'remove_tag') {
+                        return (
+                          <span
+                            key={i}
+                            className="inline-flex max-w-full items-center truncate rounded-md border border-rose-500/30 bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-medium text-rose-300"
+                          >
+                            − {op.value || 'etiqueta'}
+                          </span>
+                        );
+                      }
+                      return (
+                        <div key={i} className="w-full truncate text-[10.5px] text-zinc-200">
+                          {op.type === 'set_stage' &&
+                            `→ Etapa: ${stageLabel.get(op.value || '') || op.value || '...'}`}
+                          {op.type === 'add_lead_score' &&
+                            `★ Pontos: ${Number(op.value || 0) >= 0 ? `+${op.value || 0}` : op.value}`}
+                          {op.type === 'set_temperature' &&
+                            `● Temperatura: ${tempLabel.get(op.value || '') || op.value || '...'}`}
+                          {op.type === 'set_field' && `= Campo: ${op.key || '...'}`}
+                          {op.type === 'clear_field' && `× Limpar: ${op.key || '...'}`}
+                          {op.type === 'remove_from_campaign_group' && '− Remover de grupos'}
+                          {op.type === 'stop_other_funnels' && '■ Encerrar outros fluxos'}
+                          {op.type === 'pause_bot' && '⏸ Pausar automação'}
+                          {op.type === 'notify_team' && '🔔 Avisar equipe'}
+                        </div>
+                      );
+                    })}
+                    {actionsList.length > 4 && (
+                      <div className="w-full text-[10px] text-zinc-500">
+                        +{actionsList.length - 4} ação(ões)
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <span className="inline-flex rounded-md border border-teal-500/30 bg-teal-500/15 px-1.5 py-0.5 text-[10px] font-medium text-teal-300">
+                    + {nodeData.tag || 'interessado'}
+                  </span>
+                )}
+              </div>
+            );
+          })()}
 
           {nodeData.nodeType === 'subfunnel' && (
             <div className="truncate rounded-lg border border-white/[0.08] bg-[#232329] p-2.5 text-[11.5px] text-cyan-300">
