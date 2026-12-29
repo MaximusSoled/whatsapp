@@ -15,6 +15,7 @@ export async function analyticsRoutes(app: FastifyInstance) {
       campaigns,
       funnels,
       executions,
+      totalExecutionsCount,
       broadcastItemsCount,
       scheduledPendingCount,
       recentEvents,
@@ -42,6 +43,9 @@ export async function analyticsRoutes(app: FastifyInstance) {
           funnel: { select: { name: true, folder: true } },
           contact: { select: { phone: true, name: true } },
         },
+      }),
+      prisma.funnelExecution.count({
+        where: { funnel: { projectId: project.id } },
       }),
       prisma.broadcastItem.count({
         where: { broadcast: { projectId: project.id } },
@@ -150,7 +154,7 @@ export async function analyticsRoutes(app: FastifyInstance) {
         connectedChips: instances.filter((i) => i.status === 'connected').length,
         totalChips: instances.length,
         activeFunnels: funnels.filter((f) => f.active).length,
-        totalExecutions: executions.length,
+        totalExecutions: totalExecutionsCount,
         completed,
         canceled,
         failed,
@@ -164,7 +168,7 @@ export async function analyticsRoutes(app: FastifyInstance) {
             : 0,
       },
       automationSplit: {
-        automated: executions.length,
+        automated: totalExecutionsCount,
         manual: manualCount,
       },
       hourlyHeatmap,

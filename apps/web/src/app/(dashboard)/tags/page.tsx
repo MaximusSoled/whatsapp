@@ -64,6 +64,18 @@ export default function TagsPage() {
     void loadTags();
   }, [activeProjectId, projectLoading, loadTags]);
 
+  useEffect(() => {
+    if (!modalOpen && !deletingTag) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (deletingTag && !deleting) setDeletingTag(null);
+        else if (modalOpen && !saving) setModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [modalOpen, deletingTag, deleting, saving]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return tags.filter((t) => {
@@ -429,6 +441,7 @@ export default function TagsPage() {
               </div>
               <button
                 type="button"
+                aria-label="Fechar janela de etiqueta"
                 onClick={() => setModalOpen(false)}
                 className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
               >

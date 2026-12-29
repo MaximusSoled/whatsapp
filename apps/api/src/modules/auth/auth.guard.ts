@@ -13,7 +13,18 @@ export async function authenticate(request: FastifyRequest, reply: FastifyReply)
     await request.jwtVerify();
     const user = request.user as { jti?: string } | undefined;
     if (user?.jti) {
-      const revoked = await redis.get(`${REVOKED_JTI_PREFIX}${user.jti}`).catch(() => null);
+      let revoked: string | null = null;
+      try {
+        revoked = await redis.get(`${REVOKED_JTI_PREFIX}${user.jti}`);
+      } catch (redisErr) {
+        request.log.error(
+          { err: redisErr },
+          'Failed to verify JWT revocation list in Redis',
+        );
+        if (process.env.STRICT_REDIS_AUTH === 'true') {
+          return reply.code(503).send({ error: 'Serviço de autenticação temporariamente indisponível' });
+        }
+      }
       if (revoked) {
         return reply.code(401).send({ error: 'Sessão expirada ou revogada' });
       }

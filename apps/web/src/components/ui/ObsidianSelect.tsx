@@ -7,6 +7,7 @@ export interface ObsidianSelectOption {
   value: string;
   label: string;
   hint?: string;
+  group?: string;
 }
 
 interface ObsidianSelectProps {
@@ -14,6 +15,7 @@ interface ObsidianSelectProps {
   onChange: (value: string) => void;
   options: ObsidianSelectOption[];
   placeholder?: string;
+  emptyText?: string;
   ariaLabel?: string;
   className?: string;
   compact?: boolean;
@@ -25,12 +27,14 @@ export function ObsidianSelect({
   onChange,
   options,
   placeholder = 'Selecionar...',
+  emptyText = 'Nenhuma opção disponível',
   ariaLabel,
   className = '',
   compact = false,
   disabled = false,
 }: ObsidianSelectProps) {
   const [open, setOpen] = useState(false);
+  const [openUp, setOpenUp] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   const selected = options.find((o) => o.value === value);
@@ -41,6 +45,11 @@ export function ObsidianSelect({
 
   useEffect(() => {
     if (!open) return;
+    const rect = rootRef.current?.getBoundingClientRect();
+    if (rect) {
+      const spaceBelow = window.innerHeight - rect.bottom;
+      setOpenUp(spaceBelow < 240 && rect.top > spaceBelow);
+    }
     const onPointerDown = (e: MouseEvent) => {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
         setOpen(false);
@@ -49,6 +58,7 @@ export function ObsidianSelect({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
+        e.preventDefault();
         setOpen(false);
       }
     };
@@ -59,6 +69,17 @@ export function ObsidianSelect({
       document.removeEventListener('keydown', onKeyDown, true);
     };
   }, [open]);
+
+  const hasGroups = options.some((o) => Boolean(o.group));
+  const groupedEntries = hasGroups
+    ? options.reduce<Array<{ group: string; items: ObsidianSelectOption[] }>>((acc, opt) => {
+        const g = opt.group || '';
+        const existing = acc.find((entry) => entry.group === g);
+        if (existing) existing.items.push(opt);
+        else acc.push({ group: g, items: [opt] });
+        return acc;
+      }, [])
+    : [{ group: '', items: options }];
 
   return (
     <div ref={rootRef} className={`relative ${className}`}>
@@ -87,36 +108,51 @@ export function ObsidianSelect({
       {open && (
         <div
           role="listbox"
-          className="absolute left-0 right-0 z-[70] mt-1.5 max-h-64 min-w-[180px] overflow-y-auto rounded-xl border border-zinc-700/90 bg-[#111114] p-1 shadow-2xl"
+          className={`absolute left-0 right-0 z-[80] max-h-64 min-w-[180px] overflow-y-auto rounded-xl border border-zinc-700/90 bg-[#111114] p-1 shadow-2xl ${
+            openUp ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
+          }`}
         >
-          {options.map((opt) => {
-            const active = opt.value === value;
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                role="option"
-                aria-selected={active}
-                onClick={() => {
-                  onChange(opt.value);
-                  setOpen(false);
-                }}
-                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition ${
-                  active
-                    ? 'bg-emerald-500/15 text-emerald-300'
-                    : 'text-zinc-300 hover:bg-zinc-800/80 hover:text-zinc-100'
-                }`}
-              >
-                <div className="min-w-0">
-                  <p className="truncate text-xs font-medium">{opt.label}</p>
-                  {opt.hint && (
-                    <p className="truncate text-[10px] text-zinc-500">{opt.hint}</p>
-                  )}
-                </div>
-                {active && <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" />}
-              </button>
-            );
-          })}
+          {options.length === 0 ? (
+            <p className="px-2.5 py-3 text-center text-[11px] text-zinc-500">{emptyText}</p>
+          ) : (
+            groupedEntries.map((section) => (
+              <div key={section.group || 'default'}>
+                {section.group && (
+                  <p className="px-2.5 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                    {section.group}
+                  </p>
+                )}
+                {section.items.map((opt) => {
+                  const active = opt.value === value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      onClick={() => {
+                        onChange(opt.value);
+                        setOpen(false);
+                      }}
+                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition ${
+                        active
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : 'text-zinc-300 hover:bg-zinc-800/80 hover:text-zinc-100'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-medium">{opt.label}</p>
+                        {opt.hint && (
+                          <p className="truncate text-[10px] text-zinc-500">{opt.hint}</p>
+                        )}
+                      </div>
+                      {active && <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" />}
+                    </button>
+                  );
+                })}
+              </div>
+            ))
+          )}
         </div>
       )}
     </div>

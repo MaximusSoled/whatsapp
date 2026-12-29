@@ -14,6 +14,8 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import { formatInstanceStatus } from '@/lib/labels';
+import { ObsidianSelect } from '@/components/ui/ObsidianSelect';
+import { ConfirmModal } from '@/components/ui/ConfirmModal';
 
 interface Instance {
   id: string;
@@ -36,12 +38,23 @@ export default function InstancesPage() {
   const [successMsg, setSuccessMsg] = useState('');
 
   const [refreshingQr, setRefreshingQr] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<Instance | null>(null);
+  const [deletingInstance, setDeletingInstance] = useState(false);
   const [qrModal, setQrModal] = useState<{
     instanceId: string;
     name: string;
     qrcode?: string;
     paircode?: string;
   } | null>(null);
+
+  useEffect(() => {
+    if (!qrModal) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setQrModal(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [qrModal]);
 
   async function loadInstances() {
     setLoading(true);
@@ -155,20 +168,22 @@ export default function InstancesPage() {
     }
   }
 
-  async function handleDelete(inst: Instance) {
-    if (
-      !window.confirm(
-        `Remover o WhatsApp "${inst.name}" do ZapLaunch?\n\nAs campanhas vinculadas perderão a conexão até você escolher outro número.`,
-      )
-    ) {
-      return;
-    }
+  function handleDelete(inst: Instance) {
+    setDeleteTarget(inst);
+  }
+
+  async function confirmDeleteInstance() {
+    if (!deleteTarget) return;
+    setDeletingInstance(true);
     setError('');
     try {
-      await apiFetch(`/api/instances/${inst.id}`, { method: 'DELETE' });
+      await apiFetch(`/api/instances/${deleteTarget.id}`, { method: 'DELETE' });
+      setDeleteTarget(null);
       await loadInstances();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao remover WhatsApp.');
+    } finally {
+      setDeletingInstance(false);
     }
   }
 
@@ -231,22 +246,24 @@ export default function InstancesPage() {
             <div className="mt-3 grid gap-3 rounded-xl border border-zinc-800/80 bg-[#09090b] p-3.5 sm:grid-cols-2">
               <div>
                 <label className="mb-1 block text-[11px] text-zinc-400">Tipo de conexão</label>
-                <select
+                <ObsidianSelect
+                  ariaLabel="Tipo de conexão"
                   value={provider}
-                  onChange={(e) => setProvider(e.target.value as typeof provider)}
-                  className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100 outline-none focus:border-emerald-500"
-                >
-                  <option value="evolution">Padrão — QR Code Direto (Recomendado)</option>
-                  <option value="uazapi">Uazapi.dev (com token)</option>
-                  <option value="meta_cloud">API Oficial da Meta (apenas 1x1)</option>
-                </select>
+                  onChange={(v) => setProvider(v as typeof provider)}
+                  options={[
+                    { value: 'evolution', label: 'Padrão — QR Code Direto (Recomendado)' },
+                    { value: 'uazapi', label: 'Uazapi.dev (com token)' },
+                    { value: 'meta_cloud', label: 'API Oficial da Meta (apenas 1x1)' },
+                  ]}
+                />
               </div>
               {provider !== 'evolution' && (
                 <div>
                   <label className="mb-1 block text-[11px] text-zinc-400">Token da conta</label>
                   <input
-                    type="text"
+                    type="password"
                     required
+                    autoComplete="new-password"
                     value={apiToken}
                     onChange={(e) => setApiToken(e.target.value)}
                     placeholder="Cole o token fornecido pelo provedor"
@@ -360,7 +377,12 @@ export default function InstancesPage() {
       )}
 
       {qrModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setQrModal(null);
+          }}
+        >
           <div className="max-h-[90vh] w-full max-w-sm overflow-y-auto rounded-2xl border border-zinc-800 bg-[#111113] p-6 text-center shadow-2xl">
             <h3 className="text-base font-semibold text-zinc-100">Conectar {qrModal.name}</h3>
             <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
@@ -424,6 +446,16 @@ export default function InstancesPage() {
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        open={Boolean(deleteTarget)}
+        title={`Remover "${deleteTarget?.name || ''}"?`}
+        description="As campanhas vinculadas perderão a conexão até você escolher outro número."
+        confirmLabel="Remover WhatsApp"
+        loading={deletingInstance}
+        onConfirm={() => void confirmDeleteInstance()}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
   );
 }

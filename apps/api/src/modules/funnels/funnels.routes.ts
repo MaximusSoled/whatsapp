@@ -341,11 +341,21 @@ export async function funnelsRoutes(app: FastifyInstance) {
       return { execution: updated };
     }
     if (action === 'resume') {
+      const { canResumeFunnelExecution } = await import('../../lib/daily-limit.js');
+      if (!canResumeFunnelExecution(exec.status)) {
+        return reply.code(400).send({
+          error: 'Apenas execuções pausadas ou com falha podem ser retomadas.',
+        });
+      }
       const updated = await prisma.funnelExecution.update({
         where: { id: exec.id },
         data: { status: 'running' },
       });
-      await funnelQueue.add('step-funnel', { executionId: exec.id });
+      await funnelQueue.add(
+        'step-funnel',
+        { executionId: exec.id },
+        { jobId: `funnel-resume-${exec.id}-${Date.now()}` },
+      );
       return { execution: updated };
     }
     return reply.code(400).send({ error: 'Ação inválida' });

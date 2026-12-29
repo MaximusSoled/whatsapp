@@ -21,6 +21,7 @@ import {
   Search,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
+import { ConfirmModal } from '@/components/ui/ConfirmModal';
 
 const POPULAR_PLATFORM_IDS = new Set(['hotmart', 'kiwify', 'ticto', 'eduzz']);
 
@@ -188,14 +189,38 @@ export default function IntegrationsPage() {
     }
   }
 
+  const [confirmClearSecretOpen, setConfirmClearSecretOpen] = useState(false);
+
   useEffect(() => {
     void loadAll('');
   }, []);
 
+  useEffect(() => {
+    if (!configPlatform && !simOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !confirmClearSecretOpen) {
+        if (simOpen) setSimOpen(false);
+        else if (configPlatform) setConfigPlatform(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [configPlatform, simOpen, confirmClearSecretOpen]);
+
   function copyValue(text: string, id: string) {
-    navigator.clipboard.writeText(text).catch(() => {});
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 1800);
+    if (!navigator.clipboard?.writeText) {
+      showToast('err', 'Seu navegador não permitiu copiar automaticamente. Selecione e copie o link.');
+      return;
+    }
+    navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        setCopiedId(id);
+        setTimeout(() => setCopiedId(null), 1800);
+      })
+      .catch(() => {
+        showToast('err', 'Não foi possível copiar para a área de transferência.');
+      });
   }
 
   function openConfigModal(platform: IntegrationView) {
@@ -253,6 +278,15 @@ export default function IntegrationsPage() {
 
   async function handleSimulate(e: React.FormEvent) {
     e.preventDefault();
+    const rawAmount = simAmount.trim();
+    const parsedAmount = rawAmount ? Number(rawAmount.replace(',', '.')) : undefined;
+    if (
+      parsedAmount !== undefined &&
+      (!Number.isFinite(parsedAmount) || parsedAmount <= 0 || parsedAmount > 1_000_000)
+    ) {
+      showToast('err', 'Informe um valor válido maior que zero para simular.');
+      return;
+    }
     setSimRunning(true);
     setSimResult(null);
     try {
@@ -266,7 +300,7 @@ export default function IntegrationsPage() {
             name: simName.trim() || undefined,
             email: simEmail.trim() || undefined,
             productName: simProduct.trim() || undefined,
-            amountReais: Number(simAmount.replace(',', '.')) || 497,
+            ...(parsedAmount !== undefined ? { amountReais: parsedAmount } : {}),
             triggerFunnels: simTriggerFunnels,
           }),
         },
@@ -719,7 +753,12 @@ export default function IntegrationsPage() {
 
       {/* Platform Config Modal */}
       {configPlatform && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setConfigPlatform(null);
+          }}
+        >
           <form
             onSubmit={handleSaveConfig}
             className="max-h-[90vh] w-full max-w-xl space-y-5 overflow-y-auto rounded-2xl border border-zinc-800 bg-[#111113] p-6 shadow-2xl"
@@ -733,6 +772,7 @@ export default function IntegrationsPage() {
               </div>
               <button
                 type="button"
+                aria-label="Fechar configuração"
                 onClick={() => setConfigPlatform(null)}
                 className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800"
               >
@@ -1028,6 +1068,20 @@ export default function IntegrationsPage() {
           </form>
         </div>
       )}
+
+      <ConfirmModal
+        open={confirmClearSecretOpen}
+        title={`Remover token de segurança da ${configPlatform?.name || ''}?`}
+        description="Sem um token configurado, a rota de webhook deixará de validar a assinatura dos envios desta plataforma (a menos que o modo estrito esteja ativo)."
+        confirmLabel="Remover token"
+        variant="warning"
+        loading={savingConfig}
+        onConfirm={async () => {
+          await handleClearSecret();
+          setConfirmClearSecretOpen(false);
+        }}
+        onCancel={() => setConfirmClearSecretOpen(false)}
+      />
     </div>
   );
 }

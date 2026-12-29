@@ -146,14 +146,10 @@ export default function DashboardPage() {
   const [campaigns, setCampaigns] = useState<CampaignSummary[]>([]);
   const [connectedIntegrations, setConnectedIntegrations] = useState(0);
   const [onboardingDismissed, setOnboardingDismissed] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  useEffect(() => {
-    try {
-      setOnboardingDismissed(localStorage.getItem('zl_onboarding_dismissed') === '1');
-    } catch {
-      setOnboardingDismissed(false);
-    }
-
+  function loadDashboard() {
+    setLoadError(null);
     Promise.all([
       apiFetch<DashboardData>('/api/analytics/dashboard'),
       apiFetch<{ campaigns?: CampaignSummary[] }>('/api/campaigns').catch(() => ({ campaigns: [] })),
@@ -166,7 +162,20 @@ export default function DashboardPage() {
         setCampaigns(camp.campaigns || []);
         setConnectedIntegrations(intg.summary?.connectedCount || 0);
       })
-      .catch(() => {});
+      .catch((err) => {
+        setLoadError(
+          err instanceof Error ? err.message : 'Não foi possível carregar os dados do painel.',
+        );
+      });
+  }
+
+  useEffect(() => {
+    try {
+      setOnboardingDismissed(localStorage.getItem('zl_onboarding_dismissed') === '1');
+    } catch {
+      setOnboardingDismissed(false);
+    }
+    loadDashboard();
   }, []);
 
   function dismissOnboarding() {
@@ -190,6 +199,18 @@ export default function DashboardPage() {
 
   return (
     <div className="min-w-0 space-y-6">
+      {loadError && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-300">
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={loadDashboard}
+            className="rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-1 font-medium text-rose-200 hover:bg-rose-500/25"
+          >
+            Tentar novamente
+          </button>
+        </div>
+      )}
       {/* Top Action Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">

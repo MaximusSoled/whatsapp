@@ -1037,7 +1037,7 @@ export default function CampaignsPage() {
                     Identidade dos Grupos &amp; Tela de Carregamento *
                   </p>
                   <p className="mt-0.5 text-[10.5px] leading-relaxed text-zinc-500">
-                    Obrigatório: nome, foto e descrição serão aplicados nos grupos criados e exibidos na tela de redirecionamento (sem mostrar #20).
+                    Obrigatório: nome, foto e descrição serão aplicados nos grupos criados e exibidos na tela de carregamento (nome limpo, sem numeração).
                   </p>
                 </div>
 

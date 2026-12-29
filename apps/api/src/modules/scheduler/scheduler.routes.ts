@@ -191,9 +191,14 @@ export async function schedulerRoutes(app: FastifyInstance) {
 
     const campaign = await prisma.campaign.findFirst({
       where: { id: parsed.data.campaignId, projectId: project.id },
-      select: { id: true },
+      select: { id: true, status: true },
     });
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
+    if (['ended', 'closed', 'archived'].includes(String(campaign.status || '').toLowerCase())) {
+      return reply.code(400).send({
+        error: 'Não é possível agendar ações em uma campanha encerrada.',
+      });
+    }
 
     const sendNow = Boolean(parsed.data.sendNow);
     const payloadData = { ...parsed.data.payload } as Record<string, unknown>;

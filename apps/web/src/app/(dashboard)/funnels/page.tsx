@@ -16,6 +16,7 @@ import {
   Plug,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
+import { ConfirmModal } from '@/components/ui/ConfirmModal';
 
 interface FunnelSummary {
   id: string;
@@ -83,6 +84,9 @@ export default function FunnelsDirectoryPage() {
   const [newTemplate, setNewTemplate] = useState<TemplateKey>('welcome');
   const [creatingFunnel, setCreatingFunnel] = useState(false);
   const [createError, setCreateError] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
+  const [deletingFunnel, setDeletingFunnel] = useState(false);
 
   async function loadFunnels() {
     const res = await apiFetch<{ funnels: FunnelSummary[] }>('/api/funnels');
@@ -92,8 +96,22 @@ export default function FunnelsDirectoryPage() {
   }
 
   useEffect(() => {
-    loadFunnels().catch(() => {});
+    loadFunnels().catch((err) => {
+      setActionError(err instanceof Error ? err.message : 'Erro ao carregar fluxos.');
+    });
   }, []);
+
+  useEffect(() => {
+    if (!showCreateModal) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setCreateError('');
+        setShowCreateModal(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showCreateModal]);
 
   function handleAddFolder(e: React.FormEvent) {
     e.preventDefault();
@@ -105,36 +123,41 @@ export default function FunnelsDirectoryPage() {
   }
 
   async function handleToggle(id: string) {
+    setActionError('');
     try {
       await apiFetch(`/api/funnels/${id}/toggle`, { method: 'PATCH', body: JSON.stringify({}) });
       await loadFunnels();
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'Erro ao alternar status do funil.');
+      setActionError(err instanceof Error ? err.message : 'Erro ao alternar status do funil.');
     }
   }
 
   async function handleDuplicate(id: string) {
+    setActionError('');
     try {
       await apiFetch(`/api/funnels/${id}/duplicate`, { method: 'POST', body: JSON.stringify({}) });
       await loadFunnels();
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'Erro ao duplicar funil.');
+      setActionError(err instanceof Error ? err.message : 'Erro ao duplicar funil.');
     }
   }
 
-  async function handleDelete(id: string, name: string) {
-    if (
-      !window.confirm(
-        `Excluir o fluxo "${name}"?\n\nTodas as etapas e conexões deste funil serão removidas.`,
-      )
-    ) {
-      return;
-    }
+  function handleDelete(id: string, name: string) {
+    setDeleteTarget({ id, name });
+  }
+
+  async function confirmDeleteFunnel() {
+    if (!deleteTarget) return;
+    setDeletingFunnel(true);
+    setActionError('');
     try {
-      await apiFetch(`/api/funnels/${id}`, { method: 'DELETE' });
+      await apiFetch(`/api/funnels/${deleteTarget.id}`, { method: 'DELETE' });
+      setDeleteTarget(null);
       await loadFunnels();
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'Erro ao excluir funil.');
+      setActionError(err instanceof Error ? err.message : 'Erro ao excluir funil.');
+    } finally {
+      setDeletingFunnel(false);
     }
   }
 
@@ -647,7 +670,15 @@ export default function FunnelsDirectoryPage() {
 
       {/* Create Funnel Modal */}
       {showCreateModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setCreateError('');
+              setShowCreateModal(false);
+            }
+          }}
+        >
           <form
             onSubmit={handleCreateFunnel}
             className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl border border-zinc-800 bg-[#111113] p-6 shadow-2xl"
@@ -773,6 +804,30 @@ export default function FunnelsDirectoryPage() {
           </form>
         </div>
       )}
+
+      {actionError && (
+        <div className="fixed bottom-4 right-4 z-[85] flex max-w-md items-center gap-3 rounded-xl border border-rose-500/40 bg-[#141417] px-4 py-3 text-xs text-rose-300 shadow-2xl">
+          <span>{actionError}</span>
+          <button
+            type="button"
+            aria-label="Fechar aviso"
+            onClick={() => setActionError('')}
+            className="text-zinc-400 hover:text-zinc-100"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      <ConfirmModal
+        open={Boolean(deleteTarget)}
+        title={`Excluir fluxo "${deleteTarget?.name || ''}"?`}
+        description="Todas as etapas e conexões deste fluxo serão removidas."
+        confirmLabel="Excluir fluxo"
+        loading={deletingFunnel}
+        onConfirm={() => void confirmDeleteFunnel()}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
   );
 }

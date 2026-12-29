@@ -170,9 +170,10 @@ export default function PublicSurveyPage() {
             <h1 className="text-xl font-semibold tracking-tight text-zinc-100">{done.thankYouTitle}</h1>
             <p className="text-sm leading-relaxed text-zinc-400">{done.thankYouMessage}</p>
           </div>
-          {done.redirectUrl && (
+          {done.redirectUrl && /^https?:\/\//i.test(done.redirectUrl.trim()) && (
             <a
-              href={done.redirectUrl}
+              href={done.redirectUrl.trim()}
+              rel="noopener noreferrer"
               className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-semibold text-zinc-950 transition hover:bg-emerald-400"
             >
               Continuar <ArrowRight className="h-4 w-4" />

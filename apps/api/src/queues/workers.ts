@@ -1,13 +1,22 @@
 import 'dotenv/config';
+import { randomUUID } from 'node:crypto';
 import { Worker } from 'bullmq';
 import { prisma } from '../lib/prisma.js';
 import { createBullMqConnection, redis } from '../lib/redis.js';
+import {
+  getInstanceDailyCount,
+  incrementInstanceDailyCount,
+} from '../lib/daily-limit.js';
 import { getProvider } from '../providers/provider.factory.js';
 import { refreshRedirectCache } from '../modules/redirector/redirector.service.js';
 import { resolveMediaForProvider } from '../lib/media-resolver.js';
 import { getBrazilDateVars, renderMessageTemplate } from '../lib/text-utils.js';
 import { blastQueue, closeQueues } from './queues.js';
-import { formatMenuFallbackText, stepFunnelExecution } from '../modules/funnels/funnel-engine.js';
+import {
+  computeQuietHoursDelayMs,
+  formatMenuFallbackText,
+  stepFunnelExecution,
+} from '../modules/funnels/funnel-engine.js';
 import { runScheduledAzaMonitor } from '../modules/external/aza-monitor.service.js';
 import { processFollowupTasks } from '../modules/external/followup-tasks.service.js';
 import { pollAutomationGroupCommands } from '../modules/external/group-command.service.js';
@@ -525,7 +534,7 @@ export const schedulerWorker = new Worker(
   { connection: workerConnections[1] as never },
 );
 
-// 3. Anti-Ban 1x1 Broadcast Worker
+// 3. 1x1 Broadcast Worker
 export const blastWorker = new Worker(
   'blast-1x1',
   async (job) => {
@@ -533,38 +542,80 @@ export const blastWorker = new Worker(
     const broadcast = await prisma.broadcast.findUnique({ where: { id: broadcastId } });
     if (!broadcast || (broadcast.status !== 'running' && broadcast.status !== 'scheduled')) return;
 
+    // Optional quiet hours guard for 1x1 broadcasts (default off)
+    const rawPayload =
+      broadcast.messagePayload && typeof broadcast.messagePayload === 'object' && !Array.isArray(broadcast.messagePayload)
+        ? (broadcast.messagePayload as Record<string, unknown>)
+        : {};
+    if (rawPayload.quietHoursEnabled) {
+      const qStart = Number(rawPayload.quietStartHour ?? 8);
+      const qEnd = Number(rawPayload.quietEndHour ?? 21);
+      const deferMs = computeQuietHoursDelayMs(qStart, qEnd, new Date(), -3);
+      if (deferMs > 0) {
+        await blastQueue.add(
+          'process-broadcast',
+          { broadcastId },
+          { delay: deferMs, jobId: `blast-qh-${broadcastId}-${Date.now()}` },
+        );
+        return;
+      }
+    }
+
     // Transition scheduled broadcast -> running on first execution tick
     if (broadcast.status === 'scheduled') {
       await prisma.broadcast.update({ where: { id: broadcastId }, data: { status: 'running' } });
     }
 
-    const nextItem = await prisma.broadcastItem.findFirst({
+    // Find next queued item whose assigned instance has not hit its BRT daily limit
+    const queuedCandidates = await prisma.broadcastItem.findMany({
       where: { broadcastId, status: 'queued' },
       include: { contact: true, instance: true },
       orderBy: { createdAt: 'asc' },
+      take: 25,
     });
 
-    if (!nextItem) {
+    if (queuedCandidates.length === 0) {
       await prisma.broadcast.update({ where: { id: broadcastId }, data: { status: 'completed' } });
       return;
     }
 
-    // Prevent concurrent workers from sending the same broadcast item twice
-    const itemLock = await redis.set(`lock:blast_item:${nextItem.id}`, '1', 'EX', 120, 'NX').catch(() => 'OK');
+    const dailyCountCache = new Map<string, number>();
+    let nextItem: (typeof queuedCandidates)[number] | null = null;
+    for (const candidate of queuedCandidates) {
+      if (!candidate.instance) {
+        nextItem = candidate;
+        break;
+      }
+      if (candidate.instance.dailyLimit <= 0) {
+        nextItem = candidate;
+        break;
+      }
+      let cnt = dailyCountCache.get(candidate.instance.id);
+      if (cnt === undefined) {
+        cnt = await getInstanceDailyCount(candidate.instance.id);
+        dailyCountCache.set(candidate.instance.id, cnt);
+      }
+      if (cnt < candidate.instance.dailyLimit) {
+        nextItem = candidate;
+        break;
+      }
+    }
+
+    if (!nextItem) {
+      // Every sampled queued item's chip reached its BRT daily limit; pause safely
+      await prisma.broadcast.update({ where: { id: broadcastId }, data: { status: 'paused' } });
+      console.warn(`[Blast] All active chips for broadcast ${broadcastId} reached dailyLimit; paused.`);
+      return;
+    }
+
+    // Prevent concurrent workers from sending the same broadcast item twice (token-validated lock)
+    const itemLockKey = `lock:blast_item:${nextItem.id}`;
+    const itemLockToken = randomUUID();
+    const itemLock = await redis.set(itemLockKey, itemLockToken, 'EX', 120, 'NX').catch(() => null);
     if (!itemLock) return;
 
     try {
       if (!nextItem.instance) throw new Error('Nenhuma instância atribuída');
-
-      // Enforce per-instance dailyLimit (anti-ban protection)
-      const dayKey = new Date().toISOString().slice(0, 10);
-      const dailyKey = `instance_daily:${nextItem.instance.id}:${dayKey}`;
-      const currentCount = Number((await redis.get(dailyKey).catch(() => '0')) || '0');
-      if (nextItem.instance.dailyLimit > 0 && currentCount >= nextItem.instance.dailyLimit) {
-        await prisma.broadcast.update({ where: { id: broadcastId }, data: { status: 'paused' } });
-        console.warn(`[Blast] Instance ${nextItem.instance.name} reached dailyLimit (${nextItem.instance.dailyLimit}); broadcast paused.`);
-        return;
-      }
 
       const provider = getProvider(nextItem.instance.provider);
       const payload = broadcast.messagePayload as Record<string, unknown>;
@@ -651,7 +702,7 @@ export const blastWorker = new Worker(
         });
       }
 
-      await redis.multi().incr(dailyKey).expire(dailyKey, 60 * 60 * 36).exec().catch(() => {});
+      await incrementInstanceDailyCount(nextItem.instance.id);
 
       await prisma.broadcastItem.update({
         where: { id: nextItem.id },
@@ -676,13 +727,19 @@ export const blastWorker = new Worker(
           errorMessage: err instanceof Error ? err.message : 'Erro no envio',
         },
       });
+    } finally {
+      await releaseRedisLock(itemLockKey, itemLockToken);
     }
 
-    // Re-enqueue next item with random anti-ban jitter
+    // Re-enqueue next item with random send-pace jitter (no ':' in BullMQ jobId)
     const min = broadcast.minDelaySec * 1000;
     const max = broadcast.maxDelaySec * 1000;
     const jitter = Math.floor(Math.random() * (max - min + 1)) + min;
-    await blastQueue.add('process-broadcast', { broadcastId }, { delay: jitter });
+    await blastQueue.add(
+      'process-broadcast',
+      { broadcastId },
+      { delay: jitter, jobId: `blast-${broadcastId}-${Date.now()}` },
+    );
   },
   { connection: workerConnections[2] as never },
 );
@@ -712,13 +769,26 @@ for (const w of allWorkers) {
 
 console.log('BullMQ workers started: group-ops, scheduler, blast-1x1, funnel-engine');
 
+const RELEASE_LOCK_LUA = `
+if redis.call("get", KEYS[1]) == ARGV[1] then
+  return redis.call("del", KEYS[1])
+else
+  return 0
+end
+`;
+
+async function releaseRedisLock(lockKey: string, token: string): Promise<void> {
+  await redis.eval(RELEASE_LOCK_LUA, 1, lockKey, token).catch(() => {});
+}
+
 async function withDistributedLock(lockKey: string, ttlMs: number, fn: () => Promise<void>) {
-  const acquired = await redis.set(lockKey, '1', 'PX', ttlMs, 'NX').catch(() => null);
+  const token = randomUUID();
+  const acquired = await redis.set(lockKey, token, 'PX', ttlMs, 'NX').catch(() => null);
   if (!acquired) return;
   try {
     await fn();
   } finally {
-    await redis.del(lockKey).catch(() => {});
+    await releaseRedisLock(lockKey, token);
   }
 }
 

@@ -1552,7 +1552,12 @@ export async function stepFunnelExecution(
         });
 
     if (campaign && campaign.groups.length > 0) {
-      const provider = getProvider(campaign.instance.provider);
+      const { resolveExecutionInstance } = await import('../campaigns/auto-provision.service.js');
+      const { instance: execInstance } = await resolveExecutionInstance({
+        instance: campaign.instance,
+        autoProvisionConfig: campaign.autoProvisionConfig,
+      });
+      const provider = getProvider(execInstance.provider);
       const groupAction = String(currentNode.data.groupAction || 'send_message');
       const { renderMessageTemplate } = await import('../../lib/text-utils.js');
       const text = renderMessageTemplate(String(currentNode.data.text || ''), templateVars);
@@ -1568,18 +1573,18 @@ export async function stepFunnelExecution(
       for (const group of campaign.groups) {
         if (groupAction === 'open_group' || groupAction === 'close_group') {
           const close = groupAction === 'close_group';
-          await provider.setGroupAnnounce(campaign.instance.apiToken, group.groupJid, close).catch(() => {});
+          await provider.setGroupAnnounce(execInstance.apiToken, group.groupJid, close).catch(() => {});
           await prisma.whatsappGroup.update({ where: { id: group.id }, data: { isClosed: close } });
         } else if (groupAction === 'remove_lead') {
           await provider
-            .removeGroupParticipant(campaign.instance.apiToken, group.groupJid, execution.contact.phone)
+            .removeGroupParticipant(execInstance.apiToken, group.groupJid, execution.contact.phone)
             .catch(() => {});
         } else if (mediaUrl) {
           const { resolveMediaForProvider } = await import('../../lib/media-resolver.js');
           const resolved = await resolveMediaForProvider(mediaUrl);
           // Uses official Evolution API v2 mentionsEveryOne: true via provider (never sends raw mentions: 'all')
           await provider
-            .sendMedia(campaign.instance.apiToken, {
+            .sendMedia(execInstance.apiToken, {
               to: group.groupJid,
               type: mediaType,
               fileUrl: resolved.source,
@@ -1592,7 +1597,7 @@ export async function stepFunnelExecution(
         } else if (text) {
           // Uses official Evolution API v2 mentionsEveryOne: true via provider (never sends raw mentions: 'all')
           await provider
-            .sendText(campaign.instance.apiToken, {
+            .sendText(execInstance.apiToken, {
               to: group.groupJid,
               text,
               mentions: currentNode.data.mentionAll ? 'all' : undefined,

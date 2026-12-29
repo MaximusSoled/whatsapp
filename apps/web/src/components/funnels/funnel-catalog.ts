@@ -126,7 +126,7 @@ export const TRIGGER_CATALOG: readonly TriggerCatalogItem[] = [
   {
     id: 'survey_completed',
     label: 'Respondeu Pesquisa',
-    shortDesc: 'Dispara quando o lead conclui a pesquisa (filtre por hot, warm ou cold).',
+    shortDesc: 'Dispara quando o lead conclui a pesquisa (filtre por quente, morno ou frio).',
     category: 'crm',
     badgeClass: 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300',
     unlockedVariables: ['{{lead_score}}', '{{temperatura}}', '{{resumo_pesquisa}}'],
