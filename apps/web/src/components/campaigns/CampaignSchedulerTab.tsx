@@ -50,6 +50,13 @@ interface CampaignSchedulerTabProps {
   onFeedback: (fb: { type: 'ok' | 'err'; text: string }) => void;
   onOpenIdentityDrawer: (opts?: { phaseTag?: string; editing?: ScheduleItem | null }) => void;
   onOpenSurveyDrawer: () => void;
+  canvasOnly?: boolean;
+  externalPhaseFilter?: string;
+  canvasResetSignal?: number;
+  focusScheduleId?: string | null;
+  onFocusHandled?: () => void;
+  onOpenGroups?: () => void;
+  onOpenFullScreen?: () => void;
 }
 
 type MsgType = 'text' | 'image' | 'video' | 'ptt' | 'document' | 'poll';
@@ -203,6 +210,13 @@ export function CampaignSchedulerTab({
   onFeedback,
   onOpenIdentityDrawer,
   onOpenSurveyDrawer,
+  canvasOnly = false,
+  externalPhaseFilter,
+  canvasResetSignal,
+  focusScheduleId,
+  onFocusHandled,
+  onOpenGroups,
+  onOpenFullScreen,
 }: CampaignSchedulerTabProps) {
   const textAreaRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
 
@@ -642,6 +656,12 @@ export function CampaignSchedulerTab({
     op: 'run-now' | 'duplicate' | 'duplicate_day' | 'retry' | 'delete',
   ) {
     if (op === 'delete' && !window.confirm('Excluir esta ação da Linha do Tempo?')) return;
+    if (
+      op === 'run-now' &&
+      !window.confirm('Enviar/executar esta ação AGORA em todos os grupos selecionados?')
+    ) {
+      return;
+    }
     try {
       if (op === 'delete') {
         await apiFetch(`/api/schedules/${id}`, { method: 'DELETE' });
@@ -667,6 +687,37 @@ export function CampaignSchedulerTab({
       await onUpdated();
     } catch (err) {
       onFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Erro ao executar ação.' });
+    }
+  }
+
+  async function handleDuplicateDay(dayItems: ScheduleItem[], dayLabel: string) {
+    if (dayItems.length === 0) return;
+    if (
+      !window.confirm(
+        `Duplicar as ${dayItems.length} ação(ões) do ${dayLabel} para o dia seguinte (+24h)?\n\n(A campanha não será duplicada e nenhum envio ficará no passado.)`,
+      )
+    ) {
+      return;
+    }
+    try {
+      let count = 0;
+      for (const item of dayItems) {
+        await apiFetch(`/api/schedules/${item.id}/duplicate`, {
+          method: 'POST',
+          body: JSON.stringify({ offsetDays: 1 }),
+        });
+        count += 1;
+      }
+      onFeedback({
+        type: 'ok',
+        text: `${count} ação(ões) do ${dayLabel} duplicada(s) para +1 dia.`,
+      });
+      await onUpdated();
+    } catch (err) {
+      onFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao duplicar ações do dia.',
+      });
     }
   }
 
@@ -772,8 +823,41 @@ export function CampaignSchedulerTab({
     sendsLastMinute: 0,
   };
 
+  const effectivePhaseFilter = externalPhaseFilter ?? phaseFilter;
+
+  const filteredFlowSchedules = campaign.scheduledActions.filter((s) => {
+    const matchStatus = canvasOnly || statusFilter === 'all' ? true : s.status === statusFilter;
+    const matchPhase =
+      effectivePhaseFilter === 'all' ? true : (s.payload?.phaseTag || '') === effectivePhaseFilter;
+    return matchStatus && matchPhase;
+  });
+
   return (
-    <div className="space-y-5">
+    <div className={canvasOnly ? 'flex h-full min-h-0 flex-1 flex-col' : 'space-y-5'}>
+      {canvasOnly ? (
+        <CampaignFlowCanvas
+          fullScreen
+          campaign={campaign}
+          schedules={filteredFlowSchedules}
+          resetSignal={canvasResetSignal}
+          focusScheduleId={focusScheduleId}
+          onFocusHandled={onFocusHandled}
+          onOpenGroups={onOpenGroups}
+          onEdit={(item) => loadScheduleForEdit(item)}
+          onDuplicate={(item) => void handleScheduleAction(item.id, 'duplicate_day')}
+          onRunNow={(item) => void handleScheduleAction(item.id, 'run-now')}
+          onDuplicateDay={(items, label) => void handleDuplicateDay(items, label)}
+          onDelete={(item) => void handleScheduleAction(item.id, 'delete')}
+          onQuickCreate={(kind) => {
+            if (kind === 'update_meta') {
+              onOpenIdentityDrawer({ editing: null });
+            } else {
+              openNewMessage({ type: kind });
+            }
+          }}
+        />
+      ) : (
+        <>
       {/* Phase Strip */}
       <section className="rounded-2xl border border-zinc-800/80 bg-[#111114] p-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -1003,15 +1087,13 @@ export function CampaignSchedulerTab({
         {viewMode === 'flow' ? (
           <CampaignFlowCanvas
             campaign={campaign}
-            schedules={campaign.scheduledActions.filter((s) => {
-              const matchStatus = statusFilter === 'all' ? true : s.status === statusFilter;
-              const matchPhase =
-                phaseFilter === 'all' ? true : (s.payload?.phaseTag || '') === phaseFilter;
-              return matchStatus && matchPhase;
-            })}
+            schedules={filteredFlowSchedules}
             onEdit={(item) => loadScheduleForEdit(item)}
             onDuplicate={(item) => void handleScheduleAction(item.id, 'duplicate_day')}
+            onRunNow={(item) => void handleScheduleAction(item.id, 'run-now')}
+            onDuplicateDay={(items, label) => void handleDuplicateDay(items, label)}
             onDelete={(item) => void handleScheduleAction(item.id, 'delete')}
+            onOpenFullScreen={onOpenFullScreen}
             onQuickCreate={(kind) => {
               if (kind === 'update_meta') {
                 onOpenIdentityDrawer({ editing: null });
@@ -1564,6 +1646,8 @@ export function CampaignSchedulerTab({
           </span>
         </footer>
       </section>
+        </>
+      )}
 
       {/* Message Composer Slide-Over Drawer */}
       {composerOpen && (

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import {
   ArrowLeft,
   CalendarClock,
@@ -12,6 +12,7 @@ import {
   Download,
   ExternalLink,
   Flame,
+  GitBranch,
   QrCode,
   Settings,
   Users,
@@ -38,6 +39,7 @@ type ViewKey = 'timeline' | 'groups' | 'leads';
 
 export default function CampaignDetailPage() {
   const { id } = useParams<{ id: string }>();
+  const router = useRouter();
   const [activeView, setActiveView] = useState<ViewKey>('timeline');
   const [campaign, setCampaign] = useState<CampaignDetail | null>(null);
   const [instances, setInstances] = useState<InstanceOption[]>([]);
@@ -267,6 +269,14 @@ export default function CampaignDetailPage() {
               </div>
             )}
 
+            <Link
+              href={`/campaigns/${campaign.id}/canvas`}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400"
+            >
+              <GitBranch className="h-3.5 w-3.5" />
+              Abrir Canvas
+            </Link>
+
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
@@ -383,6 +393,7 @@ export default function CampaignDetailPage() {
           campaign={campaign}
           onUpdated={loadCampaign}
           onFeedback={setFeedback}
+          onOpenFullScreen={() => router.push(`/campaigns/${campaign.id}/canvas`)}
           onOpenIdentityDrawer={(opts) => {
             setIdentityOpts({
               phaseTag: opts?.phaseTag,

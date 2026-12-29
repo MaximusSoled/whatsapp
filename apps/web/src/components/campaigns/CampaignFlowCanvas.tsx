@@ -10,6 +10,7 @@ import {
   MessageSquare,
   Minus,
   Pencil,
+  Play,
   Plus,
   RotateCcw,
   Send,
@@ -28,6 +29,14 @@ interface CampaignFlowCanvasProps {
   onDuplicate: (item: ScheduleItem) => void;
   onDelete: (item: ScheduleItem) => void;
   onQuickCreate: (kind: QuickDropKind, suggestedDateIso?: string) => void;
+  onRunNow?: (item: ScheduleItem) => void;
+  onDuplicateDay?: (dayItems: ScheduleItem[], dayLabel: string) => void;
+  onOpenGroups?: () => void;
+  onOpenFullScreen?: () => void;
+  fullScreen?: boolean;
+  resetSignal?: number;
+  focusScheduleId?: string | null;
+  onFocusHandled?: () => void;
 }
 
 interface NodePos {
@@ -130,13 +139,24 @@ export function CampaignFlowCanvas({
   onDuplicate,
   onDelete,
   onQuickCreate,
+  onRunNow,
+  onDuplicateDay,
+  onOpenGroups,
+  onOpenFullScreen,
+  fullScreen = false,
+  resetSignal,
+  focusScheduleId,
+  onFocusHandled,
 }: CampaignFlowCanvasProps) {
   const storageKey = `zl_grp_flow_pos_${campaign.id}`;
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const dragMovedRef = useRef(false);
+  const lastResetRef = useRef<number | undefined>(resetSignal);
 
   const [zoom, setZoom] = useState(0.86);
   const [pan, setPan] = useState<NodePos>({ x: 24, y: 24 });
   const [positions, setPositions] = useState<Record<string, NodePos>>({});
+  const [pulsedId, setPulsedId] = useState<string | null>(null);
   const [draggingNode, setDraggingNode] = useState<{
     id: string;
     startClientX: number;
@@ -159,6 +179,12 @@ export function CampaignFlowCanvas({
   } | null>(null);
   const [contextMenu, setContextMenu] = useState<{
     item: ScheduleItem;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [dayMenu, setDayMenu] = useState<{
+    day: DayGroup;
+    dayIndex: number;
     x: number;
     y: number;
   } | null>(null);
@@ -221,19 +247,31 @@ export function CampaignFlowCanvas({
     return map;
   }, [dayGroups]);
 
-  const getPos = (id: string): NodePos => positions[id] || defaultPositions[id] || { x: 100, y: 100 };
+  const getPos = (id: string): NodePos => {
+    const p = positions[id] || defaultPositions[id] || { x: 100, y: 100 };
+    return {
+      x: Number.isFinite(p.x) ? p.x : 100,
+      y: Number.isFinite(p.y) ? p.y : 100,
+    };
+  };
 
   const stageBounds = useMemo(() => {
-    let maxX = 1100;
-    let maxY = 540;
+    const cp = getPos('campaign');
+    let minX = cp.x;
+    let minY = cp.y;
+    let maxX = Math.max(1100, cp.x + CAMP_W + 180);
+    let maxY = Math.max(540, cp.y + CAMP_H + 140);
     for (const day of dayGroups) {
       for (const item of day.items) {
+        const tp = getPos(`timer_${item.id}`);
         const ap = getPos(`action_${item.id}`);
-        maxX = Math.max(maxX, ap.x + ACTION_W + 180);
-        maxY = Math.max(maxY, ap.y + ACTION_H + 140);
+        minX = Math.min(minX, tp.x, ap.x);
+        minY = Math.min(minY, tp.y - 40, ap.y - 40);
+        maxX = Math.max(maxX, ap.x + ACTION_W + 180, tp.x + TIMER_W + 180);
+        maxY = Math.max(maxY, ap.y + ACTION_H + 140, tp.y + TIMER_H + 140);
       }
     }
-    return { w: maxX, h: maxY };
+    return { minX, minY, w: Math.max(1100, maxX), h: Math.max(540, maxY) };
   }, [dayGroups, positions, defaultPositions]);
 
   // Smooth wheel pan + Ctrl/Cmd+wheel zoom (down to 12%)
@@ -265,6 +303,7 @@ export function CampaignFlowCanvas({
         const dx = (e.clientX - draggingNode.startClientX) / zoom;
         const dy = (e.clientY - draggingNode.startClientY) / zoom;
         const moved = draggingNode.moved || Math.abs(dx) > 3 || Math.abs(dy) > 3;
+        if (moved) dragMovedRef.current = true;
         setDraggingNode((cur) => (cur ? { ...cur, moved } : null));
         setPositions((prev) => ({
           ...prev,
@@ -289,6 +328,11 @@ export function CampaignFlowCanvas({
             persistPositions(prev);
             return prev;
           });
+          setTimeout(() => {
+            dragMovedRef.current = false;
+          }, 0);
+        } else {
+          dragMovedRef.current = false;
         }
         setDraggingNode(null);
       }
@@ -312,6 +356,7 @@ export function CampaignFlowCanvas({
       if (e.key === 'Escape') {
         setRailDrag(null);
         setContextMenu(null);
+        setDayMenu(null);
       }
     };
     window.addEventListener('pointermove', onMove);
@@ -325,20 +370,28 @@ export function CampaignFlowCanvas({
   }, [draggingNode, panning, railDrag, zoom, onQuickCreate]);
 
   useEffect(() => {
-    if (!contextMenu) return;
-    const close = () => setContextMenu(null);
+    if (!contextMenu && !dayMenu) return;
+    const close = () => {
+      setContextMenu(null);
+      setDayMenu(null);
+    };
     window.addEventListener('click', close);
     return () => window.removeEventListener('click', close);
-  }, [contextMenu]);
+  }, [contextMenu, dayMenu]);
 
   function fitAll() {
     const el = viewportRef.current;
     if (!el) return;
-    const fitW = (el.clientWidth - 48) / Math.max(1, stageBounds.w);
-    const fitH = (el.clientHeight - 48) / Math.max(1, stageBounds.h);
+    const contentW = Math.max(400, stageBounds.w - Math.min(0, stageBounds.minX));
+    const contentH = Math.max(300, stageBounds.h - Math.min(0, stageBounds.minY));
+    const fitW = (el.clientWidth - 48) / contentW;
+    const fitH = (el.clientHeight - 48) / contentH;
     const nextZoom = Math.max(MIN_ZOOM, Math.min(1, Math.min(fitW, fitH)));
     setZoom(Number(nextZoom.toFixed(2)));
-    setPan({ x: 20, y: 20 });
+    setPan({
+      x: 24 - Math.min(0, stageBounds.minX) * nextZoom,
+      y: 24 - Math.min(0, stageBounds.minY) * nextZoom,
+    });
   }
 
   function resetLayout() {
@@ -352,13 +405,46 @@ export function CampaignFlowCanvas({
     setPan({ x: 24, y: 24 });
   }
 
+  useEffect(() => {
+    if (resetSignal !== undefined && resetSignal !== lastResetRef.current) {
+      lastResetRef.current = resetSignal;
+      resetLayout();
+    }
+  }, [resetSignal]);
+
+  // Focus & pulse node when picked from quick search (Ctrl+K)
+  useEffect(() => {
+    if (!focusScheduleId) return;
+    const el = viewportRef.current;
+    const target = positions[`action_${focusScheduleId}`] || defaultPositions[`action_${focusScheduleId}`];
+    if (el && target) {
+      const targetZoom = Math.max(zoom, 0.85);
+      setZoom(Number(Math.min(1.1, targetZoom).toFixed(2)));
+      const effectiveZoom = Math.min(1.1, targetZoom);
+      setPan({
+        x: el.clientWidth / 2 - (target.x + ACTION_W / 2) * effectiveZoom,
+        y: el.clientHeight / 2 - (target.y + ACTION_H / 2) * effectiveZoom,
+      });
+    }
+    setPulsedId(focusScheduleId);
+    onFocusHandled?.();
+    const t = setTimeout(() => setPulsedId((cur) => (cur === focusScheduleId ? null : cur)), 2400);
+    return () => clearTimeout(t);
+  }, [focusScheduleId]);
+
   const campPos = getPos('campaign');
   const isFar = zoom < 0.42;
 
   return (
-    <div className="relative flex min-h-[600px] overflow-hidden rounded-2xl border border-zinc-800/80 bg-[#09090b]">
+    <div
+      className={
+        fullScreen
+          ? 'relative flex h-full w-full min-h-0 flex-1 overflow-hidden bg-[#09090b]'
+          : 'relative flex min-h-[600px] overflow-hidden rounded-2xl border border-zinc-800/80 bg-[#09090b]'
+      }
+    >
       {/* Left Rail — Drag Elements */}
-      <aside className="z-10 flex w-48 shrink-0 flex-col gap-2 border-r border-zinc-800/80 bg-[#111114] p-3">
+      <aside className="z-10 flex w-44 shrink-0 flex-col gap-2 border-r border-zinc-800/80 bg-[#0d0d10] p-2.5 sm:w-48 sm:p-3">
         <p className="px-1 text-[10.5px] font-semibold uppercase tracking-wider text-zinc-500">
           Arraste para o fluxo
         </p>
@@ -373,7 +459,7 @@ export function CampaignFlowCanvas({
                   e.preventDefault();
                   setRailDrag({ kind: ri.kind, label: ri.label, x: e.clientX, y: e.clientY });
                 }}
-                className="flex cursor-grab select-none items-start gap-2.5 rounded-xl border border-zinc-800 bg-zinc-950/90 p-2.5 transition hover:border-emerald-500/40 active:cursor-grabbing"
+                className="flex cursor-grab touch-none select-none items-start gap-2.5 rounded-xl border border-zinc-800 bg-zinc-950/90 p-2.5 transition hover:border-emerald-500/40 active:cursor-grabbing"
               >
                 <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${ri.accent}`} />
                 <div className="min-w-0">
@@ -385,10 +471,22 @@ export function CampaignFlowCanvas({
           })}
         </div>
 
-        <div className="mt-auto space-y-1.5 border-t border-zinc-800/80 pt-3 text-[10.5px] text-zinc-500">
-          <p>• Roda do mouse: mover</p>
-          <p>• Ctrl + roda: zoom</p>
-          <p>• Botão direito: opções</p>
+        <div className="mt-auto space-y-2.5 border-t border-zinc-800/80 pt-3">
+          {onOpenGroups && (
+            <button
+              type="button"
+              onClick={onOpenGroups}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-3 py-2.5 text-xs font-semibold text-zinc-950 shadow-lg shadow-emerald-500/10 transition hover:bg-emerald-400"
+            >
+              <Users className="h-4 w-4" />
+              Grupos ({campaign.groups.length})
+            </button>
+          )}
+          <div className="space-y-1 text-[10.5px] text-zinc-500">
+            <p>• Roda do mouse: mover</p>
+            <p>• Ctrl + roda: zoom</p>
+            <p>• Botão direito: opções</p>
+          </div>
         </div>
       </aside>
 
@@ -399,6 +497,7 @@ export function CampaignFlowCanvas({
           if (e.button !== 0) return;
           if ((e.target as HTMLElement).closest('[data-flow-node="true"]')) return;
           setContextMenu(null);
+          setDayMenu(null);
           setPanning({
             startClientX: e.clientX,
             startClientY: e.clientY,
@@ -412,6 +511,15 @@ export function CampaignFlowCanvas({
           backgroundSize: '24px 24px',
         }}
       >
+        {/* Empty canvas hint */}
+        {dayGroups.length === 0 && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-14 z-10 flex justify-center px-4">
+            <div className="rounded-full border border-zinc-800 bg-[#111114]/90 px-4 py-1.5 text-xs text-zinc-400 backdrop-blur-md">
+              Arraste um bloco da esquerda para começar a montar o lançamento.
+            </div>
+          </div>
+        )}
+
         {/* Top Floating Controls */}
         <div className="absolute right-3 top-3 z-20 flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-[#111114]/95 px-2 py-1.5 shadow-xl backdrop-blur-md">
           <button
@@ -450,6 +558,18 @@ export function CampaignFlowCanvas({
           >
             <RotateCcw className="h-3 w-3" />
           </button>
+          {onOpenFullScreen && (
+            <>
+              <span className="mx-0.5 h-4 w-px bg-zinc-800" />
+              <button
+                type="button"
+                onClick={onOpenFullScreen}
+                className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/15 px-2 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/25"
+              >
+                Tela cheia
+              </button>
+            </>
+          )}
         </div>
 
         {/* Transformed Stage */}
@@ -543,8 +663,19 @@ export function CampaignFlowCanvas({
             return (
               <div
                 key={`pill_${day.dayKey}`}
+                data-flow-node="true"
                 style={{ position: 'absolute', left: tp.x, top: tp.y - 36 }}
-                className="flex items-center gap-1.5 rounded-full border border-zinc-800 bg-[#111114] px-2.5 py-0.5 text-[10.5px] font-semibold text-zinc-300"
+                onContextMenu={(e) => {
+                  if (!onDuplicateDay) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setContextMenu(null);
+                  setDayMenu({ day, dayIndex: rowIdx, x: e.clientX, y: e.clientY });
+                }}
+                title={onDuplicateDay ? 'Botão direito para duplicar este dia' : undefined}
+                className={`flex items-center gap-1.5 rounded-full border border-zinc-800 bg-[#111114] px-2.5 py-0.5 text-[10.5px] font-semibold text-zinc-300 ${
+                  onDuplicateDay ? 'cursor-pointer hover:border-emerald-500/45' : ''
+                }`}
               >
                 <span className="text-emerald-400">Dia {rowIdx + 1}</span>
                 <span className="text-zinc-500">· {day.label}</span>
@@ -632,11 +763,12 @@ export function CampaignFlowCanvas({
                       });
                     }}
                     onClick={() => {
-                      if (!draggingNode?.moved) onEdit(item);
+                      if (!dragMovedRef.current) onEdit(item);
                     }}
                     onContextMenu={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
+                      setDayMenu(null);
                       setContextMenu({ item, x: e.clientX, y: e.clientY });
                     }}
                     className="cursor-pointer select-none rounded-xl border border-zinc-700/80 bg-zinc-950 p-3 shadow-lg transition hover:border-emerald-500/50"
@@ -679,14 +811,19 @@ export function CampaignFlowCanvas({
                       });
                     }}
                     onClick={() => {
-                      if (!draggingNode?.moved) onEdit(item);
+                      if (!dragMovedRef.current) onEdit(item);
                     }}
                     onContextMenu={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
+                      setDayMenu(null);
                       setContextMenu({ item, x: e.clientX, y: e.clientY });
                     }}
-                    className="cursor-pointer select-none rounded-xl border border-zinc-800 bg-[#111114] p-3.5 shadow-xl transition hover:border-emerald-500/50"
+                    className={`cursor-pointer select-none rounded-xl border bg-[#111114] p-3.5 shadow-xl transition hover:border-emerald-500/50 ${
+                      pulsedId === item.id
+                        ? 'border-emerald-400 ring-2 ring-emerald-400/60 ring-offset-2 ring-offset-[#09090b]'
+                        : 'border-zinc-800'
+                    }`}
                   >
                     <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
                       {item.actionType === 'open_group' ? (
@@ -734,12 +871,12 @@ export function CampaignFlowCanvas({
         </div>
       )}
 
-      {/* Right-Click Context Menu */}
+      {/* Right-Click Context Menu (Card) */}
       {contextMenu && (
         <div
           style={{ position: 'fixed', left: contextMenu.x, top: contextMenu.y }}
           onClick={(e) => e.stopPropagation()}
-          className="z-[95] min-w-[160px] rounded-xl border border-zinc-700 bg-[#111114] p-1 shadow-2xl"
+          className="z-[95] min-w-[175px] rounded-xl border border-zinc-700 bg-[#111114] p-1 shadow-2xl"
         >
           <button
             type="button"
@@ -763,6 +900,19 @@ export function CampaignFlowCanvas({
             <Copy className="h-3.5 w-3.5 text-sky-400" />
             Duplicar (+1 dia)
           </button>
+          {onRunNow && (contextMenu.item.status === 'pending' || contextMenu.item.status === 'failed') && (
+            <button
+              type="button"
+              onClick={() => {
+                onRunNow(contextMenu.item);
+                setContextMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-amber-300 hover:bg-amber-500/15"
+            >
+              <Play className="h-3.5 w-3.5" />
+              Enviar agora
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -773,6 +923,30 @@ export function CampaignFlowCanvas({
           >
             <Trash2 className="h-3.5 w-3.5" />
             Excluir
+          </button>
+        </div>
+      )}
+
+      {/* Right-Click Context Menu (Day Pill) */}
+      {dayMenu && onDuplicateDay && (
+        <div
+          style={{ position: 'fixed', left: dayMenu.x, top: dayMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+          className="z-[95] min-w-[205px] rounded-xl border border-zinc-700 bg-[#111114] p-1 shadow-2xl"
+        >
+          <p className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+            Dia {dayMenu.dayIndex + 1} · {dayMenu.day.label} ({dayMenu.day.items.length})
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              onDuplicateDay(dayMenu.day.items, `Dia ${dayMenu.dayIndex + 1} (${dayMenu.day.label})`);
+              setDayMenu(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-emerald-300 hover:bg-emerald-500/15"
+          >
+            <Copy className="h-3.5 w-3.5" />
+            Duplicar dia (+1 dia)
           </button>
         </div>
       )}
