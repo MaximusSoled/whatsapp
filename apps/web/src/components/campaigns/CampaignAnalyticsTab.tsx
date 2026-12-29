@@ -351,15 +351,22 @@ export function CampaignAnalyticsTab({
               <Plus className="h-3.5 w-3.5 text-emerald-400" />
               Criar link
             </button>
-            <button
-              type="button"
-              disabled={creatingRecovery}
-              onClick={() => void handleCreateCheckoutRecovery()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-60"
-            >
-              <Send className="h-3.5 w-3.5" />
-              {creatingRecovery ? 'Criando...' : 'Criar acompanhamento de checkout'}
-            </button>
+            <div className="flex flex-col items-end gap-1.5">
+              <button
+                type="button"
+                disabled={creatingRecovery}
+                onClick={() => void handleCreateCheckoutRecovery()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-60"
+              >
+                <Send className="h-3.5 w-3.5" />
+                {creatingRecovery ? 'Criando...' : 'Criar acompanhamento de checkout'}
+              </button>
+              {(!tracked?.links || tracked.links.length === 0) && (
+                <p className="max-w-xs text-right text-[10px] text-amber-300/90">
+                  Dica: crie primeiro um link de checkout rastreado acima para já preencher o link automaticamente no fluxo.
+                </p>
+              )}
+            </div>
           </div>
         </div>
 

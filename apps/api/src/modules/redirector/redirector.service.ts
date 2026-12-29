@@ -95,7 +95,6 @@ export async function refreshRedirectCache(slug: string): Promise<CachedRedirect
   };
 
   await redis.set(`redirect:${slug}`, JSON.stringify(payload), 'EX', 60);
-  await redis.del(clickHashKey(slug));
   return payload;
 }
 
@@ -122,7 +121,7 @@ export async function getAllowedRedirectUrls(slug: string): Promise<string[]> {
   const deltas = await redis.hgetall(clickHashKey(slug)).catch(() => ({} as Record<string, string>));
   const urls = payload.groups
     .filter((g) => {
-      const effectiveClicks = g.clickCount + Number(deltas[g.id] || 0);
+      const effectiveClicks = g.clickCount + Math.max(0, Number(deltas[g.id] || 0));
       return !g.isFull && g.memberCount < g.maxMembers && effectiveClicks < g.maxClicks && Boolean(g.inviteUrl);
     })
     .map((g) => g.inviteUrl);
@@ -157,7 +156,7 @@ export async function resolveRedirectTarget(slug: string): Promise<RedirectResol
   const deltas = await redis.hgetall(clickHashKey(slug)).catch(() => ({} as Record<string, string>));
   const hydratedGroups = payload.groups.map((g) => ({
     ...g,
-    clickCount: g.clickCount + Number(deltas[g.id] || 0),
+    clickCount: g.clickCount + Math.max(0, Number(deltas[g.id] || 0)),
   }));
 
   const group = selectNextAvailableGroup(hydratedGroups);
@@ -205,6 +204,7 @@ export async function resolveRedirectTarget(slug: string): Promise<RedirectResol
           where: { id: group.id },
           data: { clickCount: { increment: 1 } },
         });
+        await redis.hincrby(clickHashKey(slug), group.id, -1).catch(() => {});
       }
     } catch {
       // Non-critical metric write

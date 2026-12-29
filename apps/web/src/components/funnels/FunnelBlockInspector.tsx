@@ -1154,7 +1154,7 @@ export function FunnelBlockInspector({
                       const defaultOp =
                         f === 'tag'
                           ? 'has'
-                          : f === 'is_buyer' || f === 'survey_completed'
+                          : f === 'is_buyer' || f === 'survey_completed' || f === 'replied_ever'
                             ? 'is_true'
                             : f === 'ltv_reais' || f === 'lead_score'
                               ? 'gte'
@@ -1183,9 +1183,11 @@ export function FunnelBlockInspector({
                   >
                     <optgroup label="Resposta & Lead">
                       <option value="last_reply">Última Resposta</option>
+                      <option value="replied_ever">Já respondeu alguma vez?</option>
+                      <option value="clicked_link">Clicou no link</option>
                       <option value="name">Nome do Lead</option>
                       <option value="email">E-mail do Lead</option>
-                      <option value="tag">Etiqueta (Tag)</option>
+                      <option value="tag">Etiqueta</option>
                       <option value="custom">Campo Personalizado...</option>
                     </optgroup>
                     <optgroup label="Pesquisa & Lead Score">
@@ -1248,6 +1250,11 @@ export function FunnelBlockInspector({
                         <>
                           <option value="is_true">Sim, respondeu</option>
                           <option value="is_false">Ainda não respondeu</option>
+                        </>
+                      ) : r.field === 'replied_ever' ? (
+                        <>
+                          <option value="is_true">Sim, já respondeu</option>
+                          <option value="is_false">Nunca respondeu</option>
                         </>
                       ) : r.field === 'lead_temperature' ? (
                         <>

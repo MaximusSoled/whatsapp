@@ -36,6 +36,7 @@ const TRIGGER_LABELS: Record<string, { label: string; color: string }> = {
   default_fallback: { label: 'Resposta Padrão', color: 'bg-zinc-800 text-zinc-300 border-zinc-700' },
   group_join: { label: 'Entrou no Grupo', color: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' },
   group_leave: { label: 'Saiu do Grupo', color: 'bg-orange-500/15 text-orange-300 border-orange-500/30' },
+  group_poll_vote: { label: 'Votou em enquete do grupo', color: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' },
   checkout_pix: { label: 'PIX Pendente', color: 'bg-amber-500/15 text-amber-300 border-amber-500/30' },
   checkout_abandoned: { label: 'Carrinho Abandonado', color: 'bg-rose-500/15 text-rose-300 border-rose-500/30' },
   checkout_boleto: { label: 'Boleto Gerado', color: 'bg-orange-500/15 text-orange-300 border-orange-500/30' },
@@ -43,8 +44,9 @@ const TRIGGER_LABELS: Record<string, { label: string; color: string }> = {
   checkout_refunded: { label: 'Reembolso / Chargeback', color: 'bg-rose-500/15 text-rose-300 border-rose-500/30' },
   checkout_subscription_canceled: { label: 'Assinatura Cancelada', color: 'bg-orange-500/15 text-orange-300 border-orange-500/30' },
   survey_completed: { label: 'Respondeu Pesquisa', color: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' },
+  link_clicked: { label: 'Clicou no Link', color: 'bg-sky-500/15 text-sky-300 border-sky-500/30' },
   lead_score_threshold: { label: 'Lead Score atingido', color: 'bg-amber-500/15 text-amber-300 border-amber-500/30' },
-  tag_added: { label: 'Tag Adicionada', color: 'bg-teal-500/15 text-teal-300 border-teal-500/30' },
+  tag_added: { label: 'Etiqueta adicionada', color: 'bg-teal-500/15 text-teal-300 border-teal-500/30' },
   stage_changed: { label: 'Etapa CRM Alterada', color: 'bg-sky-500/15 text-sky-300 border-sky-500/30' },
   manual: { label: 'Manual / API', color: 'bg-zinc-800 text-zinc-300 border-zinc-700' },
 };

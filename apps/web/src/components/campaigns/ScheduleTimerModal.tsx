@@ -33,6 +33,10 @@ function toTimeInput(d: Date): string {
   return `${hh}:${min}`;
 }
 
+function toLocalDatetimeInput(d: Date): string {
+  return `${toDateInput(d)}T${toTimeInput(d)}`;
+}
+
 export function ScheduleTimerModal({
   open,
   campaign,
@@ -46,6 +50,8 @@ export function ScheduleTimerModal({
   const [scheduleMode, setScheduleMode] = useState<'fixed' | 'relative'>('fixed');
   const [dateVal, setDateVal] = useState('');
   const [timeVal, setTimeVal] = useState('09:00');
+  const [hasExpiresAt, setHasExpiresAt] = useState(false);
+  const [expiresAt, setExpiresAt] = useState('');
   const [relativeToId, setRelativeToId] = useState('');
   const [relativeOffsetMin, setRelativeOffsetMin] = useState(15);
   const [recurrenceRule, setRecurrenceRule] = useState<'none' | 'daily' | 'weekdays' | 'weekly'>('none');
@@ -58,6 +64,14 @@ export function ScheduleTimerModal({
     const d = new Date(item.scheduledFor);
     setDateVal(toDateInput(d));
     setTimeVal(toTimeInput(d));
+    const rawExp = item.payload?.expiresAt;
+    if (rawExp && !Number.isNaN(new Date(rawExp).getTime())) {
+      setHasExpiresAt(true);
+      setExpiresAt(toLocalDatetimeInput(new Date(rawExp)));
+    } else {
+      setHasExpiresAt(false);
+      setExpiresAt('');
+    }
     setScheduleMode(item.payload?.scheduleMode === 'relative' ? 'relative' : 'fixed');
     setRelativeToId(item.payload?.relativeToId || '');
     setRelativeOffsetMin(item.payload?.relativeOffsetMin || 15);
@@ -134,6 +148,16 @@ export function ScheduleTimerModal({
 
     setSaving(true);
     try {
+      let nextExpiresAt: string | null = null;
+      if (hasExpiresAt && expiresAt) {
+        const expDate = new Date(expiresAt);
+        if (Number.isNaN(expDate.getTime())) {
+          onFeedback({ type: 'err', text: 'Informe um horário limite válido.' });
+          setSaving(false);
+          return;
+        }
+        nextExpiresAt = expDate.toISOString();
+      }
       await apiFetch(`/api/schedules/${item.id}`, {
         method: 'PATCH',
         body: JSON.stringify({
@@ -146,6 +170,7 @@ export function ScheduleTimerModal({
             relativeOffsetMin: Math.max(1, Math.min(10080, Number(relativeOffsetMin) || 15)),
             weekdays: weekdays.length > 0 ? weekdays : ALL_DAYS,
             targetFilter,
+            expiresAt: nextExpiresAt,
           },
         }),
       });
@@ -391,6 +416,39 @@ export function ScheduleTimerModal({
                 { value: 'paused', label: 'Pausado (não enviar)' },
               ]}
             />
+          </div>
+
+          {/* Expiration ("Não enviar se atrasar depois de...") */}
+          <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 px-3.5 py-2.5 text-xs">
+            <label className="flex cursor-pointer items-center justify-between gap-2 text-zinc-300">
+              <span>Não enviar se atrasar depois de...</span>
+              <input
+                type="checkbox"
+                checked={hasExpiresAt}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setHasExpiresAt(checked);
+                  if (checked && !expiresAt) {
+                    const base = new Date(`${dateVal}T${timeVal}:00`);
+                    const fallback = Number.isNaN(base.getTime())
+                      ? new Date(Date.now() + 90 * 60 * 1000)
+                      : new Date(base.getTime() + 30 * 60 * 1000);
+                    setExpiresAt(toLocalDatetimeInput(fallback));
+                  }
+                }}
+                className="h-4 w-4 accent-amber-500"
+              />
+            </label>
+            {hasExpiresAt && (
+              <input
+                type="datetime-local"
+                required
+                value={expiresAt}
+                onChange={(e) => setExpiresAt(e.target.value)}
+                aria-label="Data e hora limite"
+                className="mt-2 w-full rounded-lg border border-amber-500/30 bg-[#0e0e11] px-2.5 py-1.5 text-xs text-zinc-100 focus:border-amber-500/60 focus:outline-none"
+              />
+            )}
           </div>
         </div>
 

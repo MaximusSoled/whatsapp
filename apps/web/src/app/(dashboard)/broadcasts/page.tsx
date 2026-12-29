@@ -642,7 +642,7 @@ export default function BroadcastsPage() {
         </div>
         <div className="flex items-center gap-2 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-400">
           <ShieldCheck className="h-3.5 w-3.5" />
-          Modo Anti-Ban Ativo ({minDelay}–{maxDelay}s)
+          Ritmo de envio ativo ({minDelay}–{maxDelay}s)
         </div>
       </div>
 
@@ -711,7 +711,7 @@ export default function BroadcastsPage() {
 
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-zinc-400">
-                  Chips para Rotação (Anti-Ban)
+                  Chips para alternância de envio
                 </label>
                 <div className="flex flex-wrap gap-2">
                   {instances.map((i) => {
@@ -961,7 +961,7 @@ export default function BroadcastsPage() {
             )}
           </div>
 
-          {/* Card 3: Mensagem & Cadência Anti-Ban */}
+          {/* Card 3: Mensagem & Ritmo de envio */}
           <div className="rounded-2xl border border-zinc-800/80 bg-[#111113] p-5 shadow-sm">
             <span className="mb-3 block text-xs font-semibold uppercase tracking-wider text-zinc-400">
               3. Mensagem &amp; Velocidade de Envio
@@ -1005,7 +1005,7 @@ export default function BroadcastsPage() {
                   ))}
                 </select>
                 <p className="mt-1 text-[10px] text-zinc-500">
-                  O funil será iniciado individualmente para cada lead selecionado respeitando a cadência anti-ban.
+                  O funil será iniciado individualmente para cada lead selecionado respeitando a ritmo de envio.
                 </p>
               </div>
             )}
@@ -1059,7 +1059,7 @@ export default function BroadcastsPage() {
                     title="Alterna automaticamente entre Oi / Olá / Tudo bem? para evitar bloqueio"
                     className="flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-300 hover:border-emerald-500/40"
                   >
-                    <Sparkles className="h-3 w-3 text-amber-400" /> + Variar saudação (Anti-ban)
+                    <Sparkles className="h-3 w-3 text-amber-400" /> + Variar saudação
                   </button>
                 </div>
 
@@ -1094,7 +1094,7 @@ export default function BroadcastsPage() {
               </div>
             )}
 
-            {/* Anti-Ban Speed Presets */}
+            {/* Speed Presets */}
             <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-zinc-800/80 pt-4">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs text-zinc-400">Cadência:</span>
@@ -1217,7 +1217,7 @@ export default function BroadcastsPage() {
                         {funnels.find((f) => f.id === selectedFunnelId)?.name || 'Selecione um funil'}
                       </p>
                       <p className="text-[10px] text-emerald-200/70">
-                        As mensagens do fluxo serão disparadas automaticamente na cadência anti-ban.
+                        As mensagens do fluxo serão disparadas automaticamente na ritmo de envio.
                       </p>
                     </div>
                   ) : (
@@ -1301,7 +1301,7 @@ export default function BroadcastsPage() {
               Nenhum disparo criado ainda
             </p>
             <p className="mt-1 text-xs text-zinc-500">
-              Escolha seus destinatários acima, escreva a mensagem ou selecione um Funil 1x1 e dispare com cadência anti-ban.
+              Escolha seus destinatários acima, escreva a mensagem ou selecione um Funil 1x1 e dispare com ritmo de envio.
             </p>
           </div>
         ) : (

@@ -213,22 +213,24 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
             </Link>
           </div>
 
-          {/* Assistente */}
-          <div className="space-y-1">
-            <p className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-              Assistente
-            </p>
-            <Link
-              href="/tasks"
-              onClick={() => setSidebarOpen(false)}
-              className={navLinkClass(pathname.startsWith('/tasks'))}
-            >
-              <span className="flex min-w-0 items-center gap-2.5">
-                <Bot className={iconClass(pathname.startsWith('/tasks'))} />
-                <span className="truncate">Monitor IA</span>
-              </span>
-            </Link>
-          </div>
+          {/* Assistente (feature flag) */}
+          {process.env.NEXT_PUBLIC_ENABLE_MONITOR_IA === 'true' && (
+            <div className="space-y-1">
+              <p className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                Assistente
+              </p>
+              <Link
+                href="/tasks"
+                onClick={() => setSidebarOpen(false)}
+                className={navLinkClass(pathname.startsWith('/tasks'))}
+              >
+                <span className="flex min-w-0 items-center gap-2.5">
+                  <Bot className={iconClass(pathname.startsWith('/tasks'))} />
+                  <span className="truncate">Monitor IA</span>
+                </span>
+              </Link>
+            </div>
+          )}
         </nav>
 
         {/* Footer: WhatsApp Connections + Logout */}

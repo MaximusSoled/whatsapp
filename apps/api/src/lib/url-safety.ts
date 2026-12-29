@@ -8,10 +8,18 @@ import net from 'node:net';
 export function isPrivateOrReservedIp(ip: string): boolean {
   const normalized = ip.trim().toLowerCase();
 
-  // Handle IPv4-mapped IPv6 addresses like ::ffff:127.0.0.1
+  // Handle IPv4-mapped IPv6 addresses like ::ffff:127.0.0.1 or ::ffff:7f00:1
   if (normalized.startsWith('::ffff:')) {
-    const v4 = normalized.slice(7);
-    if (net.isIPv4(v4)) return isPrivateOrReservedIp(v4);
+    const rest = normalized.slice(7);
+    if (net.isIPv4(rest)) return isPrivateOrReservedIp(rest);
+    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(rest);
+    if (hexMatch) {
+      const hi = parseInt(hexMatch[1], 16);
+      const lo = parseInt(hexMatch[2], 16);
+      const v4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+      return isPrivateOrReservedIp(v4);
+    }
+    return true;
   }
 
   if (net.isIPv4(normalized)) {
@@ -35,6 +43,12 @@ export function isPrivateOrReservedIp(ip: string): boolean {
 
   if (net.isIPv6(normalized)) {
     if (normalized === '::' || normalized === '::1') return true; // Unspecified / Loopback
+    if (normalized.startsWith('::') && !normalized.startsWith('::1')) return true; // IPv4-compatible / reserved
+    if (normalized.startsWith('64:ff9b:')) return true; // NAT64 RFC6052/RFC8215
+    if (normalized.startsWith('100:')) return true; // Discard-only 100::/64
+    if (normalized.startsWith('2002:')) return true; // 6to4 (can embed private IPv4)
+    if (normalized.startsWith('2001:0:') || normalized.startsWith('2001:0000:')) return true; // Teredo
+    if (normalized.startsWith('2001:db8:')) return true; // Documentation
     if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true; // ULA fc00::/7
     if (
       normalized.startsWith('fe8') ||

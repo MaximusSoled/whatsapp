@@ -20,9 +20,17 @@ describe('url-safety (SSRF & Open Redirect defenses)', () => {
       '100.64.0.1',
       '::1',
       'fc00::1',
+      'fd00::1',
       'fe80::1',
       '::ffff:127.0.0.1',
+      '::ffff:10.0.0.1',
       '::ffff:169.254.169.254',
+      '::ffff:7f00:1',
+      '64:ff9b::127.0.0.1',
+      '2002:7f00:1::',
+      '2001:0000::1',
+      '2001:db8::1',
+      '100::1',
     ];
     for (const ip of blocked) {
       assert.equal(isPrivateOrReservedIp(ip), true, `Expected ${ip} to be blocked`);

@@ -1054,55 +1054,23 @@ export function CampaignSchedulerTab({
           ))}
           </div>
 
-          {/* Lista | Raias | Fluxo view toggle */}
-          <div
-            className="inline-flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-[11px]"
-            role="group"
-            aria-label="Modo de visualização"
-          >
+          {/* Consolidated view: Lista in panel + Canvas as single visual editor (MUST-17/MUST-19) */}
+          {onOpenFullScreen && (
             <button
               type="button"
-              onClick={() => setViewMode('list')}
-              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition ${
-                viewMode === 'list'
-                  ? 'bg-zinc-800 font-medium text-zinc-100'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              <List className="h-3.5 w-3.5" />
-              Lista
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('lanes')}
-              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition ${
-                viewMode === 'lanes'
-                  ? 'bg-zinc-800 font-medium text-zinc-100'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              <Columns3 className="h-3.5 w-3.5" />
-              Raias
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('flow')}
-              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition ${
-                viewMode === 'flow'
-                  ? 'bg-zinc-800 font-medium text-zinc-100'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              }`}
+              onClick={onOpenFullScreen}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-[11px] font-medium text-emerald-400 transition hover:border-emerald-500/40 hover:bg-emerald-500/10"
             >
               <GitBranch className="h-3.5 w-3.5" />
-              Fluxo
+              Abrir Canvas
             </button>
-          </div>
+          )}
         </div>
       </div>
 
-      {/* Main Chronological Timeline / Raias / Fluxo */}
+      {/* Main Chronological Timeline */}
       <section className="overflow-hidden rounded-2xl border border-zinc-800/80 bg-[#111114]">
-        <div className={viewMode === 'flow' ? 'p-3' : 'p-5'}>
+        <div className="p-5">
         {viewMode === 'flow' ? (
           <CampaignFlowCanvas
             campaign={campaign}
@@ -2289,7 +2257,7 @@ export function CampaignSchedulerTab({
                   )}
                 </div>
 
-                {(sendMode === 'schedule' || editingId) && (
+                {(sendMode === 'schedule' || editingId) && !(canvasOnly && editingId) && (
                   <div className="space-y-3">
                     <div>
                       <label className="mb-1 block text-[11px] text-zinc-400">Data e hora</label>

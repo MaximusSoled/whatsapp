@@ -1121,14 +1121,14 @@ export default function CampaignsPage() {
                   </span>
                 </div>
 
-                {instances.filter((i) => i.id !== wizardInstanceId).length === 0 ? (
+                {instances.filter((i) => i.id !== wizardInstanceId && i.provider !== 'meta_cloud').length === 0 ? (
                   <p className="text-[11px] text-zinc-600">
                     Conecte outros chips em &ldquo;WhatsApp&rdquo; para poder selecioná-los como administradores reserva.
                   </p>
                 ) : (
                   <div className="space-y-1.5 pt-1">
                     {instances
-                      .filter((i) => i.id !== wizardInstanceId)
+                      .filter((i) => i.id !== wizardInstanceId && i.provider !== 'meta_cloud')
                       .map((inst) => {
                         const checked = backupInstanceIds.includes(inst.id);
                         return (
