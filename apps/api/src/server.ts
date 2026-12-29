@@ -28,6 +28,7 @@ import { uploadsRoutes } from './modules/uploads/uploads.routes.js';
 import { externalRoutes } from './modules/external/external.routes.js';
 import { followupsRoutes } from './modules/external/followups.routes.js';
 import { projectsRoutes } from './modules/projects/projects.routes.js';
+import { tagsRoutes } from './modules/tags/tags.routes.js';
 import { ensureDefaultProjectAndBackfill } from './modules/projects/project-context.js';
 
 const env = validateRuntimeEnv();
@@ -166,6 +167,7 @@ await app.register(uploadsRoutes);
 await app.register(externalRoutes);
 await app.register(followupsRoutes);
 await app.register(projectsRoutes);
+await app.register(tagsRoutes);
 
 let shuttingDown = false;
 async function gracefulShutdown(signal: string) {

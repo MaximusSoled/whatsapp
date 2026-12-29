@@ -78,6 +78,7 @@ model Project {
   broadcasts Broadcast[]
   funnels    Funnel[]
   shortLinks ShortLink[]
+  tags       ProjectTag[]
 
   @@map("projects")
 }
@@ -379,4 +380,21 @@ model ShortLink {
   @@index([contactId])
   @@index([funnelId])
   @@map("short_links")
+}
+
+model ProjectTag {
+  id             String   @id @default(uuid())
+  projectId      String   @map("project_id")
+  name           String
+  normalizedName String   @map("normalized_name")
+  color          String   @default("teal")
+  description    String?
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, normalizedName])
+  @@index([projectId])
+  @@map("project_tags")
 }

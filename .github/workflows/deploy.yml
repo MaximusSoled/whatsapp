@@ -56,6 +56,7 @@ jobs:
               echo "Upgraded weak/missing JWT_SECRET to a 256-bit random secret."
             fi
             docker exec -i whatsapp_api npx prisma db execute --stdin --schema=prisma/schema.prisma <<<'ALTER TABLE "short_links" ADD COLUMN IF NOT EXISTS "metadata" JSONB;' || true
+            docker exec -i whatsapp_api npx prisma db execute --stdin --schema=prisma/schema.prisma <<<'CREATE TABLE IF NOT EXISTS "project_tags" ("id" TEXT NOT NULL, "project_id" TEXT NOT NULL, "name" TEXT NOT NULL, "normalized_name" TEXT NOT NULL, "color" TEXT NOT NULL DEFAULT '\''teal'\'', "description" TEXT, "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, "updated_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, CONSTRAINT "project_tags_pkey" PRIMARY KEY ("id"), CONSTRAINT "project_tags_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "projects"("id") ON DELETE CASCADE ON UPDATE CASCADE); CREATE UNIQUE INDEX IF NOT EXISTS "project_tags_project_id_normalized_name_key" ON "project_tags"("project_id", "normalized_name"); CREATE INDEX IF NOT EXISTS "project_tags_project_id_idx" ON "project_tags"("project_id");' || true
             docker compose --profile prod up -d --build
             docker compose --profile prod up -d --force-recreate --no-deps api worker
             docker compose --profile prod restart caddy
@@ -71,6 +72,9 @@ jobs:
               'ALTER TYPE "FunnelExecutionStatus" ADD VALUE IF NOT EXISTS '\''canceled'\'';' \
               'CREATE TABLE IF NOT EXISTS "projects" ("id" TEXT NOT NULL, "name" TEXT NOT NULL, "slug" TEXT NOT NULL, "color" TEXT NOT NULL DEFAULT '\''emerald'\'', "is_default" BOOLEAN NOT NULL DEFAULT false, "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, "updated_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, CONSTRAINT "projects_pkey" PRIMARY KEY ("id"));' \
               'CREATE UNIQUE INDEX IF NOT EXISTS "projects_slug_key" ON "projects"("slug");' \
+              'CREATE TABLE IF NOT EXISTS "project_tags" ("id" TEXT NOT NULL, "project_id" TEXT NOT NULL, "name" TEXT NOT NULL, "normalized_name" TEXT NOT NULL, "color" TEXT NOT NULL DEFAULT '\''teal'\'', "description" TEXT, "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, "updated_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, CONSTRAINT "project_tags_pkey" PRIMARY KEY ("id"), CONSTRAINT "project_tags_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "projects"("id") ON DELETE CASCADE ON UPDATE CASCADE);' \
+              'CREATE UNIQUE INDEX IF NOT EXISTS "project_tags_project_id_normalized_name_key" ON "project_tags"("project_id", "normalized_name");' \
+              'CREATE INDEX IF NOT EXISTS "project_tags_project_id_idx" ON "project_tags"("project_id");' \
               'ALTER TABLE "instances" ADD COLUMN IF NOT EXISTS "project_id" TEXT;' \
               'ALTER TABLE "campaigns" ADD COLUMN IF NOT EXISTS "project_id" TEXT;' \
               'ALTER TABLE "contacts" ADD COLUMN IF NOT EXISTS "project_id" TEXT;' \

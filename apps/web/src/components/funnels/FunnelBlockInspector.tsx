@@ -20,6 +20,7 @@ import {
 import { apiFetch } from '@/lib/api';
 import { MediaUploadField } from '@/components/campaigns/MediaUploadField';
 import { ObsidianSelect } from '@/components/ui/ObsidianSelect';
+import { TagPicker } from '@/components/tags/TagPicker';
 import {
   CRM_ACTION_OPTIONS,
   CRM_STAGES,
@@ -1674,54 +1675,62 @@ export function FunnelBlockInspector({
 
                   {(rowIsTag || op.type === 'set_field') && (
                     <div className="space-y-1.5">
-                      <input
-                        type="text"
-                        value={op.value || ''}
-                        onChange={(e) => {
-                          const next = [...actions];
-                          next[idx] = { ...op, value: e.target.value };
-                          updateActions(next);
-                        }}
-                        placeholder={
-                          op.type === 'set_field'
-                            ? 'Valor (ex: VIP ou {{produto}})'
-                            : 'Nome da etiqueta (ex: vip)'
-                        }
-                        className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
-                      />
-                      {rowIsTag && (
-                        <div className="flex flex-wrap gap-1">
-                          {TAG_PRESETS.map((preset) => (
-                            <button
-                              key={preset}
-                              type="button"
-                              onClick={() => {
-                                const next = [...actions];
-                                next[idx] = { ...op, value: preset };
-                                updateActions(next);
-                              }}
-                              className={`rounded-md border px-2 py-0.5 text-[10px] font-medium transition ${
-                                (op.value || '').trim().toLowerCase() === preset
-                                  ? op.type === 'remove_tag'
-                                    ? 'border-rose-500/50 bg-rose-500/15 text-rose-300'
-                                    : 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
-                                  : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
-                              }`}
-                            >
-                              {preset}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                      {op.type === 'set_field' && (
-                        <VariablePicker
-                          compact
-                          onInsert={(tok) => {
-                            const next = [...actions];
-                            next[idx] = { ...op, value: `${op.value || ''}${tok}` };
-                            updateActions(next);
-                          }}
-                        />
+                      {rowIsTag ? (
+                        <>
+                          <TagPicker
+                            ariaLabel="Selecionar ou criar etiqueta"
+                            value={op.value || ''}
+                            onChange={(nextTag) => {
+                              const next = [...actions];
+                              next[idx] = { ...op, value: nextTag };
+                              updateActions(next);
+                            }}
+                          />
+                          <div className="flex flex-wrap gap-1">
+                            {TAG_PRESETS.map((preset) => (
+                              <button
+                                key={preset}
+                                type="button"
+                                onClick={() => {
+                                  const next = [...actions];
+                                  next[idx] = { ...op, value: preset };
+                                  updateActions(next);
+                                }}
+                                className={`rounded-md border px-2 py-0.5 text-[10px] font-medium transition ${
+                                  (op.value || '').trim().toLowerCase() === preset
+                                    ? op.type === 'remove_tag'
+                                      ? 'border-rose-500/50 bg-rose-500/15 text-rose-300'
+                                      : 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                                    : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                                }`}
+                              >
+                                {preset}
+                              </button>
+                            ))}
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <input
+                            type="text"
+                            value={op.value || ''}
+                            onChange={(e) => {
+                              const next = [...actions];
+                              next[idx] = { ...op, value: e.target.value };
+                              updateActions(next);
+                            }}
+                            placeholder="Valor (ex: VIP ou {{produto}})"
+                            className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+                          />
+                          <VariablePicker
+                            compact
+                            onInsert={(tok) => {
+                              const next = [...actions];
+                              next[idx] = { ...op, value: `${op.value || ''}${tok}` };
+                              updateActions(next);
+                            }}
+                          />
+                        </>
                       )}
                     </div>
                   )}

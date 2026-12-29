@@ -8,6 +8,7 @@ const PROTECTED_PREFIXES = [
   '/funnels',
   '/instances',
   '/leads',
+  '/tags',
   '/tasks',
   '/integrations',
 ];
@@ -38,6 +39,7 @@ export const config = {
     '/funnels/:path*',
     '/instances/:path*',
     '/leads/:path*',
+    '/tags/:path*',
     '/tasks/:path*',
     '/integrations/:path*',
   ],

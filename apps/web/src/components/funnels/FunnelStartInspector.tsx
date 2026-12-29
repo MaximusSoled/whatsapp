@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { getApiBaseUrl } from '@/lib/api';
 import { copyToClipboard } from '@/lib/format';
+import { TagPicker } from '@/components/tags/TagPicker';
 import {
   CRM_STAGES,
   TRIGGER_CATALOG,
@@ -256,17 +257,22 @@ export function FunnelStartInspector({
 
         {/* Tag Added Config */}
         {triggerType === 'tag_added' && (
-          <div className="space-y-1">
-            <label className="text-[11px] font-medium text-zinc-400">Nome exato da Tag</label>
-            <input
-              type="text"
-              value={triggerKey}
-              onChange={(e) => onChangeTriggerKey(e.target.value)}
-              placeholder="Ex: quente, vip, interessado"
-              className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-2 text-xs text-zinc-100 placeholder:text-zinc-600"
+          <div className="space-y-1.5">
+            <label className="text-[11px] font-medium text-zinc-400">
+              Quando o lead receber a etiqueta:
+            </label>
+            <TagPicker
+              multi
+              ariaLabel="Selecionar ou criar etiquetas do gatilho"
+              placeholder="Qualquer etiqueta nova (ou selecione)..."
+              values={triggerKey
+                .split(',')
+                .map((t) => t.trim())
+                .filter(Boolean)}
+              onChangeMulti={(next) => onChangeTriggerKey(next.join(', '))}
             />
             <p className="text-[10px] text-zinc-500">
-              Separe múltiplas tags por vírgula ou deixe vazio para qualquer tag nova.
+              Deixe vazio para disparar quando qualquer etiqueta nova for aplicada.
             </p>
           </div>
         )}
@@ -516,23 +522,20 @@ export function FunnelStartInspector({
 
           <div className="space-y-1.5">
             <label className="text-[10.5px] font-medium text-zinc-400">
-              Bloquear etiquetas (separadas por vírgula)
+              Bloquear etiquetas
             </label>
-            <input
-              type="text"
-              value={excludeTags.join(', ')}
-              onChange={(e) => {
-                const next = e.target.value
-                  .split(',')
-                  .map((t) => t.trim())
-                  .filter(Boolean);
+            <TagPicker
+              multi
+              ariaLabel="Selecionar ou criar etiquetas bloqueadas"
+              placeholder="Selecionar ou criar etiqueta bloqueada..."
+              values={excludeTags}
+              onChangeMulti={(next) => {
+                const hasBuyer = next.some((t) => t.trim().toLowerCase() === 'comprador');
                 onChangeExclusions({
-                  excludeBuyers,
+                  excludeBuyers: hasBuyer ? true : excludeBuyers,
                   excludeTags: Array.from(new Set(next)),
                 });
               }}
-              placeholder="comprador, reembolso, vip"
-              className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-amber-500/60 focus:outline-none"
             />
             <div className="flex flex-wrap gap-1">
               {['comprador', 'reembolso', 'assinatura-cancelada', 'vip'].map((preset) => {

@@ -126,6 +126,7 @@ export default function LeadsPage() {
   const [data, setData] = useState<LeadsResponse | null>(null);
   const [search, setSearch] = useState('');
   const [utmFilter, setUtmFilter] = useState('');
+  const [tagFilter, setTagFilter] = useState('');
   const [tempFilter, setTempFilter] = useState<'' | 'hot' | 'warm' | 'cold'>('');
   const [surveyOnly, setSurveyOnly] = useState(false);
   const [sortBy, setSortBy] = useState<'recent' | 'score'>('recent');
@@ -160,6 +161,7 @@ export default function LeadsPage() {
     temp = tempFilter,
     survey = surveyOnly,
     sort = sortBy,
+    tag = tagFilter,
   ) {
     const params = new URLSearchParams();
     if (q.trim()) params.set('q', q.trim());
@@ -167,12 +169,18 @@ export default function LeadsPage() {
     if (temp) params.set('temperature', temp);
     if (survey) params.set('survey', 'completed');
     if (sort === 'score') params.set('sort', 'score');
+    if (tag.trim()) params.set('tag', tag.trim());
     const res = await apiFetch<LeadsResponse>(`/api/leads?${params.toString()}`);
     setData(res);
   }
 
   useEffect(() => {
-    loadLeads('', '', '', false, 'recent').catch(() => {});
+    const urlTag =
+      typeof window !== 'undefined'
+        ? new URLSearchParams(window.location.search).get('tag')?.trim() || ''
+        : '';
+    if (urlTag) setTagFilter(urlTag);
+    loadLeads('', '', '', false, 'recent', urlTag).catch(() => {});
     return () => {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
@@ -180,7 +188,7 @@ export default function LeadsPage() {
 
   function handleFilterSubmit(e: React.FormEvent) {
     e.preventDefault();
-    loadLeads(search, utmFilter, tempFilter, surveyOnly, sortBy).catch(() => {});
+    loadLeads(search, utmFilter, tempFilter, surveyOnly, sortBy, tagFilter).catch(() => {});
   }
 
   async function moveLeadToStage(leadId: string, targetStage: CrmStage) {
@@ -437,6 +445,22 @@ export default function LeadsPage() {
         >
           Filtrar
         </button>
+
+        {tagFilter && (
+          <button
+            type="button"
+            onClick={() => {
+              setTagFilter('');
+              void loadLeads(search, utmFilter, tempFilter, surveyOnly, sortBy, '');
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-teal-500/40 bg-teal-500/15 px-2.5 py-1.5 text-xs font-medium text-teal-300 transition hover:bg-teal-500/25"
+            title="Remover filtro de etiqueta"
+          >
+            <Tag className="h-3 w-3" />
+            {tagFilter}
+            <X className="h-3 w-3" />
+          </button>
+        )}
 
         <button
           type="button"

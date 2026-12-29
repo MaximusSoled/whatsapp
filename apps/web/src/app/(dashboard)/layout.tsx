@@ -15,6 +15,7 @@ import {
   X,
   Bot,
   Plug,
+  Tag,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import { ProjectProvider, useProject } from '@/components/projects/ProjectContext';
@@ -186,6 +187,17 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
               <span className="flex min-w-0 items-center gap-2.5">
                 <UserCheck className={iconClass(pathname.startsWith('/leads'))} />
                 <span className="truncate">Leads &amp; Pipeline</span>
+              </span>
+            </Link>
+
+            <Link
+              href="/tags"
+              onClick={() => setSidebarOpen(false)}
+              className={navLinkClass(pathname.startsWith('/tags'))}
+            >
+              <span className="flex min-w-0 items-center gap-2.5">
+                <Tag className={iconClass(pathname.startsWith('/tags'))} />
+                <span className="truncate">Etiquetas</span>
               </span>
             </Link>
 
