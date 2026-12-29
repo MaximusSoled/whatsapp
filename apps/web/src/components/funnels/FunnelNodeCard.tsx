@@ -283,8 +283,15 @@ export function FunnelNodeCard({ data, selected }: NodeProps) {
             }
             if (blocked.length === 0) return null;
             return (
-              <div className="truncate rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px] font-medium text-amber-300">
-                Bloqueia: {blocked.join(', ')}
+              <div className="space-y-1">
+                <div className="truncate rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px] font-medium text-amber-300">
+                  Bloqueia: {blocked.join(', ')}
+                </div>
+                {nodeData.excludeBuyers && nodeData.checkoutConnected === false && (
+                  <p className="px-0.5 text-[9.5px] font-medium text-amber-400/90">
+                    Conecte o pagamento para marcar comprador automaticamente
+                  </p>
+                )}
               </div>
             );
           })()}

@@ -106,6 +106,9 @@ export default function FunnelEditorPage() {
   >([]);
   const [funnelsList, setFunnelsList] = useState<Array<{ id: string; name: string; folder: string }>>([]);
   const [integrations, setIntegrations] = useState<IntegrationSummaryItem[]>([]);
+  const [integrationsStatus, setIntegrationsStatus] = useState<'loading' | 'loaded' | 'error'>(
+    'loading',
+  );
 
   const [nodes, setNodes, onNodesChange] = useNodesState<Node<CustomNodeData>>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
@@ -183,13 +186,14 @@ export default function FunnelEditorPage() {
           }>;
         };
       }>(`/api/funnels/${id}`),
-      apiFetch<{ platforms: IntegrationSummaryItem[] }>('/api/integrations').catch(() => ({
-        platforms: [],
-      })),
+      apiFetch<{ platforms: IntegrationSummaryItem[] }>('/api/integrations')
+        .then((res) => ({ ok: true as const, platforms: res.platforms || [] }))
+        .catch(() => ({ ok: false as const, platforms: [] as IntegrationSummaryItem[] })),
     ])
       .then(([res, intRes]) => {
-        const hasCheckout = (intRes.platforms || []).some((p) => p.connected);
-        setIntegrations(intRes.platforms || []);
+        const hasCheckout = intRes.platforms.some((p) => p.connected);
+        setIntegrations(intRes.platforms);
+        setIntegrationsStatus(intRes.ok ? 'loaded' : 'error');
 
         setName(res.funnel.name);
         setFolder(res.funnel.folder || 'Geral');
@@ -216,7 +220,7 @@ export default function FunnelEditorPage() {
                   triggerKey: res.funnel.triggerKey || '',
                   campaignId: res.funnel.campaignId || undefined,
                   productFilter: res.funnel.productFilter || '',
-                  checkoutConnected: hasCheckout,
+                  checkoutConnected: intRes.ok ? hasCheckout : undefined,
                 }
               : {}),
           },
@@ -427,13 +431,16 @@ export default function FunnelEditorPage() {
           instanceId: instanceId || null,
           productFilter: productFilter.trim() || null,
           active,
-          nodes: nodes.map((n) => ({
-            id: n.id,
-            type: n.data.nodeType,
-            label: n.data.label,
-            position: n.position,
-            data: n.data,
-          })),
+          nodes: nodes.map((n) => {
+            const { checkoutConnected: _rtCheckout, ...persistData } = n.data;
+            return {
+              id: n.id,
+              type: n.data.nodeType,
+              label: n.data.label,
+              position: n.position,
+              data: persistData,
+            };
+          }),
           edges: edges.map((e) => ({
             sourceNodeId: e.source,
             targetNodeId: e.target,
@@ -1063,6 +1070,7 @@ export default function FunnelEditorPage() {
                       campaigns={campaigns}
                       remoteGroups={remoteGroups}
                       integrations={integrations}
+                      integrationsStatus={integrationsStatus}
                       quietHoursEnabled={Boolean(selectedNode.data.quietHoursEnabled)}
                       quietStartHour={
                         typeof selectedNode.data.quietStartHour === 'number'

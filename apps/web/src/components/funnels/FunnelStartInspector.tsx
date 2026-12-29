@@ -33,6 +33,7 @@ interface FunnelStartInspectorProps {
   campaigns: Array<{ id: string; name: string }>;
   remoteGroups: Array<{ groupJid: string; name: string; memberCount: number }>;
   integrations: IntegrationSummaryItem[];
+  integrationsStatus?: 'loading' | 'loaded' | 'error';
   quietHoursEnabled?: boolean;
   quietStartHour?: number;
   quietEndHour?: number;
@@ -64,6 +65,7 @@ export function FunnelStartInspector({
   campaigns,
   remoteGroups,
   integrations,
+  integrationsStatus = 'loaded',
   quietHoursEnabled = false,
   quietStartHour = 8,
   quietEndHour = 21,
@@ -483,6 +485,34 @@ export function FunnelStartInspector({
               className="h-4 w-4 accent-amber-500"
             />
           </label>
+
+          {excludeBuyers && integrationsStatus === 'loaded' && connectedPlatforms.length === 0 && (
+            <div className="space-y-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 p-2.5 text-[10.5px] leading-snug text-amber-100">
+              <div className="flex items-start gap-1.5 font-semibold text-amber-300">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>Nenhuma plataforma de pagamento conectada</span>
+              </div>
+              <p className="text-amber-200/85">
+                Para a etiqueta <strong>comprador</strong> ser marcada automaticamente, conecte seu pagamento (Hotmart, Kiwify, Ticto, Eduzz, Hubla etc.). Enquanto isso, você pode aplicar a etiqueta manualmente no contato ou dentro de um fluxo.
+              </p>
+              <Link
+                href="/integrations"
+                className="inline-flex items-center gap-1 pt-0.5 font-semibold text-amber-300 underline-offset-2 hover:underline"
+              >
+                Conectar plataforma de pagamento <ExternalLink className="h-3 w-3" />
+              </Link>
+            </div>
+          )}
+
+          {excludeBuyers && integrationsStatus === 'loaded' && connectedPlatforms.length > 0 && (
+            <div className="flex items-start gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-2 text-[10.5px] leading-snug text-emerald-200">
+              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
+              <span>
+                Etiqueta <strong>comprador</strong> alimentada automaticamente por:{' '}
+                <strong>{connectedPlatforms.map((p) => p.name).join(', ')}</strong>.
+              </span>
+            </div>
+          )}
 
           <div className="space-y-1.5">
             <label className="text-[10.5px] font-medium text-zinc-400">

@@ -94,6 +94,8 @@ export function CampaignAnalyticsTab({
   const [creatingLink, setCreatingLink] = useState(false);
   const [creatingRecovery, setCreatingRecovery] = useState(false);
   const [copiedLinkCode, setCopiedLinkCode] = useState<string | null>(null);
+  const [checkoutStatus, setCheckoutStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
+  const [connectedCheckoutNames, setConnectedCheckoutNames] = useState<string[]>([]);
 
   const loadTrackedLinks = () => {
     apiFetch<CampaignTrackedLinksResponse>(`/api/campaigns/${campaign.id}/tracked-links`)
@@ -104,6 +106,16 @@ export function CampaignAnalyticsTab({
   useEffect(() => {
     setLoadingRows(true);
     loadTrackedLinks();
+    setCheckoutStatus('loading');
+    apiFetch<{ platforms: Array<{ name: string; connected: boolean }> }>('/api/integrations')
+      .then((res) => {
+        const names = (res.platforms || []).filter((p) => p.connected).map((p) => p.name);
+        setConnectedCheckoutNames(names);
+        setCheckoutStatus('loaded');
+      })
+      .catch(() => {
+        setCheckoutStatus('error');
+      });
     apiFetch<{
       leads: SurveyRespondentRow[];
       stats: {
@@ -350,6 +362,20 @@ export function CampaignAnalyticsTab({
             </button>
           </div>
         </div>
+
+        {checkoutStatus === 'loaded' && connectedCheckoutNames.length === 0 && (
+          <div className="flex flex-col gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-100 sm:flex-row sm:items-center sm:justify-between">
+            <p className="leading-snug text-amber-200/90">
+              Para marcar a etiqueta <strong>comprador</strong> automaticamente e bloquear quem já pagou, conecte sua plataforma de pagamento.
+            </p>
+            <Link
+              href="/integrations"
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-amber-500/40 bg-zinc-950/60 px-2.5 py-1.5 text-[11px] font-semibold text-amber-300 hover:bg-zinc-900"
+            >
+              Conectar pagamento <ExternalLink className="h-3 w-3" />
+            </Link>
+          </div>
+        )}
 
         {showNewLink && (
           <form
