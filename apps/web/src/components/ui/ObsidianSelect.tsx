@@ -17,6 +17,7 @@ interface ObsidianSelectProps {
   ariaLabel?: string;
   className?: string;
   compact?: boolean;
+  disabled?: boolean;
 }
 
 export function ObsidianSelect({
@@ -27,11 +28,16 @@ export function ObsidianSelect({
   ariaLabel,
   className = '',
   compact = false,
+  disabled = false,
 }: ObsidianSelectProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   const selected = options.find((o) => o.value === value);
+
+  useEffect(() => {
+    if (disabled && open) setOpen(false);
+  }, [disabled, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -58,10 +64,13 @@ export function ObsidianSelect({
     <div ref={rootRef} className={`relative ${className}`}>
       <button
         type="button"
+        disabled={disabled}
         aria-label={ariaLabel}
         aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-        className={`flex w-full items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-950 text-left text-zinc-200 transition hover:border-zinc-700 focus:border-emerald-500/60 focus:outline-none ${
+        onClick={() => {
+          if (!disabled) setOpen((v) => !v);
+        }}
+        className={`flex w-full items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-950 text-left text-zinc-200 transition hover:border-zinc-700 focus:border-emerald-500/60 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 ${
           compact ? 'px-2.5 py-1.5 text-[11px]' : 'px-3 py-2 text-xs'
         }`}
       >

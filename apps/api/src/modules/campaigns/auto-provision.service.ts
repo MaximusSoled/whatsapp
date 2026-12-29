@@ -26,6 +26,8 @@ export const autoProvisionConfigSchema = z.object({
   postPurchaseInviteCampaignId: z.string().uuid().nullable().optional(),
   /** Optional custom invite text when sending buyer to the students/VIP group */
   postPurchaseInviteText: z.string().max(1200).nullable().optional(),
+  /** Optional folder name for organizing campaigns in /campaigns hub (mirrors /funnels) */
+  folder: z.string().trim().max(60).optional(),
 });
 
 export type AutoProvisionConfig = z.infer<typeof autoProvisionConfigSchema>;

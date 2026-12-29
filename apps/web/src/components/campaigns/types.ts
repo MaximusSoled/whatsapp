@@ -45,6 +45,7 @@ export interface AutoProvisionConfig {
   adminPhones: string[];
   postPurchaseInviteCampaignId?: string | null;
   postPurchaseInviteText?: string | null;
+  folder?: string;
 }
 
 export interface TrackedCheckoutLinkItem {

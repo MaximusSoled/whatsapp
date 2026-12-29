@@ -4,10 +4,12 @@ import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
-  ArrowRight,
   CalendarClock,
   Check,
   Copy,
+  ExternalLink,
+  Folder,
+  FolderPlus,
   GitBranch,
   Lock,
   Plus,
@@ -15,6 +17,7 @@ import {
   Rocket,
   Search,
   Send,
+  SlidersHorizontal,
   Trash2,
   Unlock,
   Users,
@@ -22,15 +25,26 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import { copyToClipboard } from '@/lib/format';
+import { useProject } from '@/components/projects/ProjectContext';
+import { ObsidianSelect } from '@/components/ui/ObsidianSelect';
 import { MediaUploadField } from '@/components/campaigns/MediaUploadField';
 import type { CampaignSummary, InstanceOption, RemoteGroup } from '@/components/campaigns/types';
+
+const DEFAULT_FOLDERS = ['Geral', 'Lançamento', 'Captação Contínua', 'Grupos VIP'];
 
 type HubTab = 'launches' | 'whatsapp_groups';
 type StatusFilter = 'all' | 'active' | 'draft' | 'finished';
 
 export default function CampaignsPage() {
   const router = useRouter();
+  const { activeProjectId } = useProject();
   const [activeTab, setActiveTab] = useState<HubTab>('launches');
+  const [selectedFolder, setSelectedFolder] = useState<string>('ALL');
+  const [customFolders, setCustomFolders] = useState<string[]>(DEFAULT_FOLDERS);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [newLaunchFolder, setNewLaunchFolder] = useState('Geral');
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [movingFolderId, setMovingFolderId] = useState<string | null>(null);
   const [campaigns, setCampaigns] = useState<CampaignSummary[]>([]);
   const [instances, setInstances] = useState<InstanceOption[]>([]);
   const [loading, setLoading] = useState(true);
@@ -117,9 +131,120 @@ export default function CampaignsPage() {
     }
   }
 
+  const foldersStorageKey = `zl_camp_folders_${activeProjectId || 'default'}`;
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(foldersStorageKey);
+      const localList = raw ? (JSON.parse(raw) as string[]) : [];
+      const safeLocal = Array.isArray(localList)
+        ? localList.map((f) => String(f || '').trim()).filter(Boolean)
+        : [];
+      setCustomFolders(Array.from(new Set([...DEFAULT_FOLDERS, ...safeLocal])));
+      setSelectedFolder('ALL');
+    } catch {
+      setCustomFolders(DEFAULT_FOLDERS);
+    }
+  }, [foldersStorageKey]);
+
+  useEffect(() => {
+    if (campaigns.length === 0) return;
+    const dbFolders = campaigns
+      .map((c) => (c.autoProvisionConfig?.folder || '').trim())
+      .filter(Boolean);
+    if (dbFolders.length === 0) return;
+    setCustomFolders((prev) => Array.from(new Set([...prev, ...dbFolders])));
+  }, [campaigns]);
+
   useEffect(() => {
     void loadData();
-  }, []);
+  }, [activeProjectId]);
+
+  function handleAddFolder(e: React.FormEvent) {
+    e.preventDefault();
+    const clean = newFolderName.trim().slice(0, 60);
+    if (!clean) return;
+    setCustomFolders((prev) => {
+      const next = Array.from(new Set([...prev, clean]));
+      try {
+        localStorage.setItem(foldersStorageKey, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+    setSelectedFolder(clean);
+    setNewFolderName('');
+  }
+
+  async function handleToggleStatus(c: CampaignSummary) {
+    if (c.status === 'finished') {
+      if (
+        !window.confirm(
+          `Reativar o lançamento encerrado "${c.name}"?`,
+        )
+      ) {
+        return;
+      }
+    }
+    const nextStatus = c.status === 'active' ? 'draft' : 'active';
+    setTogglingId(c.id);
+    try {
+      await apiFetch(`/api/campaigns/${c.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      setFeedback({
+        type: 'ok',
+        text:
+          nextStatus === 'active'
+            ? `"${c.name}" ativado.`
+            : `"${c.name}" movido para rascunho.`,
+      });
+      await loadData();
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao atualizar status.',
+      });
+    } finally {
+      setTogglingId(null);
+    }
+  }
+
+  async function handleMoveFolder(c: CampaignSummary, nextFolder: string) {
+    const cleanFolder = nextFolder.trim() || 'Geral';
+    if ((c.autoProvisionConfig?.folder || 'Geral') === cleanFolder) return;
+    setMovingFolderId(c.id);
+    try {
+      const prevCfg = c.autoProvisionConfig || {
+        enabled: true,
+        bufferThresholdPct: 80,
+        maxAutoGroups: 50,
+        announceOnlyAdmins: true,
+        backupInstanceIds: [],
+        adminPhones: [],
+      };
+      await apiFetch(`/api/campaigns/${c.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          autoProvisionConfig: {
+            ...prevCfg,
+            folder: cleanFolder,
+          },
+        }),
+      });
+      setCustomFolders((prev) => Array.from(new Set([...prev, cleanFolder])));
+      await loadData();
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao mover pasta.',
+      });
+    } finally {
+      setMovingFolderId(null);
+    }
+  }
 
   async function handleCreateCampaign(e: React.FormEvent) {
     e.preventDefault();
@@ -179,6 +304,7 @@ export default function CampaignsPage() {
             announceOnlyAdmins: true,
             backupInstanceIds: safeBackupIds,
             adminPhones,
+            folder: newLaunchFolder.trim() || 'Geral',
           },
         }),
       });
@@ -229,6 +355,8 @@ export default function CampaignsPage() {
   const filteredCampaigns = useMemo(() => {
     const q = launchSearch.trim().toLowerCase();
     return campaigns.filter((c) => {
+      const folderName = (c.autoProvisionConfig?.folder || '').trim() || 'Geral';
+      if (selectedFolder !== 'ALL' && folderName !== selectedFolder) return false;
       if (statusFilter !== 'all' && c.status !== statusFilter) return false;
       if (!q) return true;
       return (
@@ -237,7 +365,7 @@ export default function CampaignsPage() {
         (c.redirectLinks[0]?.slug || '').toLowerCase().includes(q)
       );
     });
-  }, [campaigns, launchSearch, statusFilter]);
+  }, [campaigns, launchSearch, statusFilter, selectedFolder]);
 
   const filteredRemoteGroups = useMemo(() => {
     const q = groupSearch.trim().toLowerCase();
@@ -252,9 +380,11 @@ export default function CampaignsPage() {
       {/* Header */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
-          <h1 className="text-xl font-semibold tracking-tight text-zinc-100">Lançamentos</h1>
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
+            Grupos &amp; Lançamentos
+          </h1>
           <p className="mt-0.5 text-xs text-zinc-400">
-            Central de operação: cronograma por fases, identidade em massa dos grupos e pesquisa com Lead Score.
+            Organize seus links dinâmicos de grupos, lançamentos e chips em pastas.
           </p>
         </div>
 
@@ -262,6 +392,7 @@ export default function CampaignsPage() {
           type="button"
           onClick={() => {
             if (!wizardInstanceId && instances[0]) setWizardInstanceId(instances[0].id);
+            setNewLaunchFolder(selectedFolder === 'ALL' ? 'Geral' : selectedFolder);
             setCreateOpen(true);
           }}
           className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400"
@@ -287,60 +418,89 @@ export default function CampaignsPage() {
         </div>
       )}
 
-      {/* Clean 2-Tab Hub Switch */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800/80 pb-3">
-        <div className="inline-flex rounded-xl border border-zinc-800/80 bg-[#111114] p-1">
-          <button
-            type="button"
-            onClick={() => setActiveTab('launches')}
-            className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition ${
-              activeTab === 'launches'
-                ? 'bg-zinc-800 text-zinc-100'
-                : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'
-            }`}
-          >
-            <Rocket className={`h-3.5 w-3.5 ${activeTab === 'launches' ? 'text-emerald-400' : 'text-zinc-500'}`} />
-            Meus Lançamentos
-            <span className="rounded-full bg-zinc-900 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-zinc-300">
-              {campaigns.length}
-            </span>
-          </button>
+      {/* /funnels-style 12-Column Hub Grid */}
+      <div className="grid gap-6 lg:grid-cols-12">
+        {/* Left Folders Sidebar */}
+        <aside className="h-fit space-y-3 rounded-xl border border-zinc-800/80 bg-[#111113] p-4 lg:col-span-3">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+            Pastas / Campanhas
+          </div>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('whatsapp_groups')}
-            className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition ${
-              activeTab === 'whatsapp_groups'
-                ? 'bg-zinc-800 text-zinc-100'
-                : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'
-            }`}
-          >
-            <Users className={`h-3.5 w-3.5 ${activeTab === 'whatsapp_groups' ? 'text-emerald-400' : 'text-zinc-500'}`} />
-            Grupos do WhatsApp
-            <span className="rounded-full bg-zinc-900 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-zinc-300">
-              {remoteGroups.length}
-            </span>
-          </button>
-        </div>
-      </div>
+          <div className="space-y-1">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('launches');
+                setSelectedFolder('ALL');
+              }}
+              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+                activeTab === 'launches' && selectedFolder === 'ALL'
+                  ? 'bg-zinc-800 text-zinc-100'
+                  : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'
+              }`}
+            >
+              <span className="flex items-center gap-2 truncate">
+                <GitBranch className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">Todos os Lançamentos</span>
+              </span>
+              <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] tabular-nums text-zinc-400">
+                {campaigns.length}
+              </span>
+            </button>
 
-      {/* Tab 1: Launches */}
-      {activeTab === 'launches' && (
-        <div className="space-y-4">
-          {/* Search + Status Filter */}
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="relative min-w-0 flex-1 sm:max-w-sm">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
-              <input
-                type="text"
-                value={launchSearch}
-                onChange={(e) => setLaunchSearch(e.target.value)}
-                placeholder="Buscar lançamento, chip ou final do link..."
-                className="w-full rounded-xl border border-zinc-800 bg-[#111114] py-2 pl-9 pr-3 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
-              />
-            </div>
+            {customFolders.map((folder) => {
+              const count = campaigns.filter(
+                (c) => ((c.autoProvisionConfig?.folder || '').trim() || 'Geral') === folder,
+              ).length;
+              const isSelected = activeTab === 'launches' && selectedFolder === folder;
+              return (
+                <button
+                  key={folder}
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('launches');
+                    setSelectedFolder(folder);
+                  }}
+                  className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+                    isSelected
+                      ? 'bg-zinc-800 text-zinc-100'
+                      : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'
+                  }`}
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <Folder className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">{folder}</span>
+                  </span>
+                  <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] tabular-nums text-zinc-400">
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
 
-            <div className="inline-flex flex-wrap gap-1 rounded-xl border border-zinc-800/80 bg-[#111114] p-1 text-[11px]">
+          <form onSubmit={handleAddFolder} className="flex gap-1.5 border-t border-zinc-800/80 pt-2">
+            <input
+              type="text"
+              value={newFolderName}
+              onChange={(e) => setNewFolderName(e.target.value)}
+              placeholder="Nova pasta..."
+              className="min-w-0 flex-1 rounded-lg border border-zinc-800 bg-[#09090b] px-2.5 py-1.5 text-xs text-zinc-200 outline-none focus:border-emerald-500"
+            />
+            <button
+              type="submit"
+              className="shrink-0 rounded-lg bg-zinc-800 p-1.5 text-zinc-200 hover:bg-zinc-700"
+              title="Criar pasta"
+            >
+              <FolderPlus className="h-3.5 w-3.5" />
+            </button>
+          </form>
+        </aside>
+
+        {/* Right Panel: Filter Pills + Search + Clean Table / Remote Groups */}
+        <div className="min-w-0 space-y-4 lg:col-span-9">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex flex-wrap rounded-lg border border-zinc-800 bg-[#111113] p-1 text-xs">
               {(
                 [
                   { id: 'all', label: 'Todos' },
@@ -348,216 +508,294 @@ export default function CampaignsPage() {
                   { id: 'draft', label: 'Rascunho' },
                   { id: 'finished', label: 'Encerrados' },
                 ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setStatusFilter(opt.id)}
-                  className={`rounded-lg px-2.5 py-1.5 font-medium transition ${
-                    statusFilter === opt.id
-                      ? 'bg-zinc-800 text-zinc-100'
-                      : 'text-zinc-400 hover:text-zinc-200'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {loading ? (
-            <div className="rounded-2xl border border-zinc-800/80 bg-[#111114] p-10 text-center text-xs text-zinc-500">
-              Carregando lançamentos...
-            </div>
-          ) : filteredCampaigns.length === 0 ? (
-            <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-800 bg-[#111114]/60 px-6 py-14 text-center">
-              <Rocket className="h-9 w-9 text-zinc-600" />
-              <h2 className="mt-3 text-sm font-semibold text-zinc-200">
-                {campaigns.length === 0
-                  ? 'Nenhum lançamento criado ainda'
-                  : 'Nenhum lançamento encontrado para esse filtro'}
-              </h2>
-              <p className="mt-1 max-w-md text-xs text-zinc-500">
-                {campaigns.length === 0
-                  ? 'Crie seu primeiro lançamento para controlar a linha do tempo de fases, identidade dos grupos e pesquisa de leads em um único painel.'
-                  : 'Limpe a busca ou troque o filtro de status para ver seus outros lançamentos.'}
-              </p>
-              {campaigns.length === 0 && (
-                <button
-                  type="button"
-                  onClick={() => setCreateOpen(true)}
-                  className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
-                >
-                  <Plus className="h-4 w-4" />
-                  Criar primeiro lançamento
-                </button>
-              )}
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-              {filteredCampaigns.map((c) => {
-                const link = c.redirectLinks[0];
-                const fullUrl =
-                  link && typeof window !== 'undefined' ? `${window.location.origin}/g/${link.slug}` : '';
-                const totalMembers = (c.groups || []).reduce((acc, g) => acc + g.memberCount, 0);
-                const totalCap = Math.max(1, (c.groups?.length || 0) * c.maxMembersPerGroup);
-                const totalClicks = Math.max(
-                  c.redirectLinks.reduce((acc, l) => acc + l.totalClicks, 0),
-                  (c.groups || []).reduce((acc, g) => acc + g.clickCount, 0),
-                );
-                const occupancyPct =
-                  c.groups && c.groups.length > 0
-                    ? Math.min(100, Math.round((totalMembers / totalCap) * 100))
-                    : 0;
-                const pendingCount = c.scheduledActions?.length || 0;
-
+              ).map((tab) => {
+                const isActive = activeTab === 'launches' && statusFilter === tab.id;
                 return (
-                  <div
-                    key={c.id}
-                    className="flex min-w-0 flex-col justify-between rounded-2xl border border-zinc-800/80 bg-[#111114] p-5 transition hover:border-zinc-700"
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('launches');
+                      setStatusFilter(tab.id);
+                    }}
+                    className={`rounded-md px-3 py-1.5 font-medium transition ${
+                      isActive
+                        ? 'border border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
                   >
-                    <div className="space-y-4">
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <h2 className="truncate text-sm font-semibold text-zinc-100">{c.name}</h2>
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                                c.status === 'active'
-                                  ? 'bg-emerald-500/15 text-emerald-400'
-                                  : c.status === 'finished'
-                                    ? 'bg-zinc-800 text-zinc-400'
-                                    : 'bg-amber-500/15 text-amber-400'
-                              }`}
-                            >
-                              {c.status === 'active'
-                                ? 'Ativo'
-                                : c.status === 'finished'
-                                  ? 'Encerrado'
-                                  : 'Rascunho'}
-                            </span>
-                            {c.surveySlug && (
-                              <span className="rounded-full border border-sky-500/25 bg-sky-500/10 px-2 py-0.5 text-[10px] font-medium text-sky-300">
-                                Pesquisa ativa
-                              </span>
-                            )}
-                          </div>
-                          <p className="mt-0.5 truncate text-xs text-zinc-500">
-                            {c.instance.name} · Virada em {c.maxMembersPerGroup} membros /{' '}
-                            {c.maxClicksPerGroup} cliques
-                          </p>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={() => void handleDelete(c)}
-                          title="Excluir lançamento"
-                          className="shrink-0 rounded-lg border border-zinc-800 p-1.5 text-zinc-500 transition hover:border-rose-500/30 hover:bg-rose-500/10 hover:text-rose-400"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-
-                      <div className="grid grid-cols-3 gap-2.5 text-xs">
-                        <div className="rounded-xl border border-zinc-800/70 bg-zinc-950 p-2.5">
-                          <p className="text-[10px] text-zinc-500">Grupos</p>
-                          <p className="mt-0.5 whitespace-nowrap font-semibold tabular-nums text-zinc-100">
-                            {c._count.groups}
-                          </p>
-                        </div>
-                        <div className="rounded-xl border border-zinc-800/70 bg-zinc-950 p-2.5">
-                          <p className="text-[10px] text-zinc-500">Membros</p>
-                          <p className="mt-0.5 whitespace-nowrap font-semibold tabular-nums text-zinc-100">
-                            {totalMembers}
-                          </p>
-                        </div>
-                        <div className="rounded-xl border border-zinc-800/70 bg-zinc-950 p-2.5">
-                          <p className="text-[10px] text-zinc-500">Cliques</p>
-                          <p className="mt-0.5 whitespace-nowrap font-semibold tabular-nums text-sky-400">
-                            {totalClicks}
-                          </p>
-                        </div>
-                      </div>
-
-                      {c._count.groups > 0 && (
-                        <div className="space-y-1">
-                          <div className="flex justify-between text-[10px] tabular-nums text-zinc-500">
-                            <span>Ocupação dos grupos</span>
-                            <span className="text-zinc-300">{occupancyPct}%</span>
-                          </div>
-                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
-                            <div
-                              className="h-full rounded-full bg-emerald-500 transition-all"
-                              style={{ width: `${occupancyPct}%` }}
-                            />
-                          </div>
-                        </div>
-                      )}
-
-                      {link && (
-                        <div className="flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2">
-                          <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-sky-400">
-                            {fullUrl}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const ok = await copyToClipboard(fullUrl);
-                              if (ok) {
-                                setCopiedId(c.id);
-                                setTimeout(() => setCopiedId(null), 1800);
-                              }
-                            }}
-                            className="inline-flex shrink-0 items-center gap-1 rounded-md bg-zinc-900 px-2 py-1 text-[10px] font-medium text-zinc-200 hover:bg-zinc-800"
-                          >
-                            {copiedId === c.id ? (
-                              <>
-                                <Check className="h-3 w-3 text-emerald-400" /> Copiado
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="h-3 w-3" /> Copiar
-                              </>
-                            )}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="mt-4 flex items-center justify-between gap-3 border-t border-zinc-800/60 pt-3.5">
-                      <span className="inline-flex items-center gap-1.5 text-[11px] text-zinc-400">
-                        <CalendarClock className="h-3.5 w-3.5 text-amber-400" />
-                        {pendingCount > 0
-                          ? `${pendingCount} ação(ões) na fila`
-                          : 'Cronograma livre'}
-                      </span>
-
-                      <div className="flex shrink-0 items-center gap-2">
-                        <Link
-                          href={`/campaigns/${c.id}`}
-                          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800"
-                        >
-                          Painel
-                        </Link>
-                        <Link
-                          href={`/campaigns/${c.id}/canvas`}
-                          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400"
-                        >
-                          <GitBranch className="h-3.5 w-3.5" />
-                          Abrir Canvas
-                          <ArrowRight className="h-3.5 w-3.5" />
-                        </Link>
-                      </div>
-                    </div>
-                  </div>
+                    {tab.label}
+                  </button>
                 );
               })}
-            </div>
-          )}
-        </div>
-      )}
 
-      {/* Tab 2: WhatsApp Groups Explorer */}
+              <button
+                type="button"
+                onClick={() => setActiveTab('whatsapp_groups')}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition ${
+                  activeTab === 'whatsapp_groups'
+                    ? 'border border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <Users className="h-3.5 w-3.5" />
+                Grupos do WhatsApp
+                <span className="rounded bg-zinc-900 px-1.5 py-0.5 text-[10px] tabular-nums text-zinc-400">
+                  {remoteGroups.length}
+                </span>
+              </button>
+            </div>
+
+            {activeTab === 'launches' && (
+              <div className="flex min-w-[200px] flex-1 items-center gap-2 rounded-xl border border-zinc-800/80 bg-[#111113] px-3.5 py-2">
+                <Search className="h-4 w-4 shrink-0 text-zinc-500" />
+                <input
+                  type="text"
+                  value={launchSearch}
+                  onChange={(e) => setLaunchSearch(e.target.value)}
+                  placeholder="Buscar lançamento ou número..."
+                  className="w-full bg-transparent text-xs text-zinc-200 outline-none placeholder:text-zinc-600"
+                />
+              </div>
+            )}
+          </div>
+
+          {activeTab === 'launches' && (
+            loading ? (
+              <div className="rounded-xl border border-zinc-800/80 bg-[#111113] p-10 text-center text-xs text-zinc-500">
+                Carregando lançamentos...
+              </div>
+            ) : filteredCampaigns.length === 0 ? (
+              <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-zinc-800 bg-[#111113] px-6 py-14 text-center">
+                <Rocket className="h-8 w-8 text-zinc-600" />
+                <h2 className="mt-3 text-sm font-medium text-zinc-200">
+                  {campaigns.length === 0
+                    ? 'Nenhum lançamento criado ainda'
+                    : 'Nenhum lançamento encontrado neste filtro'}
+                </h2>
+                <p className="mt-1 max-w-md text-xs text-zinc-500">
+                  {campaigns.length === 0
+                    ? 'Crie seu primeiro link dinâmico de grupos para configurar auto-escala, fases e automações no canvas.'
+                    : 'Limpe a busca, troque a pasta ou mude o filtro de status.'}
+                </p>
+                {campaigns.length === 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setCreateOpen(true)}
+                    className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
+                  >
+                    <Plus className="h-4 w-4" />
+                    Criar primeiro lançamento
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="overflow-x-auto rounded-xl border border-zinc-800/80 bg-[#111113] xl:overflow-visible">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-zinc-800/80 bg-zinc-900/50 text-[11px] uppercase text-zinc-500">
+                    <tr>
+                      <th className="px-4 py-2.5">Status</th>
+                      <th className="px-4 py-2.5">Lançamento</th>
+                      <th className="px-4 py-2.5">Pasta</th>
+                      <th className="px-4 py-2.5">Grupos &amp; Escala</th>
+                      <th className="px-4 py-2.5 text-right">Ações</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-800/60">
+                    {filteredCampaigns.map((c) => {
+                      const link = c.redirectLinks[0];
+                      const fullUrl =
+                        link && typeof window !== 'undefined'
+                          ? `${window.location.origin}/g/${link.slug}`
+                          : '';
+                      const totalMembers = (c.groups || []).reduce(
+                        (acc, g) => acc + g.memberCount,
+                        0,
+                      );
+                      const totalCap = Math.max(
+                        1,
+                        (c.groups?.length || 0) * c.maxMembersPerGroup,
+                      );
+                      const totalClicks = Math.max(
+                        c.redirectLinks.reduce((acc, l) => acc + l.totalClicks, 0),
+                        (c.groups || []).reduce((acc, g) => acc + g.clickCount, 0),
+                      );
+                      const occupancyPct =
+                        c.groups && c.groups.length > 0
+                          ? Math.min(100, Math.round((totalMembers / totalCap) * 100))
+                          : 0;
+                      const pendingCount = c.scheduledActions?.length || 0;
+                      const folderName = (c.autoProvisionConfig?.folder || '').trim() || 'Geral';
+                      const autoEnabled = c.autoProvisionConfig
+                        ? c.autoProvisionConfig.enabled !== false
+                        : true;
+                      const thresholdPct = c.autoProvisionConfig?.bufferThresholdPct ?? 80;
+
+                      return (
+                        <tr key={c.id} className="hover:bg-zinc-900/40">
+                          <td className="px-4 py-3">
+                            <div className="flex flex-col items-start gap-1">
+                              <button
+                                type="button"
+                                disabled={togglingId === c.id}
+                                onClick={() => void handleToggleStatus(c)}
+                                title={
+                                  c.status === 'active'
+                                    ? 'Clique para pausar (rascunho)'
+                                    : c.status === 'finished'
+                                      ? 'Clique para reativar'
+                                      : 'Clique para ativar'
+                                }
+                                className={`relative inline-flex h-4 w-8 items-center rounded-full transition disabled:opacity-50 ${
+                                  c.status === 'active'
+                                    ? 'bg-emerald-500'
+                                    : c.status === 'finished'
+                                      ? 'bg-zinc-800'
+                                      : 'bg-zinc-700'
+                                }`}
+                              >
+                                <span
+                                  className={`inline-block h-3 w-3 transform rounded-full bg-white transition ${
+                                    c.status === 'active' ? 'translate-x-4' : 'translate-x-0.5'
+                                  }`}
+                                />
+                              </button>
+                              {c.status === 'finished' && (
+                                <span className="text-[9.5px] text-zinc-500">Encerrado</span>
+                              )}
+                            </div>
+                          </td>
+
+                          <td className="px-4 py-3">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Link
+                                href={`/campaigns/${c.id}/canvas`}
+                                className="font-medium text-zinc-100 hover:text-emerald-400"
+                              >
+                                {c.name}
+                              </Link>
+                              {c.surveySlug && (
+                                <span className="rounded border border-sky-500/25 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+                                  Pesquisa
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-zinc-500">
+                              <span className="tabular-nums">
+                                {c._count.groups}{' '}
+                                {c._count.groups === 1 ? 'grupo' : 'grupos'} · {totalMembers}{' '}
+                                membros · {totalClicks} cliques
+                              </span>
+                              {pendingCount > 0 && (
+                                <span className="inline-flex items-center gap-1 text-amber-400/90">
+                                  <CalendarClock className="h-3 w-3" />
+                                  {pendingCount} na fila
+                                </span>
+                              )}
+                            </div>
+                            {link && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const ok = await copyToClipboard(fullUrl);
+                                  if (ok) {
+                                    setCopiedId(c.id);
+                                    setTimeout(() => setCopiedId(null), 1800);
+                                  }
+                                }}
+                                className="mt-1 inline-flex items-center gap-1 text-[10.5px] text-sky-400 transition hover:text-sky-300"
+                              >
+                                {copiedId === c.id ? (
+                                  <>
+                                    <Check className="h-3 w-3 text-emerald-400" />
+                                    Link copiado
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="h-3 w-3" />
+                                    Copiar link de entrada
+                                  </>
+                                )}
+                              </button>
+                            )}
+                          </td>
+
+                          <td className="px-4 py-3">
+                            <ObsidianSelect
+                              compact
+                              ariaLabel={`Pasta de ${c.name}`}
+                              className="min-w-[130px] max-w-[165px]"
+                              value={folderName}
+                              disabled={movingFolderId === c.id}
+                              onChange={(val) => void handleMoveFolder(c, val)}
+                              options={Array.from(
+                                new Set([...customFolders, folderName]),
+                              ).map((f) => ({ value: f, label: f }))}
+                            />
+                          </td>
+
+                          <td className="px-4 py-3">
+                            <div className="min-w-[140px] space-y-1">
+                              <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                                <span
+                                  className={`whitespace-nowrap rounded border px-1.5 py-0.5 text-[10px] font-medium ${
+                                    autoEnabled
+                                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                                      : 'border-zinc-700 bg-zinc-800 text-zinc-400'
+                                  }`}
+                                >
+                                  {autoEnabled ? `Auto ${thresholdPct}%` : 'Manual'}
+                                </span>
+                                <span className="tabular-nums text-zinc-400">{occupancyPct}%</span>
+                              </div>
+                              <div className="h-1 w-full overflow-hidden rounded-full bg-zinc-800">
+                                <div
+                                  className="h-full rounded-full bg-emerald-500"
+                                  style={{ width: `${occupancyPct}%` }}
+                                />
+                              </div>
+                              <p className="truncate text-[10.5px] text-zinc-500">
+                                {c.instance.name}
+                              </p>
+                            </div>
+                          </td>
+
+                          <td className="px-4 py-3 text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              <Link
+                                href={`/campaigns/${c.id}/canvas`}
+                                className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-500/20"
+                              >
+                                Canvas <ExternalLink className="h-3 w-3" />
+                              </Link>
+                              <Link
+                                href={`/campaigns/${c.id}`}
+                                title="Abrir painel (leads, links e regras)"
+                                className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1 text-[11px] font-medium text-zinc-200 transition hover:bg-zinc-700"
+                              >
+                                <SlidersHorizontal className="h-3 w-3" />
+                                <span className="hidden xl:inline">Painel</span>
+                              </Link>
+                              <button
+                                type="button"
+                                onClick={() => void handleDelete(c)}
+                                title="Excluir lançamento"
+                                className="rounded-md border border-zinc-800 p-1.5 text-zinc-500 transition hover:border-rose-500/30 hover:bg-rose-500/10 hover:text-rose-400"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )
+          )}
+
+          {/* Tab 2: WhatsApp Groups Explorer */}
       {activeTab === 'whatsapp_groups' && (
         <section className="space-y-4 rounded-2xl border border-zinc-800/80 bg-[#111114] p-5">
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
@@ -718,6 +956,8 @@ export default function CampaignsPage() {
           )}
         </section>
       )}
+        </div>
+      </div>
 
       {/* New Launch Modal */}
       {createOpen && (
@@ -773,6 +1013,20 @@ export default function CampaignsPage() {
                   }}
                   placeholder="Ex: Imersão Capilar Janeiro"
                   className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-zinc-300">
+                  Pasta
+                </label>
+                <ObsidianSelect
+                  ariaLabel="Pasta do lançamento"
+                  value={newLaunchFolder}
+                  onChange={setNewLaunchFolder}
+                  options={Array.from(
+                    new Set([...customFolders, newLaunchFolder]),
+                  ).map((f) => ({ value: f, label: f }))}
                 />
               </div>
 
