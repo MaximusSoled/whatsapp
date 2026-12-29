@@ -58,6 +58,7 @@ import {
   inferTagNodeVariant,
   type IntegrationSummaryItem,
 } from '@/components/funnels/funnel-catalog';
+import { ConfirmModal } from '@/components/ui/ConfirmModal';
 
 const nodeTypes = { custom: FunnelNodeCard };
 
@@ -132,6 +133,7 @@ export default function FunnelEditorPage() {
   }, []);
 
   const [execModalOpen, setExecModalOpen] = useState(false);
+  const [confirmLeaveOpen, setConfirmLeaveOpen] = useState(false);
   const [loadingExecs, setLoadingExecs] = useState(false);
   const [executions, setExecutions] = useState<
     Array<{
@@ -521,7 +523,8 @@ export default function FunnelEditorPage() {
   }, [handleSave]);
 
   function handleBack() {
-    if (isDirty && !window.confirm('Você tem alterações não salvas. Deseja sair mesmo assim?')) {
+    if (isDirty) {
+      setConfirmLeaveOpen(true);
       return;
     }
     router.push('/funnels');
@@ -1312,6 +1315,18 @@ export default function FunnelEditorPage() {
           </div>
         </div>
       )}
+      <ConfirmModal
+        open={confirmLeaveOpen}
+        title="Sair sem salvar?"
+        description="Você tem alterações não salvas neste fluxo. Deseja sair mesmo assim?"
+        confirmLabel="Sair sem salvar"
+        variant="warning"
+        onConfirm={() => {
+          setConfirmLeaveOpen(false);
+          router.push('/funnels');
+        }}
+        onCancel={() => setConfirmLeaveOpen(false)}
+      />
     </div>
   );
 }

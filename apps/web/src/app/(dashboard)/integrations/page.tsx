@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
+import { ObsidianSelect } from '@/components/ui/ObsidianSelect';
 
 const POPULAR_PLATFORM_IDS = new Set(['hotmart', 'kiwify', 'ticto', 'eduzz']);
 
@@ -641,21 +642,20 @@ export default function IntegrationsPage() {
           </div>
 
           <div className="flex items-center gap-2">
-            <select
+            <ObsidianSelect
+              compact
+              className="min-w-[180px]"
+              ariaLabel="Filtrar logs por plataforma"
               value={logFilter}
-              onChange={(e) => {
-                setLogFilter(e.target.value);
-                void loadAll(e.target.value);
+              onChange={(val) => {
+                setLogFilter(val);
+                void loadAll(val);
               }}
-              className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-200 focus:border-zinc-700 focus:outline-none"
-            >
-              <option value="">Todas as plataformas</option>
-              {platforms.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: "", label: "Todas as plataformas" },
+                ...platforms.map((p) => ({ value: p.id, label: p.name })),
+              ]}
+            />
           </div>
         </div>
 
@@ -921,32 +921,32 @@ export default function IntegrationsPage() {
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="text-xs font-medium text-zinc-400">Plataforma</label>
-                <select
-                  value={simProvider}
-                  onChange={(e) => setSimProvider(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
-                >
-                  {platforms.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
+                <div className="mt-1">
+                  <ObsidianSelect
+                    ariaLabel="Plataforma da simulação"
+                    value={simProvider}
+                    onChange={setSimProvider}
+                    options={platforms.map((p) => ({ value: p.id, label: p.name }))}
+                  />
+                </div>
               </div>
               <div>
                 <label className="text-xs font-medium text-zinc-400">Evento</label>
-                <select
-                  value={simEvent}
-                  onChange={(e) => setSimEvent(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
-                >
-                  <option value="pix_pending">PIX Pendente</option>
-                  <option value="abandoned_cart">Carrinho Abandonado</option>
-                  <option value="boleto_pending">Boleto Gerado</option>
-                  <option value="purchase_approved">Compra Aprovada</option>
-                  <option value="purchase_refunded">Reembolso / Chargeback</option>
-                  <option value="subscription_canceled">Assinatura Cancelada</option>
-                </select>
+                <div className="mt-1">
+                  <ObsidianSelect
+                    ariaLabel="Evento da simulação"
+                    value={simEvent}
+                    onChange={setSimEvent}
+                    options={[
+                      { value: "pix_pending", label: "PIX Pendente" },
+                      { value: "abandoned_cart", label: "Carrinho Abandonado" },
+                      { value: "boleto_pending", label: "Boleto Gerado" },
+                      { value: "purchase_approved", label: "Compra Aprovada" },
+                      { value: "purchase_refunded", label: "Reembolso / Chargeback" },
+                      { value: "subscription_canceled", label: "Assinatura Cancelada" },
+                    ]}
+                  />
+                </div>
               </div>
             </div>
 

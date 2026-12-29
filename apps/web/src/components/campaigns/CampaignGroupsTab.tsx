@@ -21,6 +21,7 @@ import {
 import { apiFetch } from '@/lib/api';
 import { copyToClipboard } from '@/lib/format';
 import { ObsidianSelect } from '@/components/ui/ObsidianSelect';
+import { ConfirmModal } from '@/components/ui/ConfirmModal';
 import { MediaUploadField } from './MediaUploadField';
 import type { CampaignDetail, GroupItem, InstanceOption, RemoteGroup } from './types';
 import { getActiveRedirectGroup } from './types';
@@ -46,6 +47,14 @@ export function CampaignGroupsTab({
   const [syncing, setSyncing] = useState(false);
   const [savingReserves, setSavingReserves] = useState(false);
   const [busyGroupId, setBusyGroupId] = useState<string | null>(null);
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    variant: 'danger' | 'warning';
+    action: () => Promise<void>;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
@@ -105,18 +114,18 @@ export function CampaignGroupsTab({
     }
   }
 
-  async function handleBatchAccess(action: 'open' | 'close', onlySelected = false) {
+  function handleBatchAccess(action: 'open' | 'close', onlySelected = false) {
     const targetCount = onlySelected ? selectedIds.length : campaign.groups.length;
-    if (
-      !window.confirm(
+    setConfirmState({
+      title: action === 'open' ? `Abrir ${targetCount} grupo(s)?` : `Fechar ${targetCount} grupo(s)?`,
+      description:
         action === 'open'
-          ? `Abrir ${targetCount} grupo(s) para todos enviarem mensagens?`
-          : `Fechar ${targetCount} grupo(s) (apenas admins falam)?`,
-      )
-    ) {
-      return;
-    }
-    try {
+          ? 'Todos os participantes poderão enviar mensagens nos grupos alvo.'
+          : 'Apenas administradores poderão enviar mensagens nos grupos alvo.',
+      confirmLabel: action === 'open' ? 'Abrir grupos' : 'Fechar grupos',
+      variant: 'warning',
+      action: async () => {
+        try {
       if (onlySelected && selectedIds.length > 0) {
         await apiFetch('/api/schedules', {
           method: 'POST',
@@ -142,9 +151,11 @@ export function CampaignGroupsTab({
         text: `Comando para ${action === 'open' ? 'abrir' : 'fechar'} ${targetCount} grupo(s) enviado para a fila.`,
       });
       setTimeout(() => void onUpdated(), 3000);
-    } catch (err) {
-      onFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Erro na ação em lote.' });
-    }
+        } catch (err) {
+          onFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Erro na ação em lote.' });
+        }
+      },
+    });
   }
 
   async function handleBatchCreate(e: React.FormEvent) {
@@ -260,21 +271,26 @@ export function CampaignGroupsTab({
     }
   }
 
-  async function handleUnlinkGroup(group: GroupItem) {
-    if (!window.confirm(`Desvincular "${group.name}" desta campanha? (O grupo continua no WhatsApp.)`)) {
-      return;
-    }
-    setBusyGroupId(group.id);
-    try {
-      await apiFetch(`/api/campaigns/${campaign.id}/groups/${group.id}`, { method: 'DELETE' });
-      setSelectedIds((prev) => prev.filter((id) => id !== group.id));
-      onFeedback({ type: 'ok', text: `Grupo "${group.name}" desvinculado.` });
-      await onUpdated();
-    } catch (err) {
-      onFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Erro ao desvincular grupo.' });
-    } finally {
-      setBusyGroupId(null);
-    }
+  function handleUnlinkGroup(group: GroupItem) {
+    setConfirmState({
+      title: `Desvincular "${group.name}"?`,
+      description: 'O grupo será removido apenas desta campanha e continuará existindo normalmente no WhatsApp.',
+      confirmLabel: 'Desvincular',
+      variant: 'danger',
+      action: async () => {
+        setBusyGroupId(group.id);
+        try {
+          await apiFetch(`/api/campaigns/${campaign.id}/groups/${group.id}`, { method: 'DELETE' });
+          setSelectedIds((prev) => prev.filter((id) => id !== group.id));
+          onFeedback({ type: 'ok', text: `Grupo "${group.name}" desvinculado.` });
+          await onUpdated();
+        } catch (err) {
+          onFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Erro ao desvincular grupo.' });
+        } finally {
+          setBusyGroupId(null);
+        }
+      },
+    });
   }
 
   const allFilteredSelected =
@@ -1024,6 +1040,26 @@ export function CampaignGroupsTab({
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        open={Boolean(confirmState)}
+        title={confirmState?.title || ''}
+        description={confirmState?.description || ''}
+        confirmLabel={confirmState?.confirmLabel || 'Confirmar'}
+        variant={confirmState?.variant || 'danger'}
+        loading={confirmBusy}
+        onConfirm={async () => {
+          if (!confirmState) return;
+          setConfirmBusy(true);
+          try {
+            await confirmState.action();
+          } finally {
+            setConfirmBusy(false);
+            setConfirmState(null);
+          }
+        }}
+        onCancel={() => setConfirmState(null)}
+      />
     </div>
   );
 }

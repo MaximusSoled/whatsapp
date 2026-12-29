@@ -27,6 +27,7 @@ import { apiFetch } from '@/lib/api';
 import { copyToClipboard } from '@/lib/format';
 import { useProject } from '@/components/projects/ProjectContext';
 import { ObsidianSelect } from '@/components/ui/ObsidianSelect';
+import { ConfirmModal } from '@/components/ui/ConfirmModal';
 import { MediaUploadField } from '@/components/campaigns/MediaUploadField';
 import type { CampaignSummary, InstanceOption, RemoteGroup } from '@/components/campaigns/types';
 
@@ -44,6 +45,14 @@ export default function CampaignsPage() {
   const [newFolderName, setNewFolderName] = useState('');
   const [newLaunchFolder, setNewLaunchFolder] = useState('Geral');
   const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    variant: 'danger' | 'warning';
+    action: () => Promise<void>;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
   const [movingFolderId, setMovingFolderId] = useState<string | null>(null);
   const [campaigns, setCampaigns] = useState<CampaignSummary[]>([]);
   const [instances, setInstances] = useState<InstanceOption[]>([]);
@@ -177,16 +186,7 @@ export default function CampaignsPage() {
     setNewFolderName('');
   }
 
-  async function handleToggleStatus(c: CampaignSummary) {
-    if (c.status === 'finished') {
-      if (
-        !window.confirm(
-          `Reativar o lançamento encerrado "${c.name}"?`,
-        )
-      ) {
-        return;
-      }
-    }
+  async function executeToggleStatus(c: CampaignSummary) {
     const nextStatus = c.status === 'active' ? 'draft' : 'active';
     setTogglingId(c.id);
     try {
@@ -210,6 +210,22 @@ export default function CampaignsPage() {
     } finally {
       setTogglingId(null);
     }
+  }
+
+  function handleToggleStatus(c: CampaignSummary) {
+    if (c.status === 'finished') {
+      setConfirmState({
+        title: `Reativar "${c.name}"?`,
+        description: 'Este lançamento está encerrado e voltará para o status ativo.',
+        confirmLabel: 'Reativar',
+        variant: 'warning',
+        action: async () => {
+          await executeToggleStatus(c);
+        },
+      });
+      return;
+    }
+    void executeToggleStatus(c);
   }
 
   async function handleMoveFolder(c: CampaignSummary, nextFolder: string) {
@@ -332,24 +348,25 @@ export default function CampaignsPage() {
     }
   }
 
-  async function handleDelete(c: CampaignSummary) {
-    if (
-      !window.confirm(
-        `Excluir o lançamento "${c.name}" e todos os seus agendamentos? (Os grupos no WhatsApp não serão apagados.)`,
-      )
-    ) {
-      return;
-    }
-    try {
-      await apiFetch(`/api/campaigns/${c.id}`, { method: 'DELETE' });
-      setFeedback({ type: 'ok', text: `Lançamento "${c.name}" removido.` });
-      await loadData();
-    } catch (err) {
-      setFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Erro ao excluir lançamento.',
-      });
-    }
+  function handleDelete(c: CampaignSummary) {
+    setConfirmState({
+      title: `Excluir "${c.name}"?`,
+      description: 'Todos os agendamentos desta campanha serão removidos. Os grupos no WhatsApp não serão apagados.',
+      confirmLabel: 'Excluir lançamento',
+      variant: 'danger',
+      action: async () => {
+        try {
+          await apiFetch(`/api/campaigns/${c.id}`, { method: 'DELETE' });
+          setFeedback({ type: 'ok', text: `Lançamento "${c.name}" removido.` });
+          await loadData();
+        } catch (err) {
+          setFeedback({
+            type: 'err',
+            text: err instanceof Error ? err.message : 'Erro ao excluir lançamento.',
+          });
+        }
+      },
+    });
   }
 
   const filteredCampaigns = useMemo(() => {
@@ -809,35 +826,31 @@ export default function CampaignsPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <select
+              <ObsidianSelect
+                compact
+                className="min-w-[160px]"
+                ariaLabel="Selecionar WhatsApp"
                 value={selectedInstanceId}
-                onChange={(e) => {
-                  setSelectedInstanceId(e.target.value);
-                  void loadRemoteGroups(e.target.value);
+                onChange={(val) => {
+                  setSelectedInstanceId(val);
+                  void loadRemoteGroups(val);
                 }}
-                className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-emerald-500/60 focus:outline-none"
-              >
-                <option value="">WhatsApp...</option>
-                {instances.map((i) => (
-                  <option key={i.id} value={i.id}>
-                    {i.name}
-                  </option>
-                ))}
-              </select>
+                placeholder="WhatsApp..."
+                options={instances.map((i) => ({ value: i.id, label: i.name }))}
+              />
 
               {campaigns.length > 0 && (
-                <select
+                <ObsidianSelect
+                  compact
+                  className="min-w-[200px]"
+                  ariaLabel="Lançamento de destino para vincular"
                   value={targetCampaignId}
-                  onChange={(e) => setTargetCampaignId(e.target.value)}
-                  className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-emerald-500/60 focus:outline-none"
-                  aria-label="Lançamento de destino para vincular"
-                >
-                  {campaigns.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      Vincular em: {c.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setTargetCampaignId}
+                  options={campaigns.map((c) => ({
+                    value: c.id,
+                    label: `Vincular em: ${c.name}`,
+                  }))}
+                />
               )}
 
               <div className="relative">
@@ -1084,25 +1097,22 @@ export default function CampaignsPage() {
                 <label className="mb-1 block text-xs font-medium text-zinc-300">
                   Chip Principal (criador dos grupos)
                 </label>
-                <select
-                  required
+                <ObsidianSelect
+                  ariaLabel="Chip principal"
                   value={wizardInstanceId}
-                  onChange={(e) => {
-                    const nextId = e.target.value;
+                  onChange={(nextId) => {
                     setWizardInstanceId(nextId);
                     setBackupInstanceIds((prev) => prev.filter((id) => id !== nextId));
                   }}
-                  className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
-                >
-                  <option value="">Selecione um WhatsApp...</option>
-                  {instances
+                  placeholder="Selecione um WhatsApp..."
+                  emptyText="Nenhum WhatsApp compatível conectado"
+                  options={instances
                     .filter((i) => i.provider !== 'meta_cloud')
-                    .map((i) => (
-                      <option key={i.id} value={i.id}>
-                        {i.name} ({i.status === 'connected' ? 'Conectado' : 'Desconectado'})
-                      </option>
-                    ))}
-                </select>
+                    .map((i) => ({
+                      value: i.id,
+                      label: `${i.name} (${i.status === 'connected' ? 'Conectado' : 'Desconectado'})`,
+                    }))}
+                />
               </div>
 
               {/* Explicit opt-in Backup Admin Chips — ALL unchecked by default */}
@@ -1311,6 +1321,26 @@ export default function CampaignsPage() {
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        open={Boolean(confirmState)}
+        title={confirmState?.title || ''}
+        description={confirmState?.description || ''}
+        confirmLabel={confirmState?.confirmLabel || 'Confirmar'}
+        variant={confirmState?.variant || 'danger'}
+        loading={confirmBusy}
+        onConfirm={async () => {
+          if (!confirmState) return;
+          setConfirmBusy(true);
+          try {
+            await confirmState.action();
+          } finally {
+            setConfirmBusy(false);
+            setConfirmState(null);
+          }
+        }}
+        onCancel={() => setConfirmState(null)}
+      />
     </div>
   );
 }

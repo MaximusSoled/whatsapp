@@ -40,6 +40,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import { ObsidianSelect } from '@/components/ui/ObsidianSelect';
+import { ConfirmModal } from '@/components/ui/ConfirmModal';
 import { CampaignFlowCanvas } from './CampaignFlowCanvas';
 import { MediaUploadField } from './MediaUploadField';
 import { ScheduleTimerModal } from './ScheduleTimerModal';
@@ -240,6 +241,14 @@ export function CampaignSchedulerTab({
   const [bulkError, setBulkError] = useState<string | null>(null);
   const [bulkSubmitting, setBulkSubmitting] = useState(false);
   const [shifting, setShifting] = useState(false);
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    variant: 'danger' | 'warning';
+    action: () => Promise<void>;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   // Message Composer Slide-Over Drawer
   const [composerOpen, setComposerOpen] = useState(false);
@@ -661,17 +670,10 @@ export function CampaignSchedulerTab({
     }
   }
 
-  async function handleScheduleAction(
+  async function executeScheduleAction(
     id: string,
     op: 'run-now' | 'duplicate' | 'duplicate_day' | 'retry' | 'delete',
   ) {
-    if (op === 'delete' && !window.confirm('Excluir esta ação da Linha do Tempo?')) return;
-    if (
-      op === 'run-now' &&
-      !window.confirm('Enviar/executar esta ação AGORA em todos os grupos selecionados?')
-    ) {
-      return;
-    }
     try {
       if (op === 'delete') {
         await apiFetch(`/api/schedules/${id}`, { method: 'DELETE' });
@@ -700,16 +702,42 @@ export function CampaignSchedulerTab({
     }
   }
 
-  async function handleDuplicateDay(dayItems: ScheduleItem[], dayLabel: string) {
-    if (dayItems.length === 0) return;
-    if (
-      !window.confirm(
-        `Duplicar as ${dayItems.length} ação(ões) do ${dayLabel} para o dia seguinte (+24h)?\n\n(A campanha não será duplicada e nenhum envio ficará no passado.)`,
-      )
-    ) {
+  function handleScheduleAction(
+    id: string,
+    op: 'run-now' | 'duplicate' | 'duplicate_day' | 'retry' | 'delete',
+  ) {
+    if (op === 'delete') {
+      setConfirmState({
+        title: 'Excluir esta ação?',
+        description: 'A ação agendada será removida da Linha do Tempo.',
+        confirmLabel: 'Excluir',
+        variant: 'danger',
+        action: () => executeScheduleAction(id, op),
+      });
       return;
     }
-    try {
+    if (op === 'run-now') {
+      setConfirmState({
+        title: 'Executar agora?',
+        description: 'Esta ação será enviada imediatamente em todos os grupos selecionados.',
+        confirmLabel: 'Enviar agora',
+        variant: 'warning',
+        action: () => executeScheduleAction(id, op),
+      });
+      return;
+    }
+    void executeScheduleAction(id, op);
+  }
+
+  function handleDuplicateDay(dayItems: ScheduleItem[], dayLabel: string) {
+    if (dayItems.length === 0) return;
+    setConfirmState({
+      title: `Duplicar ${dayLabel} (+24h)?`,
+      description: `Serão duplicadas ${dayItems.length} ação(ões) para o dia seguinte. A campanha não será duplicada.`,
+      confirmLabel: 'Duplicar dia',
+      variant: 'warning',
+      action: async () => {
+        try {
       let count = 0;
       for (const item of dayItems) {
         await apiFetch(`/api/schedules/${item.id}/duplicate`, {
@@ -723,18 +751,25 @@ export function CampaignSchedulerTab({
         text: `${count} ação(ões) do ${dayLabel} duplicada(s) para +1 dia.`,
       });
       await onUpdated();
-    } catch (err) {
-      onFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Erro ao duplicar ações do dia.',
-      });
-    }
+        } catch (err) {
+          onFeedback({
+            type: 'err',
+            text: err instanceof Error ? err.message : 'Erro ao duplicar ações do dia.',
+          });
+        }
+      },
+    });
   }
 
-  async function handleShiftPending(offsetDays: number) {
+  function handleShiftPending(offsetDays: number) {
     const label = offsetDays > 0 ? `+${offsetDays} dia(s)` : `${offsetDays} dia(s)`;
-    if (!window.confirm(`Deslocar TODOS os agendamentos pendentes em ${label}?`)) return;
-    setShifting(true);
+    setConfirmState({
+      title: `Deslocar agendamentos em ${label}?`,
+      description: 'Todos os agendamentos pendentes desta campanha serão movidos.',
+      confirmLabel: 'Deslocar agora',
+      variant: 'warning',
+      action: async () => {
+        setShifting(true);
     try {
       const res = await apiFetch<{ shifted: number }>(
         `/api/campaigns/${campaign.id}/schedules/shift`,
@@ -748,8 +783,10 @@ export function CampaignSchedulerTab({
     } catch (err) {
       onFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Erro ao deslocar cronograma.' });
     } finally {
-      setShifting(false);
-    }
+          setShifting(false);
+        }
+      },
+    });
   }
 
   async function handleBulkImport(e: React.FormEvent) {
@@ -1780,17 +1817,13 @@ export function CampaignSchedulerTab({
                   </div>
                   <div>
                     <label className="mb-1 block text-[11px] text-zinc-400">Fase</label>
-                    <select
+                    <ObsidianSelect
+                      compact
+                      ariaLabel="Fase da ação"
                       value={phaseTag}
-                      onChange={(e) => setPhaseTag(e.target.value)}
-                      className="w-full rounded-xl border border-zinc-800 bg-[#111114] px-2.5 py-2 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
-                    >
-                      {PHASE_TAG_OPTIONS.map((o) => (
-                        <option key={o.value || 'none'} value={o.value}>
-                          {o.label}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setPhaseTag}
+                      options={PHASE_TAG_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+                    />
                   </div>
                 </div>
 
@@ -2228,31 +2261,35 @@ export function CampaignSchedulerTab({
                   </div>
                   <div>
                     <label className="mb-1 block text-[11px] text-zinc-400">Ritmo de envio</label>
-                    <select
+                    <ObsidianSelect
+                      compact
+                      ariaLabel="Ritmo de envio"
                       value={speed}
-                      onChange={(e) => setSpeed(e.target.value as 'safe' | 'normal' | 'fast')}
-                      className="w-full rounded-lg border border-zinc-800 bg-[#111114] px-2.5 py-2 text-xs text-zinc-100"
-                    >
-                      <option value="safe">Segura (4s–6,5s)</option>
-                      <option value="normal">Equilibrada (2s–3,5s)</option>
-                      <option value="fast">Rápida (1s–1,8s)</option>
-                    </select>
+                      onChange={(v) => setSpeed(v as 'safe' | 'normal' | 'fast')}
+                      options={[
+                        { value: "safe", label: "Segura (4s–6,5s)" },
+                        { value: "normal", label: "Equilibrada (2s–3,5s)" },
+                        { value: "fast", label: "Rápida (1s–1,8s)" },
+                      ]}
+                    />
                   </div>
                   {sendMode === 'schedule' && (
                     <div>
                       <label className="mb-1 block text-[11px] text-zinc-400">Repetir</label>
-                      <select
+                      <ObsidianSelect
+                        compact
+                        ariaLabel="Repetir"
                         value={recurrenceRule}
-                        onChange={(e) =>
-                          setRecurrenceRule(e.target.value as 'none' | 'daily' | 'weekdays' | 'weekly')
+                        onChange={(v) =>
+                          setRecurrenceRule(v as 'none' | 'daily' | 'weekdays' | 'weekly')
                         }
-                        className="w-full rounded-lg border border-zinc-800 bg-[#111114] px-2.5 py-2 text-xs text-zinc-100"
-                      >
-                        <option value="none">Uma vez</option>
-                        <option value="daily">Todo dia</option>
-                        <option value="weekdays">Seg–Sex</option>
-                        <option value="weekly">Semanal</option>
-                      </select>
+                        options={[
+                          { value: "none", label: "Uma vez" },
+                          { value: "daily", label: "Todo dia" },
+                          { value: "weekdays", label: "Seg–Sex" },
+                          { value: "weekly", label: "Semanal" },
+                        ]}
+                      />
                     </div>
                   )}
                 </div>
@@ -2447,6 +2484,26 @@ export function CampaignSchedulerTab({
         onFeedback={onFeedback}
         onDuplicate={(item) => void handleScheduleAction(item.id, 'duplicate_day')}
         onDelete={(item) => void handleScheduleAction(item.id, 'delete')}
+      />
+
+      <ConfirmModal
+        open={Boolean(confirmState)}
+        title={confirmState?.title || ''}
+        description={confirmState?.description || ''}
+        confirmLabel={confirmState?.confirmLabel || 'Confirmar'}
+        variant={confirmState?.variant || 'danger'}
+        loading={confirmBusy}
+        onConfirm={async () => {
+          if (!confirmState) return;
+          setConfirmBusy(true);
+          try {
+            await confirmState.action();
+          } finally {
+            setConfirmBusy(false);
+            setConfirmState(null);
+          }
+        }}
+        onCancel={() => setConfirmState(null)}
       />
     </div>
   );

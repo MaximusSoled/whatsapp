@@ -27,6 +27,7 @@ import {
 import { apiFetch, getApiBaseUrl } from '@/lib/api';
 import { copyToClipboard } from '@/lib/format';
 import { KANBAN_COLUMNS, resolveLeadStage, type CrmStage } from '@/lib/lead-stage';
+import { ObsidianSelect } from '@/components/ui/ObsidianSelect';
 
 interface LeadRow {
   id: string;
@@ -410,34 +411,34 @@ export default function LeadsPage() {
           />
         </div>
 
-        <select
+        <ObsidianSelect
+          className="min-w-[175px]"
+          ariaLabel="Filtrar por origem"
           value={utmFilter}
-          onChange={(e) => {
-            setUtmFilter(e.target.value);
-            loadLeads(search, e.target.value, tempFilter, surveyOnly, sortBy, tagFilter).catch(() => {});
+          onChange={(val) => {
+            setUtmFilter(val);
+            loadLeads(search, val, tempFilter, surveyOnly, sortBy, tagFilter).catch(() => {});
           }}
-          className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-200 focus:border-zinc-700 focus:outline-none"
-        >
-          <option value="">Todas as origens UTM</option>
-          {(data?.utmSources || []).map((s) => (
-            <option key={s} value={s}>
-              utm_source: {s}
-            </option>
-          ))}
-        </select>
+          options={[
+            { value: "", label: "Todas as origens" },
+            ...(data?.utmSources || []).map((s) => ({ value: s, label: `Origem: ${s}` })),
+          ]}
+        />
 
-        <select
+        <ObsidianSelect
+          className="min-w-[150px]"
+          ariaLabel="Ordenar leads"
           value={sortBy}
-          onChange={(e) => {
-            const next = e.target.value as 'recent' | 'score';
+          onChange={(val) => {
+            const next = val as 'recent' | 'score';
             setSortBy(next);
             loadLeads(search, utmFilter, tempFilter, surveyOnly, next, tagFilter).catch(() => {});
           }}
-          className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-200 focus:border-zinc-700 focus:outline-none"
-        >
-          <option value="recent">Mais recentes</option>
-          <option value="score">Maior Lead Score</option>
-        </select>
+          options={[
+            { value: "recent", label: "Mais recentes" },
+            { value: "score", label: "Maior pontuação" },
+          ]}
+        />
 
         <button
           type="submit"
@@ -782,20 +783,16 @@ export default function LeadsPage() {
 
                             {/* Mobile / Touch stage switcher */}
                             <div className="mt-2 md:hidden">
-                              <select
+                              <ObsidianSelect
+                                compact
+                                ariaLabel="Mover etapa"
                                 value={col.id}
-                                onChange={(e) =>
-                                  void moveLeadToStage(lead.id, e.target.value as CrmStage)
-                                }
-                                aria-label="Mover etapa"
-                                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1 text-[10.5px] text-zinc-300"
-                              >
-                                {KANBAN_COLUMNS.map((c) => (
-                                  <option key={c.id} value={c.id}>
-                                    Etapa: {c.label}
-                                  </option>
-                                ))}
-                              </select>
+                                onChange={(val) => void moveLeadToStage(lead.id, val as CrmStage)}
+                                options={KANBAN_COLUMNS.map((c) => ({
+                                  value: c.id,
+                                  label: `Etapa: ${c.label}`,
+                                }))}
+                              />
                             </div>
                           </div>
                         );
@@ -815,9 +812,9 @@ export default function LeadsPage() {
               <tr>
                 <th className="px-4 py-3 font-medium">Lead</th>
                 <th className="px-4 py-3 font-medium">Etapa</th>
-                <th className="px-4 py-3 font-medium">Score</th>
-                <th className="px-4 py-3 font-medium">Origem / UTM</th>
-                <th className="px-4 py-3 font-medium">Tags</th>
+                <th className="px-4 py-3 font-medium">Pontuação</th>
+                <th className="px-4 py-3 font-medium">Origem</th>
+                <th className="px-4 py-3 font-medium">Etiquetas</th>
                 <th className="px-4 py-3 font-medium">Eventos</th>
                 <th className="px-4 py-3 font-medium">LTV</th>
                 <th className="px-4 py-3 font-medium text-right">Ficha</th>
@@ -854,20 +851,18 @@ export default function LeadsPage() {
                       </td>
 
                       <td className="px-4 py-3">
-                        <select
-                          value={stageId}
-                          onChange={(e) => void moveLeadToStage(lead.id, e.target.value as CrmStage)}
+                        <ObsidianSelect
+                          compact
+                          className="min-w-[140px]"
+                          ariaLabel="Etapa do lead"
                           disabled={savingLeadId === lead.id}
-                          className={`rounded-md border px-2 py-1 text-[11px] font-medium bg-zinc-950 focus:outline-none ${
-                            stageStyle?.badgeClass || 'border-zinc-800 text-zinc-300'
-                          }`}
-                        >
-                          {KANBAN_COLUMNS.map((c) => (
-                            <option key={c.id} value={c.id} className="bg-zinc-950 text-zinc-100">
-                              {c.label}
-                            </option>
-                          ))}
-                        </select>
+                          value={stageId}
+                          onChange={(val) => void moveLeadToStage(lead.id, val as CrmStage)}
+                          options={KANBAN_COLUMNS.map((c) => ({
+                            value: c.id,
+                            label: c.label,
+                          }))}
+                        />
                       </td>
 
                       <td className="px-4 py-3">
