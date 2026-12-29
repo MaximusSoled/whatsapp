@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import { MediaUploadField } from './MediaUploadField';
+import { ObsidianSelect } from '@/components/ui/ObsidianSelect';
 import { WhatsAppPreview } from './WhatsAppPreview';
 import type { CampaignDetail, IdentityPreset, ScheduleItem } from './types';
 
@@ -889,29 +890,31 @@ export function GroupIdentityDrawer({
 
                 <div>
                   <label className="mb-1 block text-[11px] text-zinc-400">Ritmo de envio</label>
-                  <select
+                  <ObsidianSelect
+                    ariaLabel="Ritmo de envio"
                     value={speed}
-                    onChange={(e) => setSpeed(e.target.value as 'safe' | 'normal' | 'fast')}
-                    className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-2 text-xs text-zinc-100"
-                  >
-                    <option value="safe">Segura (4s–6,5s)</option>
-                    <option value="normal">Equilibrada (2s–3,5s)</option>
-                    <option value="fast">Rápida (1s–1,8s)</option>
-                  </select>
+                    onChange={(val) => setSpeed(val as 'safe' | 'normal' | 'fast')}
+                    options={[
+                      { value: 'safe', label: 'Segura (4s–6,5s)' },
+                      { value: 'normal', label: 'Equilibrada (2s–3,5s)' },
+                      { value: 'fast', label: 'Rápida (1s–1,8s)' },
+                    ]}
+                  />
                 </div>
 
                 {sendMode === 'schedule' && (
                   <div>
                     <label className="mb-1 block text-[11px] text-zinc-400">Repetição</label>
-                    <select
+                    <ObsidianSelect
+                      ariaLabel="Repetição"
                       value={recurrenceRule}
-                      onChange={(e) => setRecurrenceRule(e.target.value as 'none' | 'daily' | 'weekdays')}
-                      className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-2 text-xs text-zinc-100"
-                    >
-                      <option value="none">Uma vez</option>
-                      <option value="daily">Todo dia</option>
-                      <option value="weekdays">Seg a Sex</option>
-                    </select>
+                      onChange={(val) => setRecurrenceRule(val as 'none' | 'daily' | 'weekdays')}
+                      options={[
+                        { value: 'none', label: 'Uma vez' },
+                        { value: 'daily', label: 'Todo dia' },
+                        { value: 'weekdays', label: 'Seg a Sex' },
+                      ]}
+                    />
                   </div>
                 )}
               </div>

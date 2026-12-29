@@ -15,6 +15,7 @@ import {
 import { getApiBaseUrl } from '@/lib/api';
 import { copyToClipboard } from '@/lib/format';
 import { TagPicker } from '@/components/tags/TagPicker';
+import { ObsidianSelect } from '@/components/ui/ObsidianSelect';
 import {
   CRM_STAGES,
   TRIGGER_CATALOG,
@@ -219,38 +220,37 @@ export function FunnelStartInspector({
           <div className="space-y-2">
             <div>
               <label className="text-[11px] font-medium text-zinc-400">Campanha (opcional)</label>
-              <select
+              <ObsidianSelect
+                ariaLabel="Campanha do gatilho"
                 value={campaignId || ''}
-                onChange={(e) => onChangeCampaignId(e.target.value || null)}
-                className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-2 text-xs text-zinc-100"
-              >
-                <option value="">Qualquer campanha</option>
-                {campaigns.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => onChangeCampaignId(val || null)}
+                options={[
+                  { value: '', label: 'Qualquer campanha' },
+                  ...campaigns.map((c) => ({ value: c.id, label: c.name })),
+                ]}
+                className="mt-1"
+              />
             </div>
             <div>
               <label className="text-[11px] font-medium text-zinc-400">
                 Grupo específico (opcional)
               </label>
-              <select
+              <ObsidianSelect
+                ariaLabel="Grupo específico"
                 value={triggerKey}
-                onChange={(e) => {
-                  const g = remoteGroups.find((rg) => rg.groupJid === e.target.value);
-                  onChangeTriggerKey(e.target.value, g?.name || 'Grupo específico');
+                onChange={(val) => {
+                  const g = remoteGroups.find((rg) => rg.groupJid === val);
+                  onChangeTriggerKey(val, g?.name || 'Grupo específico');
                 }}
-                className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-2 text-xs text-zinc-100"
-              >
-                <option value="">Qualquer grupo da instância</option>
-                {remoteGroups.map((g) => (
-                  <option key={g.groupJid} value={g.groupJid}>
-                    {g.name} ({g.memberCount})
-                  </option>
-                ))}
-              </select>
+                options={[
+                  { value: '', label: 'Qualquer grupo' },
+                  ...remoteGroups.map((g) => ({
+                    value: g.groupJid,
+                    label: `${g.name} (${g.memberCount})`,
+                  })),
+                ]}
+                className="mt-1"
+              />
             </div>
           </div>
         )}
@@ -283,21 +283,18 @@ export function FunnelStartInspector({
             <label className="text-[11px] font-medium text-zinc-400">
               Quando o lead entrar na coluna:
             </label>
-            <select
+            <ObsidianSelect
+              ariaLabel="Etapa do lead"
               value={triggerKey}
-              onChange={(e) => {
-                const st = CRM_STAGES.find((s) => s.id === e.target.value);
-                onChangeTriggerKey(e.target.value, st?.label);
+              onChange={(val) => {
+                const st = CRM_STAGES.find((s) => s.id === val);
+                onChangeTriggerKey(val, st?.label);
               }}
-              className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-2 text-xs text-zinc-100"
-            >
-              <option value="">Qualquer etapa do Kanban</option>
-              {CRM_STAGES.map((st) => (
-                <option key={st.id} value={st.id}>
-                  {st.label}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: '', label: 'Qualquer etapa' },
+                ...CRM_STAGES.map((st) => ({ value: st.id, label: st.label })),
+              ]}
+            />
           </div>
         )}
 
@@ -307,16 +304,17 @@ export function FunnelStartInspector({
             <label className="text-[11px] font-medium text-zinc-400">
               Temperatura do lead (opcional)
             </label>
-            <select
+            <ObsidianSelect
+              ariaLabel="Temperatura do lead"
               value={triggerKey}
-              onChange={(e) => onChangeTriggerKey(e.target.value)}
-              className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-2 text-xs text-zinc-100"
-            >
-              <option value="">Qualquer resultado da pesquisa</option>
-              <option value="hot">Quente</option>
-              <option value="warm">Morno</option>
-              <option value="cold">Frio</option>
-            </select>
+              onChange={(val) => onChangeTriggerKey(val)}
+              options={[
+                { value: '', label: 'Qualquer resultado da pesquisa' },
+                { value: 'hot', label: 'Quente' },
+                { value: 'warm', label: 'Morno' },
+                { value: 'cold', label: 'Frio' },
+              ]}
+            />
             <p className="text-[10px] text-zinc-500">
               Libera {'{{lead_score}}'}, {'{{temperatura}}'} e {'{{resumo_pesquisa}}'}.
             </p>
@@ -395,17 +393,14 @@ export function FunnelStartInspector({
                   <label className="text-[10.5px] font-medium text-zinc-400">
                     URL rápida para colar em:
                   </label>
-                  <select
+                  <ObsidianSelect
+                    compact
+                    ariaLabel="Plataforma de pagamento"
                     value={selectedQuickPlatform}
-                    onChange={(e) => setSelectedQuickPlatform(e.target.value)}
-                    className="rounded border border-zinc-800 bg-[#111113] px-2 py-0.5 text-[10.5px] text-zinc-200"
-                  >
-                    {integrations.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setSelectedQuickPlatform}
+                    options={integrations.map((p) => ({ value: p.id, label: p.name }))}
+                    className="w-36 shrink-0"
+                  />
                 </div>
                 <div className="flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1.5">
                   <code className="min-w-0 flex-1 truncate font-mono text-[10px] text-emerald-400">

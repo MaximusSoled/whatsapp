@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, getApiBaseUrl } from '@/lib/api';
 import { copyToClipboard } from '@/lib/format';
+import { ObsidianSelect } from '@/components/ui/ObsidianSelect';
 import type { CampaignDetail, SurveyConfig, SurveyQuestion } from './types';
 
 interface SurveyBuilderDrawerProps {
@@ -487,10 +488,12 @@ export function SurveyBuilderDrawer({
                         onChange={(e) => updateQuestion(qIdx, { label: e.target.value })}
                         className="min-w-0 flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-100"
                       />
-                      <select
+                      <ObsidianSelect
+                        compact
+                        ariaLabel="Tipo da pergunta"
                         value={q.type}
-                        onChange={(e) => {
-                          const nextType = e.target.value as SurveyQuestion['type'];
+                        onChange={(val) => {
+                          const nextType = val as SurveyQuestion['type'];
                           updateQuestion(qIdx, {
                             type: nextType,
                             options:
@@ -502,12 +505,13 @@ export function SurveyBuilderDrawer({
                                 : q.options,
                           });
                         }}
-                        className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-[11px] text-zinc-200"
-                      >
-                        <option value="single_choice">Escolha única</option>
-                        <option value="short_text">Texto curto</option>
-                        <option value="long_text">Texto longo</option>
-                      </select>
+                        options={[
+                          { value: 'single_choice', label: 'Escolha única' },
+                          { value: 'short_text', label: 'Texto curto' },
+                          { value: 'long_text', label: 'Texto longo' },
+                        ]}
+                        className="w-36 shrink-0"
+                      />
                       <button
                         type="button"
                         onClick={() => removeQuestion(qIdx)}

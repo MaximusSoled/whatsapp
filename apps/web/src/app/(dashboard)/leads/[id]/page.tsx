@@ -32,6 +32,7 @@ import {
 import { apiFetch } from '@/lib/api';
 import { formatExecutionStatus, formatLeadEventType } from '@/lib/labels';
 import { KANBAN_COLUMNS, resolveLeadStage } from '@/lib/lead-stage';
+import { ObsidianSelect } from '@/components/ui/ObsidianSelect';
 
 interface LeadEventItem {
   id: string;
@@ -349,17 +350,13 @@ export default function LeadProfilePage() {
           </a>
           {funnels.length > 0 && (
             <>
-              <select
+              <ObsidianSelect
+                ariaLabel="Selecionar fluxo para disparar"
                 value={selectedFunnelId}
-                onChange={(e) => setSelectedFunnelId(e.target.value)}
-                className="w-full min-w-0 max-w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-200 focus:border-zinc-700 focus:outline-none sm:w-auto"
-              >
-                {funnels.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.name}
-                  </option>
-                ))}
-              </select>
+                onChange={setSelectedFunnelId}
+                options={funnels.map((f) => ({ value: f.id, label: f.name }))}
+                className="w-full min-w-0 sm:w-52"
+              />
               <button
                 onClick={handleTriggerFunnel}
                 className="flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
@@ -418,21 +415,17 @@ export default function LeadProfilePage() {
               </div>
             </div>
             <div>
-              <label className="text-[11px] text-zinc-500">Etapa no Kanban CRM</label>
-              <select
+              <label className="mb-1 block text-[11px] text-zinc-500">Etapa do lead</label>
+              <ObsidianSelect
+                compact
+                ariaLabel="Etapa do lead"
                 value={editingStage}
-                onChange={(e) => {
-                  setEditingStage(e.target.value);
+                onChange={(val) => {
+                  setEditingStage(val);
                   setStageDirty(true);
                 }}
-                className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100"
-              >
-                {KANBAN_COLUMNS.map((st) => (
-                  <option key={st.id} value={st.id}>
-                    {st.label}
-                  </option>
-                ))}
-              </select>
+                options={KANBAN_COLUMNS.map((st) => ({ value: st.id, label: st.label }))}
+              />
             </div>
             <div className="flex items-center justify-between pt-1 text-[11px] text-zinc-500">
               <span className="flex items-center gap-1">

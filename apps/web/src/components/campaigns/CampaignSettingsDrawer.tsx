@@ -24,6 +24,7 @@ import { copyToClipboard } from '@/lib/format';
 import { getActiveRedirectGroup } from './types';
 import type { CampaignDetail, DuplicateLead, FunnelOption, InstanceOption } from './types';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
+import { ObsidianSelect } from '@/components/ui/ObsidianSelect';
 
 interface CampaignSettingsDrawerProps {
   open: boolean;
@@ -443,15 +444,16 @@ export function CampaignSettingsDrawer({
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-zinc-300">Status</label>
-                  <select
+                  <ObsidianSelect
+                    ariaLabel="Status da campanha"
                     value={status}
-                    onChange={(e) => setStatus(e.target.value as CampaignDetail['status'])}
-                    className="w-full rounded-xl border border-zinc-800 bg-[#111114] px-3 py-2 text-xs text-zinc-100"
-                  >
-                    <option value="draft">Rascunho</option>
-                    <option value="active">Ativo</option>
-                    <option value="finished">Encerrado</option>
-                  </select>
+                    onChange={(val) => setStatus(val as CampaignDetail['status'])}
+                    options={[
+                      { value: 'draft', label: 'Rascunho' },
+                      { value: 'active', label: 'Ativo' },
+                      { value: 'finished', label: 'Encerrado' },
+                    ]}
+                  />
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-medium text-zinc-300">Final do link</label>
@@ -660,25 +662,22 @@ export function CampaignSettingsDrawer({
                 <label className="mb-1 block text-xs font-medium text-zinc-300">
                   Chip Principal (responsável pelos grupos e disparos)
                 </label>
-                <select
+                <ObsidianSelect
+                  ariaLabel="Chip principal"
                   value={primaryInstanceId}
-                  onChange={(e) => {
-                    const nextId = e.target.value;
+                  onChange={(nextId) => {
                     setPrimaryInstanceId(nextId);
                     setBackupInstanceIds((prev) => prev.filter((id) => id !== nextId));
                   }}
-                  className="w-full rounded-xl border border-zinc-800 bg-[#111114] px-3 py-2 text-xs text-zinc-100"
-                >
-                  {instances.length === 0 ? (
-                    <option value={campaign.instance.id}>{campaign.instance.name}</option>
-                  ) : (
-                    instances.map((inst) => (
-                      <option key={inst.id} value={inst.id}>
-                        {inst.name} ({inst.status === 'connected' ? 'Online' : 'Offline'})
-                      </option>
-                    ))
-                  )}
-                </select>
+                  options={
+                    instances.length === 0
+                      ? [{ value: campaign.instance.id, label: campaign.instance.name }]
+                      : instances.map((inst) => ({
+                          value: inst.id,
+                          label: `${inst.name} (${inst.status === 'connected' ? 'Online' : 'Offline'})`,
+                        }))
+                  }
+                />
               </div>
 
               <div className="space-y-2 rounded-xl border border-zinc-800/80 bg-zinc-950 p-3.5">
@@ -825,20 +824,20 @@ export function CampaignSettingsDrawer({
                 />
                 <div>
                   <label className="mb-1 block text-[11px] text-zinc-400">Ou disparar um Funil 1x1</label>
-                  <select
+                  <ObsidianSelect
+                    ariaLabel="Funil ao entrar no grupo"
                     value={joinFunnelId}
-                    onChange={(e) => setJoinFunnelId(e.target.value)}
-                    className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
-                  >
-                    <option value="">Nenhum funil vinculado</option>
-                    {availableFunnels
-                      .filter((f) => f.id !== leaveFunnelId)
-                      .map((f) => (
-                        <option key={f.id} value={f.id}>
-                          {f.name} {!f.active ? '(pausado)' : ''}
-                        </option>
-                      ))}
-                  </select>
+                    onChange={setJoinFunnelId}
+                    options={[
+                      { value: '', label: 'Nenhum fluxo vinculado' },
+                      ...availableFunnels
+                        .filter((f) => f.id !== leaveFunnelId)
+                        .map((f) => ({
+                          value: f.id,
+                          label: `${f.name}${!f.active ? ' (pausado)' : ''}`,
+                        })),
+                    ]}
+                  />
                 </div>
               </div>
 
@@ -853,20 +852,20 @@ export function CampaignSettingsDrawer({
                 />
                 <div>
                   <label className="mb-1 block text-[11px] text-zinc-400">Ou disparar um Funil 1x1</label>
-                  <select
+                  <ObsidianSelect
+                    ariaLabel="Funil ao sair do grupo"
                     value={leaveFunnelId}
-                    onChange={(e) => setLeaveFunnelId(e.target.value)}
-                    className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
-                  >
-                    <option value="">Nenhum funil vinculado</option>
-                    {availableFunnels
-                      .filter((f) => f.id !== joinFunnelId)
-                      .map((f) => (
-                        <option key={f.id} value={f.id}>
-                          {f.name} {!f.active ? '(pausado)' : ''}
-                        </option>
-                      ))}
-                  </select>
+                    onChange={setLeaveFunnelId}
+                    options={[
+                      { value: '', label: 'Nenhum fluxo vinculado' },
+                      ...availableFunnels
+                        .filter((f) => f.id !== joinFunnelId)
+                        .map((f) => ({
+                          value: f.id,
+                          label: `${f.name}${!f.active ? ' (pausado)' : ''}`,
+                        })),
+                    ]}
+                  />
                 </div>
               </div>
 
@@ -879,20 +878,17 @@ export function CampaignSettingsDrawer({
                     Envia no privado o convite de outro grupo deste mesmo cliente usando o número principal.
                   </p>
                 </div>
-                <select
+                <ObsidianSelect
+                  ariaLabel="Campanha para convite pós-compra"
                   value={postPurchaseInviteCampaignId}
-                  onChange={(e) => setPostPurchaseInviteCampaignId(e.target.value)}
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
-                >
-                  <option value="">Não enviar convite automático</option>
-                  {availableCampaigns
-                    .filter((c) => c.id !== campaign.id)
-                    .map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                </select>
+                  onChange={setPostPurchaseInviteCampaignId}
+                  options={[
+                    { value: '', label: 'Não enviar convite automático' },
+                    ...availableCampaigns
+                      .filter((c) => c.id !== campaign.id)
+                      .map((c) => ({ value: c.id, label: c.name })),
+                  ]}
+                />
                 {postPurchaseInviteCampaignId && (
                   <textarea
                     rows={3}

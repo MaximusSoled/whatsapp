@@ -419,22 +419,24 @@ export function FunnelBlockInspector({
 
                   {item.kind === 'pix' && (
                     <div className="space-y-2 text-xs">
-                      <select
+                      <ObsidianSelect
+                        compact
+                        ariaLabel="Tipo da chave PIX"
                         value={item.pixKeyType || 'email'}
-                        onChange={(e) =>
+                        onChange={(val) =>
                           updateContentStep(item.id, {
-                            pixKeyType: e.target.value as ContentStepItem['pixKeyType'],
+                            pixKeyType: val as ContentStepItem['pixKeyType'],
                           })
                         }
-                        className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
-                      >
-                        <option value="email">E-mail</option>
-                        <option value="cpf">CPF</option>
-                        <option value="cnpj">CNPJ</option>
-                        <option value="phone">Telefone / Celular</option>
-                        <option value="random">Chave Aleatória</option>
-                        <option value="copia_cola">PIX Copia e Cola (dinâmico)</option>
-                      </select>
+                        options={[
+                          { value: 'email', label: 'E-mail' },
+                          { value: 'cpf', label: 'CPF' },
+                          { value: 'cnpj', label: 'CNPJ' },
+                          { value: 'phone', label: 'Telefone / Celular' },
+                          { value: 'random', label: 'Chave Aleatória' },
+                          { value: 'copia_cola', label: 'PIX Copia e Cola (dinâmico)' },
+                        ]}
+                      />
                       <input
                         type="text"
                         value={item.pixKey || ''}
@@ -626,15 +628,17 @@ export function FunnelBlockInspector({
                       </button>
                     </div>
                   ))}
-                  <select
+                  <ObsidianSelect
+                    compact
+                    ariaLabel="Formato das opções"
                     value={String(data.buttonMode || 'poll')}
-                    onChange={(e) => onUpdateData('buttonMode', e.target.value)}
-                    className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1.5 text-[11px] text-zinc-200"
-                  >
-                    <option value="poll">Enquete Nativa (mais estável)</option>
-                    <option value="text_menu">Menu Numerado (1, 2, 3)</option>
-                    <option value="native_buttons">Botões Nativos</option>
-                  </select>
+                    onChange={(val) => onUpdateData('buttonMode', val)}
+                    options={[
+                      { value: 'poll', label: 'Enquete Nativa (mais estável)' },
+                      { value: 'text_menu', label: 'Menu Numerado (1, 2, 3)' },
+                      { value: 'native_buttons', label: 'Botões Nativos' },
+                    ]}
+                  />
                 </>
               )}
 
@@ -826,15 +830,17 @@ export function FunnelBlockInspector({
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <div>
                 <label className="text-[11px] font-medium text-zinc-400">Formato no WhatsApp</label>
-                <select
+                <ObsidianSelect
+                  ariaLabel="Formato no WhatsApp"
                   value={String(data.buttonMode || 'poll')}
-                  onChange={(e) => onUpdateData('buttonMode', e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#09090b] px-2.5 py-2 text-xs text-zinc-100"
-                >
-                  <option value="poll">Enquete Nativa (Recomendado)</option>
-                  <option value="text_menu">Menu Numerado (1, 2, 3)</option>
-                  <option value="native_buttons">Botões Nativos</option>
-                </select>
+                  onChange={(val) => onUpdateData('buttonMode', val)}
+                  options={[
+                    { value: 'poll', label: 'Enquete Nativa (Recomendado)' },
+                    { value: 'text_menu', label: 'Menu Numerado (1, 2, 3)' },
+                    { value: 'native_buttons', label: 'Botões Nativos' },
+                  ]}
+                  className="mt-1"
+                />
               </div>
               <div>
                 <label className="text-[11px] font-medium text-zinc-400">
@@ -871,22 +877,23 @@ export function FunnelBlockInspector({
                 }}
                 className="rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
               />
-              <select
+              <ObsidianSelect
+                ariaLabel="Unidade de espera"
                 value={delayUnit}
-                onChange={(e) => {
-                  const nextUnit = e.target.value as 's' | 'm' | 'h' | 'd';
+                onChange={(val) => {
+                  const nextUnit = val as 's' | 'm' | 'h' | 'd';
                   const nextMult =
                     nextUnit === 'd' ? 86400 : nextUnit === 'h' ? 3600 : nextUnit === 'm' ? 60 : 1;
                   setDelayUnit(nextUnit);
                   onUpdateData('seconds', displayDelayValue * nextMult);
                 }}
-                className="rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-2 text-xs text-zinc-100"
-              >
-                <option value="s">Segundos</option>
-                <option value="m">Minutos</option>
-                <option value="h">Horas</option>
-                <option value="d">Dias</option>
-              </select>
+                options={[
+                  { value: 's', label: 'Segundos' },
+                  { value: 'm', label: 'Minutos' },
+                  { value: 'h', label: 'Horas' },
+                  { value: 'd', label: 'Dias' },
+                ]}
+              />
             </div>
 
             <div className="flex flex-wrap gap-1.5 pt-1">
@@ -1017,22 +1024,22 @@ export function FunnelBlockInspector({
               const customKey = rawSave.replace(/^customFields\./, '');
               return (
                 <div className="mt-1 space-y-2">
-                  <select
+                  <ObsidianSelect
+                    ariaLabel="Onde salvar a resposta"
                     value={saveMode}
-                    onChange={(e) => {
-                      const mode = e.target.value;
+                    onChange={(mode) => {
                       if (mode === 'none') onUpdateData('saveToField', '');
                       else if (mode === 'name') onUpdateData('saveToField', 'name');
                       else if (mode === 'email') onUpdateData('saveToField', 'email');
                       else onUpdateData('saveToField', `customFields.${customKey || 'cidade'}`);
                     }}
-                    className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
-                  >
-                    <option value="none">Não salvar em campo específico</option>
-                    <option value="name">Salvar como Nome do Lead</option>
-                    <option value="email">Salvar como E-mail do Lead</option>
-                    <option value="custom">Salvar em campo personalizado...</option>
-                  </select>
+                    options={[
+                      { value: 'none', label: 'Não salvar em campo específico' },
+                      { value: 'name', label: 'Salvar como Nome do Lead' },
+                      { value: 'email', label: 'Salvar como E-mail do Lead' },
+                      { value: 'custom', label: 'Salvar em campo personalizado...' },
+                    ]}
+                  />
                   {saveMode === 'custom' && (
                     <input
                       type="text"
@@ -1053,17 +1060,19 @@ export function FunnelBlockInspector({
           </div>
           <div>
             <label className="text-[11px] font-medium text-zinc-400">Validação da resposta</label>
-            <select
+            <ObsidianSelect
+              ariaLabel="Validação da resposta"
               value={String(data.validationType || 'text')}
-              onChange={(e) => onUpdateData('validationType', e.target.value)}
-              className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-2 text-xs text-zinc-100"
-            >
-              <option value="text">Qualquer texto</option>
-              <option value="email">E-mail válido</option>
-              <option value="number">Número</option>
-              <option value="cpf">CPF (11 dígitos)</option>
-              <option value="date">Data (DD/MM/AAAA)</option>
-            </select>
+              onChange={(val) => onUpdateData('validationType', val)}
+              options={[
+                { value: 'text', label: 'Qualquer texto' },
+                { value: 'email', label: 'E-mail válido' },
+                { value: 'number', label: 'Número' },
+                { value: 'cpf', label: 'CPF (11 dígitos)' },
+                { value: 'date', label: 'Data (DD/MM/AAAA)' },
+              ]}
+              className="mt-1"
+            />
           </div>
           {String(data.validationType || 'text') !== 'text' && (
             <>
@@ -1114,14 +1123,17 @@ export function FunnelBlockInspector({
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-medium text-zinc-400">Combinar regras:</span>
-              <select
+              <ObsidianSelect
+                compact
+                ariaLabel="Combinar regras"
                 value={String(data.combinator || 'AND')}
-                onChange={(e) => onUpdateData('combinator', e.target.value)}
-                className="rounded-lg border border-zinc-800 bg-[#09090b] px-2.5 py-1 text-[11px] text-zinc-100"
-              >
-                <option value="AND">TODAS (E)</option>
-                <option value="OR">QUALQUER (OU)</option>
-              </select>
+                onChange={(val) => onUpdateData('combinator', val)}
+                options={[
+                  { value: 'AND', label: 'TODAS (E)' },
+                  { value: 'OR', label: 'QUALQUER (OU)' },
+                ]}
+                className="w-40 shrink-0"
+              />
             </div>
 
             {rules.map((r, idx) => {
@@ -1220,96 +1232,94 @@ export function FunnelBlockInspector({
                   )}
 
                   <div className={isBooleanOp ? 'grid grid-cols-1' : 'grid grid-cols-2 gap-1.5'}>
-                    <select
+                    <ObsidianSelect
+                      compact
+                      ariaLabel="Operador da condição"
                       value={r.operator}
-                      onChange={(e) => {
+                      onChange={(val) => {
                         const next = [...rules];
-                        next[idx] = { ...r, operator: e.target.value };
+                        next[idx] = { ...r, operator: val };
                         updateRules(next);
                       }}
-                      className="rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1.5 text-[11px] text-zinc-100"
-                    >
-                      {r.field === 'tag' ? (
-                        <>
-                          <option value="has">Tem a tag</option>
-                          <option value="not_has">Não tem a tag</option>
-                        </>
-                      ) : r.field === 'is_buyer' ? (
-                        <>
-                          <option value="is_true">Sim, já comprou</option>
-                          <option value="is_false">Não comprou ainda</option>
-                        </>
-                      ) : r.field === 'survey_completed' ? (
-                        <>
-                          <option value="is_true">Sim, respondeu</option>
-                          <option value="is_false">Ainda não respondeu</option>
-                        </>
-                      ) : r.field === 'replied_ever' ? (
-                        <>
-                          <option value="is_true">Sim, já respondeu</option>
-                          <option value="is_false">Nunca respondeu</option>
-                        </>
-                      ) : r.field === 'lead_temperature' ? (
-                        <>
-                          <option value="equals">É igual a</option>
-                          <option value="not_equals">Diferente de</option>
-                        </>
-                      ) : r.field === 'ltv_reais' || r.field === 'lead_score' ? (
-                        <>
-                          <option value="gte">Maior ou igual a</option>
-                          <option value="gt">Maior que</option>
-                          <option value="lt">Menor que</option>
-                          <option value="equals">Igual a</option>
-                        </>
-                      ) : r.field === 'business_hours' ? (
-                        <>
-                          <option value="in_hours">Dentro do horário</option>
-                          <option value="out_hours">Fora do horário</option>
-                        </>
-                      ) : (
-                        <>
-                          <option value="contains">Contém</option>
-                          <option value="not_contains">Não contém</option>
-                          <option value="equals">É igual a</option>
-                          <option value="not_equals">Diferente de</option>
-                          <option value="starts_with">Começa com</option>
-                          <option value="filled">Preenchido</option>
-                          <option value="not_filled">Vazio</option>
-                        </>
-                      )}
-                    </select>
+                      options={
+                        r.field === 'tag'
+                          ? [
+                              { value: 'has', label: 'Tem a etiqueta' },
+                              { value: 'not_has', label: 'Não tem a etiqueta' },
+                            ]
+                          : r.field === 'is_buyer'
+                            ? [
+                                { value: 'is_true', label: 'Sim, já comprou' },
+                                { value: 'is_false', label: 'Não comprou ainda' },
+                              ]
+                            : r.field === 'survey_completed'
+                              ? [
+                                  { value: 'is_true', label: 'Sim, respondeu' },
+                                  { value: 'is_false', label: 'Ainda não respondeu' },
+                                ]
+                              : r.field === 'replied_ever'
+                                ? [
+                                    { value: 'is_true', label: 'Sim, já respondeu' },
+                                    { value: 'is_false', label: 'Nunca respondeu' },
+                                  ]
+                                : r.field === 'lead_temperature'
+                                  ? [
+                                      { value: 'equals', label: 'É igual a' },
+                                      { value: 'not_equals', label: 'Diferente de' },
+                                    ]
+                                  : r.field === 'ltv_reais' || r.field === 'lead_score'
+                                    ? [
+                                        { value: 'gte', label: 'Maior ou igual a' },
+                                        { value: 'gt', label: 'Maior que' },
+                                        { value: 'lt', label: 'Menor que' },
+                                        { value: 'equals', label: 'Igual a' },
+                                      ]
+                                    : r.field === 'business_hours'
+                                      ? [
+                                          { value: 'in_hours', label: 'Dentro do horário' },
+                                          { value: 'out_hours', label: 'Fora do horário' },
+                                        ]
+                                      : [
+                                          { value: 'contains', label: 'Contém' },
+                                          { value: 'not_contains', label: 'Não contém' },
+                                          { value: 'equals', label: 'É igual a' },
+                                          { value: 'not_equals', label: 'Diferente de' },
+                                          { value: 'starts_with', label: 'Começa com' },
+                                          { value: 'filled', label: 'Preenchido' },
+                                          { value: 'not_filled', label: 'Vazio' },
+                                        ]
+                      }
+                    />
 
                     {!isBooleanOp &&
                       (r.field === 'lead_temperature' ? (
-                        <select
+                        <ObsidianSelect
+                          compact
+                          ariaLabel="Temperatura"
                           value={r.value || 'hot'}
-                          onChange={(e) => {
+                          onChange={(val) => {
                             const next = [...rules];
-                            next[idx] = { ...r, value: e.target.value };
+                            next[idx] = { ...r, value: val };
                             updateRules(next);
                           }}
-                          className="rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1.5 text-[11px] text-zinc-100"
-                        >
-                          <option value="hot">Quente</option>
-                          <option value="warm">Morno</option>
-                          <option value="cold">Frio</option>
-                        </select>
+                          options={[
+                            { value: 'hot', label: 'Quente' },
+                            { value: 'warm', label: 'Morno' },
+                            { value: 'cold', label: 'Frio' },
+                          ]}
+                        />
                       ) : r.field === 'crm_stage' ? (
-                        <select
+                        <ObsidianSelect
+                          compact
+                          ariaLabel="Etapa do lead"
                           value={r.value || 'buyer'}
-                          onChange={(e) => {
+                          onChange={(val) => {
                             const next = [...rules];
-                            next[idx] = { ...r, value: e.target.value };
+                            next[idx] = { ...r, value: val };
                             updateRules(next);
                           }}
-                          className="rounded-lg border border-zinc-800 bg-[#111113] px-2 py-1.5 text-[11px] text-zinc-100"
-                        >
-                          {CRM_STAGES.map((st) => (
-                            <option key={st.id} value={st.id}>
-                              {st.label}
-                            </option>
-                          ))}
-                        </select>
+                          options={CRM_STAGES.map((st) => ({ value: st.id, label: st.label }))}
+                        />
                       ) : r.field === 'day_of_week' ? (
                         <div className="col-span-2 space-y-1.5">
                           <div className="flex flex-wrap gap-1">
@@ -1792,24 +1802,21 @@ export function FunnelBlockInspector({
       {data.nodeType === 'subfunnel' && (
         <div className="space-y-2 rounded-xl border border-zinc-800 bg-[#09090b] p-3">
           <label className="text-[11px] font-medium text-zinc-400">Funil de Destino</label>
-          <select
+          <ObsidianSelect
+            ariaLabel="Fluxo de destino"
             value={data.targetFunnelId || ''}
-            onChange={(e) => {
-              const target = funnelsList.find((f) => f.id === e.target.value);
-              onUpdateData('targetFunnelId', e.target.value);
+            onChange={(val) => {
+              const target = funnelsList.find((f) => f.id === val);
+              onUpdateData('targetFunnelId', val);
               onUpdateData('targetFunnelName', target?.name || '');
             }}
-            className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
-          >
-            <option value="">Selecione um funil...</option>
-            {funnelsList
-              .filter((f) => f.id !== currentFunnelId)
-              .map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.folder} / {f.name}
-                </option>
-              ))}
-          </select>
+            options={[
+              { value: '', label: 'Selecione um fluxo...' },
+              ...funnelsList
+                .filter((f) => f.id !== currentFunnelId)
+                .map((f) => ({ value: f.id, label: `${f.folder} / ${f.name}` })),
+            ]}
+          />
           <p className="text-[10px] text-zinc-500">
             Ao chegar neste bloco, a execução atual é concluída e o lead entra imediatamente no funil selecionado.
           </p>
@@ -1878,31 +1885,31 @@ export function FunnelBlockInspector({
         <div className="space-y-3 rounded-xl border border-zinc-800 bg-[#09090b] p-3">
           <div>
             <label className="text-[11px] font-medium text-zinc-400">Campanha</label>
-            <select
+            <ObsidianSelect
+              ariaLabel="Campanha"
               value={data.campaignId || ''}
-              onChange={(e) => onUpdateData('campaignId', e.target.value || undefined)}
-              className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
-            >
-              <option value="">Selecione uma campanha...</option>
-              {campaigns.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
+              onChange={(val) => onUpdateData('campaignId', val || undefined)}
+              options={[
+                { value: '', label: 'Selecione uma campanha...' },
+                ...campaigns.map((c) => ({ value: c.id, label: c.name })),
+              ]}
+              className="mt-1"
+            />
           </div>
           <div>
             <label className="text-[11px] font-medium text-zinc-400">Ação nos Grupos</label>
-            <select
+            <ObsidianSelect
+              ariaLabel="Ação nos grupos"
               value={data.groupAction || 'send_message'}
-              onChange={(e) => onUpdateData('groupAction', e.target.value)}
-              className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-100"
-            >
-              <option value="send_message">Enviar Mensagem nos Grupos</option>
-              <option value="open_group">Abrir Grupos (Todos Falam)</option>
-              <option value="close_group">Fechar Grupos (Só Admins)</option>
-              <option value="remove_lead">Remover Lead dos Grupos</option>
-            </select>
+              onChange={(val) => onUpdateData('groupAction', val)}
+              options={[
+                { value: 'send_message', label: 'Enviar Mensagem nos Grupos' },
+                { value: 'open_group', label: 'Abrir Grupos (Todos Falam)' },
+                { value: 'close_group', label: 'Fechar Grupos (Só Admins)' },
+                { value: 'remove_lead', label: 'Remover Lead dos Grupos' },
+              ]}
+              className="mt-1"
+            />
           </div>
           {(data.groupAction || 'send_message') === 'send_message' && (
             <div className="space-y-3">
@@ -1936,16 +1943,18 @@ export function FunnelBlockInspector({
                 <label className="block text-[11px] font-medium text-zinc-400">
                   Mídia anexa (opcional)
                 </label>
-                <select
+                <ObsidianSelect
+                  compact
+                  ariaLabel="Tipo de mídia anexa"
                   value={String(data.mediaType || 'image')}
-                  onChange={(e) => onUpdateData('mediaType', e.target.value)}
-                  className="w-full rounded-lg border border-zinc-800 bg-[#111113] px-2.5 py-1.5 text-xs text-zinc-100"
-                >
-                  <option value="image">Imagem</option>
-                  <option value="video">Vídeo</option>
-                  <option value="ptt">Áudio</option>
-                  <option value="document">Documento (PDF)</option>
-                </select>
+                  onChange={(val) => onUpdateData('mediaType', val)}
+                  options={[
+                    { value: 'image', label: 'Imagem' },
+                    { value: 'video', label: 'Vídeo' },
+                    { value: 'ptt', label: 'Áudio' },
+                    { value: 'document', label: 'Documento (PDF)' },
+                  ]}
+                />
                 <MediaUploadField
                   kind={
                     data.mediaType === 'video' ||

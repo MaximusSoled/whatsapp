@@ -59,6 +59,7 @@ import {
   type IntegrationSummaryItem,
 } from '@/components/funnels/funnel-catalog';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
+import { ObsidianSelect } from '@/components/ui/ObsidianSelect';
 
 const nodeTypes = { custom: FunnelNodeCard };
 
@@ -855,22 +856,20 @@ export default function FunnelEditorPage() {
             </span>
           )}
 
-          <select
+          <ObsidianSelect
+            compact
+            ariaLabel="WhatsApp responsável por este funil"
             value={instanceId || ''}
-            onChange={(e) => {
+            onChange={(val) => {
               setIsDirty(true);
-              setInstanceId(e.target.value || null);
+              setInstanceId(val || null);
             }}
-            className="hidden max-w-[140px] rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-[11px] text-zinc-300 lg:block"
-            title="WhatsApp responsável por este funil"
-          >
-            <option value="">Qualquer WhatsApp</option>
-            {instances.map((inst) => (
-              <option key={inst.id} value={inst.id}>
-                {inst.name}
-              </option>
-            ))}
-          </select>
+            options={[
+              { value: '', label: 'Qualquer WhatsApp' },
+              ...instances.map((inst) => ({ value: inst.id, label: inst.name })),
+            ]}
+            className="hidden w-[156px] shrink-0 lg:block"
+          />
 
           <label className="hidden cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-[11px] text-zinc-300 sm:inline-flex">
             <input

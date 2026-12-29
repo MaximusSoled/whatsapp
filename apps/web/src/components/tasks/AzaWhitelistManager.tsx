@@ -12,6 +12,8 @@ import {
   Users,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
+import { ConfirmModal } from '@/components/ui/ConfirmModal';
+import { ObsidianSelect } from '@/components/ui/ObsidianSelect';
 
 export interface WhatsAppGroupOption {
   groupJid: string;
@@ -65,6 +67,7 @@ export function AzaWhitelistManager({
   const [manualJid, setManualJid] = useState('');
   const [manualAdAccount, setManualAdAccount] = useState('');
   const [manualCrm, setManualCrm] = useState<'' | 'Kinbox' | 'Rise Ops'>('');
+  const [pendingRemove, setPendingRemove] = useState<AzaClientConfig | null>(null);
 
   const loadWhitelist = useCallback(async () => {
     setLoading(true);
@@ -196,16 +199,20 @@ export function AzaWhitelistManager({
     }
   }
 
-  async function handleRemove(client: AzaClientConfig) {
-    if (!window.confirm(`Remover "${client.groupName}" da Lista Monitorada?`)) {
-      return;
-    }
+  function handleRemove(client: AzaClientConfig) {
+    setPendingRemove(client);
+  }
+
+  async function confirmRemove() {
+    if (!pendingRemove) return;
+    const client = pendingRemove;
     setBusyJid(client.groupJid);
     try {
       await apiFetch(`/api/aza-whitelist/${encodeURIComponent(client.groupJid)}`, {
         method: 'DELETE',
       });
       setClients((prev) => prev.filter((c) => c.groupJid !== client.groupJid));
+      setPendingRemove(null);
       onChanged?.();
       onFeedback({ type: 'ok', text: `"${client.groupName}" removido da Lista Monitorada.` });
     } catch (err) {
@@ -474,15 +481,17 @@ export function AzaWhitelistManager({
               placeholder="Meta Ads (act_... opcional)"
               className="rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none"
             />
-            <select
+            <ObsidianSelect
+              compact
+              ariaLabel="CRM do grupo"
               value={manualCrm}
-              onChange={(e) => setManualCrm(e.target.value as '' | 'Kinbox' | 'Rise Ops')}
-              className="rounded-lg border border-zinc-800 bg-[#09090b] px-3 py-1.5 text-xs text-zinc-100 focus:outline-none"
-            >
-              <option value="">Sem CRM</option>
-              <option value="Kinbox">Kinbox</option>
-              <option value="Rise Ops">Rise Ops</option>
-            </select>
+              onChange={(val) => setManualCrm(val as '' | 'Kinbox' | 'Rise Ops')}
+              options={[
+                { value: '', label: 'Sem CRM' },
+                { value: 'Kinbox', label: 'Kinbox' },
+                { value: 'Rise Ops', label: 'Rise Ops' },
+              ]}
+            />
             <button
               type="submit"
               disabled={busyJid === 'manual' || !manualName.trim() || !manualJid.trim()}
@@ -566,6 +575,18 @@ export function AzaWhitelistManager({
           ))}
         </div>
       )}
+      <ConfirmModal
+        open={Boolean(pendingRemove)}
+        title="Remover da Lista Monitorada?"
+        description={pendingRemove ? `Remover "${pendingRemove.groupName}" da Lista Monitorada?` : ''}
+        confirmLabel="Remover"
+        variant="danger"
+        loading={Boolean(pendingRemove && busyJid === pendingRemove.groupJid)}
+        onConfirm={() => void confirmRemove()}
+        onCancel={() => {
+          if (!busyJid) setPendingRemove(null);
+        }}
+      />
     </div>
   );
 }

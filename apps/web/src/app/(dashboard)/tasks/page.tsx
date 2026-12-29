@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import { AzaWhitelistManager } from '@/components/tasks/AzaWhitelistManager';
+import { ConfirmModal } from '@/components/ui/ConfirmModal';
 
 interface WhatsAppGroupOption {
   groupJid: string;
@@ -102,6 +103,8 @@ export default function TasksPage() {
   const [checkingMonitor, setCheckingMonitor] = useState(false);
   const [checkingTasks, setCheckingTasks] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const [deletingTask, setDeletingTask] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const [activeTab, setActiveTab] = useState<'followups' | 'aza' | 'whitelist'>('followups');
@@ -267,13 +270,21 @@ export default function TasksPage() {
     }
   }
 
-  async function handleDelete(id: string) {
-    if (!window.confirm('Deseja excluir esta tarefa de follow-up?')) return;
+  function handleDelete(id: string) {
+    setPendingDeleteId(id);
+  }
+
+  async function confirmDeleteTask() {
+    if (!pendingDeleteId) return;
+    setDeletingTask(true);
     try {
-      await apiFetch(`/api/followups/${id}`, { method: 'DELETE' });
+      await apiFetch(`/api/followups/${pendingDeleteId}`, { method: 'DELETE' });
+      setPendingDeleteId(null);
       await loadTasksAndGroups();
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Erro ao excluir tarefa.' });
+    } finally {
+      setDeletingTask(false);
     }
   }
 
@@ -956,6 +967,18 @@ export default function TasksPage() {
           </div>
         </div>
       )}
+      <ConfirmModal
+        open={Boolean(pendingDeleteId)}
+        title="Excluir tarefa?"
+        description="Deseja excluir esta tarefa de acompanhamento?"
+        confirmLabel="Excluir"
+        variant="danger"
+        loading={deletingTask}
+        onConfirm={() => void confirmDeleteTask()}
+        onCancel={() => {
+          if (!deletingTask) setPendingDeleteId(null);
+        }}
+      />
     </div>
   );
 }
