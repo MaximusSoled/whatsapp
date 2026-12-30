@@ -63,7 +63,7 @@ const saveFunnelSchema = z.object({
       ]),
       label: z.string().optional(),
       position: z.object({ x: z.number(), y: z.number() }),
-      data: z.record(z.unknown()),
+      data: z.record(z.string(), z.unknown()),
     }),
   ),
   edges: z.array(

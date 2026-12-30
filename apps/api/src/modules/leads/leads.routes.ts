@@ -31,7 +31,7 @@ const trackEventSchema = z
       .optional(),
     eventType: z.enum(PUBLIC_TRACK_EVENT_TYPES).default('page_view'),
     title: z.string().max(200).optional(),
-    metadata: z.record(z.unknown()).optional(),
+    metadata: z.record(z.string(), z.unknown()).optional(),
   })
   .passthrough();
 
@@ -52,7 +52,7 @@ const updateLeadSchema = z.object({
   email: z.string().email().max(254).or(z.literal('')).nullable().optional(),
   origin: z.string().max(80).optional(),
   tags: z.array(z.string().max(60)).max(50).optional(),
-  customFields: z.record(z.unknown()).optional(),
+  customFields: z.record(z.string(), z.unknown()).optional(),
   stage: crmStageEnum.optional(),
 });
 

@@ -33,7 +33,7 @@ const publicSubmitSchema = z.object({
   name: z.string().trim().min(1, 'Informe seu nome').max(120),
   phone: z.string().trim().min(8, 'Informe seu WhatsApp com DDD').max(32),
   email: z.string().trim().email('E-mail inválido').max(254).optional().or(z.literal('')),
-  answers: z.record(z.string().max(1000)).default({}),
+  answers: z.record(z.string(), z.string().max(1000)).default({}),
   utm: z
     .object({
       utmSource: z.string().max(120).optional(),
