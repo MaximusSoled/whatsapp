@@ -829,6 +829,7 @@ function CampaignCanvasInner() {
       {/* Reused Slide-Over Drawers */}
       <GroupIdentityDrawer
         open={identityOpen}
+        canvasOnly
         campaign={campaign}
         initialPhaseTag={identityOpts.phaseTag}
         initialSelectedGroupIds={identityOpts.groupIds}

@@ -10,6 +10,7 @@ interface ScheduleTimerModalProps {
   open: boolean;
   campaign: CampaignDetail;
   item: ScheduleItem | null;
+  createDefaults?: { scheduledFor?: string; phaseTag?: string } | null;
   onClose: () => void;
   onSaved: () => Promise<void>;
   onFeedback: (fb: { type: 'ok' | 'err'; text: string }) => void;
@@ -41,12 +42,14 @@ export function ScheduleTimerModal({
   open,
   campaign,
   item,
+  createDefaults,
   onClose,
   onSaved,
   onFeedback,
   onDuplicate,
   onDelete,
 }: ScheduleTimerModalProps) {
+  const isCreateMode = !item && Boolean(createDefaults);
   const [scheduleMode, setScheduleMode] = useState<'fixed' | 'relative'>('fixed');
   const [dateVal, setDateVal] = useState('');
   const [timeVal, setTimeVal] = useState('09:00');
@@ -60,7 +63,23 @@ export function ScheduleTimerModal({
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    if (!open || !item) return;
+    if (!open) return;
+    if (!item) {
+      const parsed = createDefaults?.scheduledFor ? new Date(createDefaults.scheduledFor) : null;
+      const d =
+        parsed && !Number.isNaN(parsed.getTime()) ? parsed : new Date(Date.now() + 60 * 60 * 1000);
+      setDateVal(toDateInput(d));
+      setTimeVal(toTimeInput(d));
+      setHasExpiresAt(false);
+      setExpiresAt('');
+      setScheduleMode('fixed');
+      setRelativeToId('');
+      setRelativeOffsetMin(15);
+      setRecurrenceRule('none');
+      setWeekdays(ALL_DAYS);
+      setTargetFilter('inherit');
+      return;
+    }
     const d = new Date(item.scheduledFor);
     setDateVal(toDateInput(d));
     setTimeVal(toTimeInput(d));
@@ -93,7 +112,7 @@ export function ScheduleTimerModal({
     setTargetFilter(
       tf === 'only_open' || tf === 'only_first' || tf === 'paused' ? tf : 'inherit',
     );
-  }, [open, item]);
+  }, [open, item, createDefaults]);
 
   useEffect(() => {
     if (!open) return;
@@ -105,9 +124,8 @@ export function ScheduleTimerModal({
   }, [open, onClose]);
 
   const parentCandidates = useMemo(() => {
-    if (!item) return [];
     return [...campaign.scheduledActions]
-      .filter((s) => s.id !== item.id)
+      .filter((s) => !item || s.id !== item.id)
       .sort((a, b) => new Date(a.scheduledFor).getTime() - new Date(b.scheduledFor).getTime())
       .map((s) => {
         const d = new Date(s.scheduledFor);
@@ -129,13 +147,15 @@ export function ScheduleTimerModal({
     return `${String(next.getDate()).padStart(2, '0')}/${String(next.getMonth() + 1).padStart(2, '0')}/${next.getFullYear()} às ${String(next.getHours()).padStart(2, '0')}:${String(next.getMinutes()).padStart(2, '0')}`;
   }, [scheduleMode, relativeToId, relativeOffsetMin, campaign.scheduledActions]);
 
-  if (!open || !item) return null;
+  if (!open || (!item && !isCreateMode)) return null;
 
-  const isHeld = item.payload?.disconnected === true || targetFilter === 'paused';
+  const isHeld = isCreateMode
+    ? false
+    : item?.payload?.disconnected === true || targetFilter === 'paused';
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
-    if (!item) return;
+    if (!item && !isCreateMode) return;
     if (scheduleMode === 'relative' && !relativeToId) {
       onFeedback({ type: 'err', text: 'Escolha o horário anterior para calcular o disparo.' });
       return;
@@ -158,23 +178,54 @@ export function ScheduleTimerModal({
         }
         nextExpiresAt = expDate.toISOString();
       }
-      await apiFetch(`/api/schedules/${item.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          ...(scheduleMode === 'fixed' ? { scheduledFor: parsedDate.toISOString() } : {}),
-          recurrenceRule,
-          payload: {
-            ...item.payload,
-            scheduleMode,
-            relativeToId: scheduleMode === 'relative' ? relativeToId : null,
-            relativeOffsetMin: Math.max(1, Math.min(10080, Number(relativeOffsetMin) || 15)),
-            weekdays: weekdays.length > 0 ? weekdays : ALL_DAYS,
-            targetFilter,
-            expiresAt: nextExpiresAt,
-          },
-        }),
-      });
-      onFeedback({ type: 'ok', text: 'Horário atualizado com sucesso.' });
+      if (isCreateMode) {
+        // Standalone Horário draft stays paused + disconnected until a message is attached
+        await apiFetch('/api/schedules', {
+          method: 'POST',
+          body: JSON.stringify({
+            campaignId: campaign.id,
+            actionType: 'send_message',
+            scheduledFor:
+              scheduleMode === 'fixed' ? parsedDate.toISOString() : undefined,
+            recurrenceRule,
+            payload: {
+              title: 'Horário programado',
+              phaseTag: createDefaults?.phaseTag || undefined,
+              messageType: 'text',
+              text: '',
+              scheduleMode,
+              relativeToId: scheduleMode === 'relative' ? relativeToId : null,
+              relativeOffsetMin: Math.max(1, Math.min(10080, Number(relativeOffsetMin) || 15)),
+              weekdays: weekdays.length > 0 ? weekdays : ALL_DAYS,
+              targetFilter: 'paused',
+              disconnected: true,
+              expiresAt: nextExpiresAt,
+            },
+          }),
+        });
+        onFeedback({
+          type: 'ok',
+          text: 'Horário criado! Clique com o botão direito nele → Editar para adicionar a mensagem.',
+        });
+      } else if (item) {
+        await apiFetch(`/api/schedules/${item.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            ...(scheduleMode === 'fixed' ? { scheduledFor: parsedDate.toISOString() } : {}),
+            recurrenceRule,
+            payload: {
+              ...item.payload,
+              scheduleMode,
+              relativeToId: scheduleMode === 'relative' ? relativeToId : null,
+              relativeOffsetMin: Math.max(1, Math.min(10080, Number(relativeOffsetMin) || 15)),
+              weekdays: weekdays.length > 0 ? weekdays : ALL_DAYS,
+              targetFilter,
+              expiresAt: nextExpiresAt,
+            },
+          }),
+        });
+        onFeedback({ type: 'ok', text: 'Horário atualizado com sucesso.' });
+      }
       await onSaved();
       onClose();
     } catch (err) {
@@ -204,24 +255,28 @@ export function ScheduleTimerModal({
           <div className="min-w-0">
             <p className="inline-flex items-center gap-1.5 text-[11px] font-medium text-sky-400">
               <AlarmClock className="h-3.5 w-3.5" />
-              Horário da etapa
+              {isCreateMode ? 'Novo horário' : 'Horário da etapa'}
             </p>
             <h2 className="mt-0.5 truncate text-base font-medium text-zinc-100">
-              {item.payload?.title || 'Configurar Horário'}
+              {isCreateMode
+                ? 'Programar horário separado'
+                : item?.payload?.title || 'Configurar Horário'}
             </h2>
           </div>
           <div className="flex shrink-0 items-center gap-1">
-            <button
-              type="button"
-              onClick={() => {
-                onDuplicate(item);
-                onClose();
-              }}
-              title="Duplicar (+1 dia)"
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-            >
-              <Copy className="h-3.5 w-3.5" />
-            </button>
+            {item && (
+              <button
+                type="button"
+                onClick={() => {
+                  onDuplicate(item);
+                  onClose();
+                }}
+                title="Duplicar (+1 dia)"
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+              >
+                <Copy className="h-3.5 w-3.5" />
+              </button>
+            )}
             <button
               type="button"
               onClick={onClose}
@@ -234,7 +289,11 @@ export function ScheduleTimerModal({
         </div>
 
         <div className="flex-1 space-y-3.5 overflow-y-auto px-5 pb-4">
-          {isHeld ? (
+          {isCreateMode ? (
+            <div className="rounded-xl border border-sky-500/25 bg-sky-500/10 px-3.5 py-2 text-[11px] text-sky-200">
+              Este card define <strong>apenas o horário</strong> (data, repetição e limite) e é salvo pausado até você adicionar ou ligar uma mensagem do WhatsApp.
+            </div>
+          ) : isHeld ? (
             <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-[11px] text-amber-200">
               <strong>Pausado:</strong>{' '}
               {targetFilter === 'paused'
@@ -453,23 +512,27 @@ export function ScheduleTimerModal({
         </div>
 
         <div className="flex shrink-0 items-center justify-between gap-2 border-t border-zinc-800/80 px-5 py-3">
-          <button
-            type="button"
-            onClick={() => {
-              onDelete(item);
-              onClose();
-            }}
-            className="inline-flex items-center gap-1 text-xs text-zinc-500 hover:text-rose-400"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            Excluir
-          </button>
+          {item ? (
+            <button
+              type="button"
+              onClick={() => {
+                onDelete(item);
+                onClose();
+              }}
+              className="inline-flex items-center gap-1 text-xs text-zinc-500 hover:text-rose-400"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Excluir
+            </button>
+          ) : (
+            <span className="text-[11px] text-zinc-500">Salvo pausado até ligar mensagem</span>
+          )}
           <button
             type="submit"
             disabled={saving}
             className="rounded-lg bg-emerald-600 px-5 py-2 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-50"
           >
-            {saving ? 'Salvando...' : 'SALVAR'}
+            {saving ? 'Salvando...' : isCreateMode ? 'CRIAR HORÁRIO' : 'SALVAR'}
           </button>
         </div>
       </form>

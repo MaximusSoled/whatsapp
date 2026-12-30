@@ -118,6 +118,10 @@ export function CampaignSchedulerTab({
   const [composerOpen, setComposerOpen] = useState(false);
   const [showCanvasPreview, setShowCanvasPreview] = useState(false);
   const [timerItem, setTimerItem] = useState<ScheduleItem | null>(null);
+  const [timerCreateDefaults, setTimerCreateDefaults] = useState<{
+    scheduledFor?: string;
+    phaseTag?: string;
+  } | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [title, setTitle] = useState('');
   const [phaseTag, setPhaseTag] = useState('');
@@ -466,10 +470,14 @@ export function CampaignSchedulerTab({
       mentionAll:
         actionType === 'send_message' && primary.type !== 'poll' ? primary.mentionAll : undefined,
       speed,
-      expiresAt:
-        (sendMode === 'schedule' || editingId) && hasExpiresAt && expiresAt
-          ? new Date(expiresAt).toISOString()
-          : null,
+      ...(canvasOnly && editingId
+        ? {}
+        : {
+            expiresAt:
+              (sendMode === 'schedule' || editingId) && hasExpiresAt && expiresAt
+                ? new Date(expiresAt).toISOString()
+                : null,
+          }),
       autoTrackLinks: actionType === 'send_message' ? autoTrackLinks : undefined,
       requirePhoneConfirm:
         actionType === 'send_message' && autoTrackLinks ? requirePhoneConfirm : undefined,
@@ -487,8 +495,12 @@ export function CampaignSchedulerTab({
           method: 'PATCH',
           body: JSON.stringify({
             actionType,
-            scheduledFor: new Date(scheduledFor).toISOString(),
-            recurrenceRule,
+            ...(canvasOnly
+              ? {}
+              : {
+                  scheduledFor: new Date(scheduledFor).toISOString(),
+                  recurrenceRule,
+                }),
             payload,
           }),
         });
@@ -499,18 +511,23 @@ export function CampaignSchedulerTab({
           body: JSON.stringify({
             campaignId: campaign.id,
             actionType,
-            sendNow: sendMode === 'now',
-            scheduledFor: sendMode === 'now' ? undefined : new Date(scheduledFor).toISOString(),
-            recurrenceRule: sendMode === 'now' ? 'none' : recurrenceRule,
+            sendNow: canvasOnly ? false : sendMode === 'now',
+            scheduledFor:
+              !canvasOnly && sendMode === 'now'
+                ? undefined
+                : new Date(scheduledFor).toISOString(),
+            recurrenceRule: !canvasOnly && sendMode === 'now' ? 'none' : recurrenceRule,
             payload,
           }),
         });
         onFeedback({
           type: 'ok',
           text:
-            sendMode === 'now'
+            !canvasOnly && sendMode === 'now'
               ? 'Disparo iniciado agora! Acompanhe o status na Linha do Tempo.'
-              : 'Ação agendada na Linha do Tempo!',
+              : canvasOnly
+                ? 'Mensagem salva! Ajuste data, hora e repetição no ícone Horário ao lado.'
+                : 'Ação agendada na Linha do Tempo!',
         });
       }
       setComposerOpen(false);
@@ -789,7 +806,13 @@ export function CampaignSchedulerTab({
           onDuplicateDay={(items, label) => void handleDuplicateDay(items, label)}
           onDelete={(item) => void handleScheduleAction(item.id, 'delete')}
           onQuickCreate={(kind, suggestedDateIso, suggestedPhaseTag) => {
-            if (kind === 'update_meta') {
+            if (kind === 'timer') {
+              setTimerItem(null);
+              setTimerCreateDefaults({
+                scheduledFor: suggestedDateIso,
+                phaseTag: suggestedPhaseTag,
+              });
+            } else if (kind === 'update_meta') {
               onOpenIdentityDrawer({
                 phaseTag: suggestedPhaseTag,
                 editing: null,
@@ -1010,7 +1033,13 @@ export function CampaignSchedulerTab({
             onDelete={(item) => void handleScheduleAction(item.id, 'delete')}
             onOpenFullScreen={onOpenFullScreen}
             onQuickCreate={(kind, suggestedDateIso, suggestedPhaseTag) => {
-              if (kind === 'update_meta') {
+              if (kind === 'timer') {
+                setTimerItem(null);
+                setTimerCreateDefaults({
+                  scheduledFor: suggestedDateIso,
+                  phaseTag: suggestedPhaseTag,
+                });
+              } else if (kind === 'update_meta') {
                 onOpenIdentityDrawer({
                   phaseTag: suggestedPhaseTag,
                   editing: null,
@@ -1641,10 +1670,14 @@ export function CampaignSchedulerTab({
       />
 
       <ScheduleTimerModal
-        open={Boolean(timerItem)}
+        open={Boolean(timerItem || timerCreateDefaults)}
         campaign={campaign}
         item={timerItem}
-        onClose={() => setTimerItem(null)}
+        createDefaults={timerCreateDefaults}
+        onClose={() => {
+          setTimerItem(null);
+          setTimerCreateDefaults(null);
+        }}
         onSaved={onUpdated}
         onFeedback={onFeedback}
         onDuplicate={(item) => void handleScheduleAction(item.id, 'duplicate_day')}

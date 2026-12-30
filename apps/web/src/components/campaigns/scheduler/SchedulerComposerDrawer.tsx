@@ -848,121 +848,144 @@ export function SchedulerComposerDrawer({
               )}
             </div>
 
-            {/* Timing (hidden while editing existing node in canvasOnly — use Horário modal) */}
-            <div
-              className={
-                canvasOnly && editingId ? 'hidden' : 'grid grid-cols-1 gap-3 sm:grid-cols-3'
-              }
-            >
-              <div>
-                <label className="mb-1 block text-[11px] text-zinc-400">Quando</label>
-                <div className="flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-xs">
-                  <button
-                    type="button"
-                    disabled={Boolean(editingId)}
-                    onClick={() => setSendMode('schedule')}
-                    className={`flex-1 rounded-md px-2 py-1.5 ${sendMode === 'schedule' ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400'}`}
-                  >
-                    Agendar
-                  </button>
-                  <button
-                    type="button"
-                    disabled={Boolean(editingId)}
-                    onClick={() => setSendMode('now')}
-                    className={`flex-1 rounded-md px-2 py-1.5 ${sendMode === 'now' ? 'bg-emerald-500/20 text-emerald-300' : 'text-zinc-400'}`}
-                  >
-                    Agora
-                  </button>
-                </div>
-              </div>
-              <div>
-                <label className="mb-1 block text-[11px] text-zinc-400">Ritmo de envio</label>
-                <ObsidianSelect
-                  compact
-                  ariaLabel="Ritmo de envio"
-                  value={speed}
-                  onChange={(v) => setSpeed(v as 'safe' | 'normal' | 'fast')}
-                  options={[
-                    { value: 'safe', label: 'Segura (4s–6,5s)' },
-                    { value: 'normal', label: 'Equilibrada (2s–3,5s)' },
-                    { value: 'fast', label: 'Rápida (1s–1,8s)' },
-                  ]}
-                />
-              </div>
-              {sendMode === 'schedule' && (
-                <div>
-                  <label className="mb-1 block text-[11px] text-zinc-400">Repetir</label>
+            {/* Timing: in canvasOnly scheduling is ALWAYS separated into the Horário card */}
+            {canvasOnly ? (
+              <div className="flex flex-col gap-3 rounded-xl border border-sky-500/25 bg-sky-500/5 p-3 sm:flex-row sm:items-center sm:justify-between">
+                <p className="text-[11px] leading-relaxed text-zinc-300">
+                  <strong className="text-sky-300">Horário separado:</strong>{' '}
+                  {editingId
+                    ? 'data, hora, repetição e limite ficam no ícone Horário ao lado.'
+                    : 'salve a mensagem aqui e ajuste data, hora e repetição no ícone Horário ao lado.'}
+                </p>
+                <div className="w-full shrink-0 sm:w-44">
+                  <label className="mb-1 block text-[10px] text-zinc-400">Ritmo de envio</label>
                   <ObsidianSelect
                     compact
-                    ariaLabel="Repetir"
-                    value={recurrenceRule}
-                    onChange={(v) =>
-                      setRecurrenceRule(v as 'none' | 'daily' | 'weekdays' | 'weekly')
-                    }
+                    ariaLabel="Ritmo de envio"
+                    value={speed}
+                    onChange={(v) => setSpeed(v as 'safe' | 'normal' | 'fast')}
                     options={[
-                      { value: 'none', label: 'Uma vez' },
-                      { value: 'daily', label: 'Todo dia' },
-                      { value: 'weekdays', label: 'Seg–Sex' },
-                      { value: 'weekly', label: 'Semanal' },
+                      { value: 'safe', label: 'Segura (4s–6,5s)' },
+                      { value: 'normal', label: 'Equilibrada (2s–3,5s)' },
+                      { value: 'fast', label: 'Rápida (1s–1,8s)' },
                     ]}
                   />
                 </div>
-              )}
-            </div>
-
-            {(sendMode === 'schedule' || editingId) && !(canvasOnly && editingId) && (
-              <div className="space-y-3">
-                <div>
-                  <label className="mb-1 block text-[11px] text-zinc-400">Data e hora</label>
-                  <input
-                    type="datetime-local"
-                    required
-                    value={scheduledFor}
-                    onChange={(e) => setScheduledFor(e.target.value)}
-                    className="w-full rounded-lg border border-zinc-800 bg-[#111114] px-3 py-2 text-xs text-zinc-100"
-                  />
-                </div>
-
-                <div className="rounded-xl border border-zinc-800/80 bg-[#111114] p-3">
-                  <label className="flex cursor-pointer items-center justify-between gap-2 text-xs text-zinc-200">
-                    <span className="inline-flex items-center gap-1.5 font-medium">
-                      <Clock className="h-3.5 w-3.5 text-amber-400" />
-                      Data e hora limite (não enviar se atrasar)
-                    </span>
-                    <input
-                      type="checkbox"
-                      checked={hasExpiresAt}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        setHasExpiresAt(checked);
-                        if (checked && !expiresAt) {
-                          const base = new Date(scheduledFor);
-                          const fallback = Number.isNaN(base.getTime())
-                            ? new Date(Date.now() + 90 * 60 * 1000)
-                            : new Date(base.getTime() + 30 * 60 * 1000);
-                          setExpiresAt(toLocalDatetimeInput(fallback));
-                        }
-                      }}
-                      className="h-4 w-4 accent-amber-500"
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block text-[11px] text-zinc-400">Quando</label>
+                    <div className="flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-xs">
+                      <button
+                        type="button"
+                        disabled={Boolean(editingId)}
+                        onClick={() => setSendMode('schedule')}
+                        className={`flex-1 rounded-md px-2 py-1.5 ${sendMode === 'schedule' ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400'}`}
+                      >
+                        Agendar
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(editingId)}
+                        onClick={() => setSendMode('now')}
+                        className={`flex-1 rounded-md px-2 py-1.5 ${sendMode === 'now' ? 'bg-emerald-500/20 text-emerald-300' : 'text-zinc-400'}`}
+                      >
+                        Agora
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-zinc-400">Ritmo de envio</label>
+                    <ObsidianSelect
+                      compact
+                      ariaLabel="Ritmo de envio"
+                      value={speed}
+                      onChange={(v) => setSpeed(v as 'safe' | 'normal' | 'fast')}
+                      options={[
+                        { value: 'safe', label: 'Segura (4s–6,5s)' },
+                        { value: 'normal', label: 'Equilibrada (2s–3,5s)' },
+                        { value: 'fast', label: 'Rápida (1s–1,8s)' },
+                      ]}
                     />
-                  </label>
-                  {hasExpiresAt && (
-                    <div className="mt-2.5 space-y-1.5">
-                      <input
-                        type="datetime-local"
-                        required
-                        value={expiresAt}
-                        onChange={(e) => setExpiresAt(e.target.value)}
-                        className="w-full rounded-lg border border-amber-500/30 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-amber-500/60 focus:outline-none"
+                  </div>
+                  {sendMode === 'schedule' && (
+                    <div>
+                      <label className="mb-1 block text-[11px] text-zinc-400">Repetir</label>
+                      <ObsidianSelect
+                        compact
+                        ariaLabel="Repetir"
+                        value={recurrenceRule}
+                        onChange={(v) =>
+                          setRecurrenceRule(v as 'none' | 'daily' | 'weekdays' | 'weekly')
+                        }
+                        options={[
+                          { value: 'none', label: 'Uma vez' },
+                          { value: 'daily', label: 'Todo dia' },
+                          { value: 'weekdays', label: 'Seg–Sex' },
+                          { value: 'weekly', label: 'Semanal' },
+                        ]}
                       />
-                      <p className="text-[10px] text-zinc-500">
-                        Se o envio atrasar além deste horário, marca como expirado em vez de
-                        disparar fora da hora.
-                      </p>
                     </div>
                   )}
                 </div>
-              </div>
+
+                {(sendMode === 'schedule' || editingId) && (
+                  <div className="space-y-3">
+                    <div>
+                      <label className="mb-1 block text-[11px] text-zinc-400">Data e hora</label>
+                      <input
+                        type="datetime-local"
+                        required
+                        value={scheduledFor}
+                        onChange={(e) => setScheduledFor(e.target.value)}
+                        className="w-full rounded-lg border border-zinc-800 bg-[#111114] px-3 py-2 text-xs text-zinc-100"
+                      />
+                    </div>
+
+                    <div className="rounded-xl border border-zinc-800/80 bg-[#111114] p-3">
+                      <label className="flex cursor-pointer items-center justify-between gap-2 text-xs text-zinc-200">
+                        <span className="inline-flex items-center gap-1.5 font-medium">
+                          <Clock className="h-3.5 w-3.5 text-amber-400" />
+                          Data e hora limite (não enviar se atrasar)
+                        </span>
+                        <input
+                          type="checkbox"
+                          checked={hasExpiresAt}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setHasExpiresAt(checked);
+                            if (checked && !expiresAt) {
+                              const base = new Date(scheduledFor);
+                              const fallback = Number.isNaN(base.getTime())
+                                ? new Date(Date.now() + 90 * 60 * 1000)
+                                : new Date(base.getTime() + 30 * 60 * 1000);
+                              setExpiresAt(toLocalDatetimeInput(fallback));
+                            }
+                          }}
+                          className="h-4 w-4 accent-amber-500"
+                        />
+                      </label>
+                      {hasExpiresAt && (
+                        <div className="mt-2.5 space-y-1.5">
+                          <input
+                            type="datetime-local"
+                            required
+                            value={expiresAt}
+                            onChange={(e) => setExpiresAt(e.target.value)}
+                            className="w-full rounded-lg border border-amber-500/30 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-amber-500/60 focus:outline-none"
+                          />
+                          <p className="text-[10px] text-zinc-500">
+                            Se o envio atrasar além deste horário, marca como expirado em vez de
+                            disparar fora da hora.
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </>
             )}
           </div>
 
@@ -1020,9 +1043,11 @@ export function SchedulerComposerDrawer({
               ? 'Enviando...'
               : editingId
                 ? 'Salvar Alterações'
-                : sendMode === 'now'
-                  ? 'Disparar Agora'
-                  : 'Agendar na Linha do Tempo'}
+                : canvasOnly
+                  ? 'Salvar mensagem'
+                  : sendMode === 'now'
+                    ? 'Disparar Agora'
+                    : 'Agendar na Linha do Tempo'}
           </button>
         </div>
       </div>

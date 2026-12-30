@@ -24,7 +24,7 @@ import {
 import { apiFetch } from '@/lib/api';
 import type { CampaignDetail, ScheduleItem } from './types';
 
-type QuickDropKind = 'send_message' | 'update_meta' | 'open_group' | 'close_group';
+type QuickDropKind = 'send_message' | 'update_meta' | 'open_group' | 'close_group' | 'timer';
 
 interface CampaignFlowCanvasProps {
   campaign: CampaignDetail;
@@ -148,6 +148,23 @@ function isMentionAll(item: ScheduleItem): boolean {
 
 function getBlockCount(item: ScheduleItem): number {
   return Array.isArray(item.payload?.blocks) ? item.payload.blocks.length : 0;
+}
+
+function isStandaloneTimerDraft(item: ScheduleItem): boolean {
+  if (item.actionType !== 'send_message') return false;
+  const p = item.payload;
+  const hasText = Boolean(p?.text?.trim());
+  const hasFile = Boolean(p?.fileUrl?.trim());
+  const hasBlocks =
+    Array.isArray(p?.blocks) &&
+    p.blocks.some((b) => Boolean(b.text?.trim() || b.fileUrl?.trim() || b.choices?.length));
+  return (
+    !hasText &&
+    !hasFile &&
+    !hasBlocks &&
+    p?.disconnected === true &&
+    p?.targetFilter === 'paused'
+  );
 }
 
 function getDayShortLabel(day: DayGroup, rowIdx: number): string {
@@ -531,22 +548,26 @@ export function CampaignFlowCanvas({
         }
       }
       day.items.forEach((item, idx) => {
-        const pairId = `def_timer_${item.id}__action_${item.id}`;
-        if (!removed.has(pairId)) {
-          list.push({
-            id: pairId,
-            from: `timer_${item.id}`,
-            to: `action_${item.id}`,
-            isDefault: true,
-          });
+        const timerOnly = isStandaloneTimerDraft(item);
+        if (!timerOnly) {
+          const pairId = `def_timer_${item.id}__action_${item.id}`;
+          if (!removed.has(pairId)) {
+            list.push({
+              id: pairId,
+              from: `timer_${item.id}`,
+              to: `action_${item.id}`,
+              isDefault: true,
+            });
+          }
         }
         const next = day.items[idx + 1];
         if (next) {
-          const chainId = `def_action_${item.id}__timer_${next.id}`;
+          const fromNode = timerOnly ? `timer_${item.id}` : `action_${item.id}`;
+          const chainId = `def_${fromNode}__timer_${next.id}`;
           if (!removed.has(chainId)) {
             list.push({
               id: chainId,
-              from: `action_${item.id}`,
+              from: fromNode,
               to: `timer_${next.id}`,
               isDefault: true,
             });
@@ -559,7 +580,9 @@ export function CampaignFlowCanvas({
     for (const day of dayGroups) {
       for (const item of day.items) {
         validIds.add(`timer_${item.id}`);
-        validIds.add(`action_${item.id}`);
+        if (!isStandaloneTimerDraft(item)) {
+          validIds.add(`action_${item.id}`);
+        }
       }
     }
 
@@ -909,9 +932,8 @@ export function CampaignFlowCanvas({
                 : null;
             const fallbackDate = new Date(Date.now() + 3600_000).toISOString();
             const fallbackPhase = phaseFilterRef.current !== 'all' ? phaseFilterRef.current : undefined;
-            const resolvedKind: QuickDropKind = rd.kind === 'timer' ? 'send_message' : rd.kind;
             onQuickCreateRef.current(
-              resolvedKind,
+              rd.kind,
               target?.suggestedDateIso || fallbackDate,
               target?.suggestedPhaseTag || fallbackPhase,
             );
@@ -1540,6 +1562,7 @@ export function CampaignFlowCanvas({
             day.items.map((item) => {
               const timerId = `timer_${item.id}`;
               const actionId = `action_${item.id}`;
+              const timerOnly = isStandaloneTimerDraft(item);
               const tp = getPos(timerId);
               const ap = getPos(actionId);
               const isPausedFilter = item.payload?.targetFilter === 'paused';
@@ -1682,9 +1705,13 @@ export function CampaignFlowCanvas({
                     <p className="mt-0.5 max-w-[186px] truncate whitespace-nowrap font-mono text-[10px] leading-tight text-zinc-400">
                       {formatRecurrenceLabel(item.recurrenceRule)}
                     </p>
-                    {item.status === 'done' && (
+                    {timerOnly ? (
+                      <p className="mt-0.5 text-[9.5px] font-medium text-sky-400">
+                        Sem mensagem ainda
+                      </p>
+                    ) : item.status === 'done' ? (
                       <p className="mt-0.5 text-[9px] text-zinc-500">Já enviado</p>
-                    )}
+                    ) : null}
                     {!isFar && (
                       <div
                         className="mt-1.5 inline-flex items-center overflow-hidden rounded font-mono text-[10px] font-semibold"
@@ -1710,6 +1737,7 @@ export function CampaignFlowCanvas({
                   </div>
 
                   {/* ACTION NODE (WhatsApp / Abrir grupo / Fechar grupo / Editar grupos) */}
+                  {!timerOnly && (
                   <div
                     data-flow-node="true"
                     style={{ position: 'absolute', left: ap.x, top: ap.y, width: NODE_W }}
@@ -1841,6 +1869,7 @@ export function CampaignFlowCanvas({
                       </div>
                     )}
                   </div>
+                  )}
                 </div>
               );
             }),
