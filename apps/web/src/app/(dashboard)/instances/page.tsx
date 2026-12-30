@@ -270,7 +270,7 @@ export default function InstancesPage() {
             config_id: cfg.configId,
             response_type: 'code',
             override_default_response_type: true,
-            extras: { setup: {}, featureType: '', sessionInfoVersion: '2' },
+            extras: { setup: {}, sessionInfoVersion: '3' },
           },
         );
       });
