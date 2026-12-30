@@ -319,7 +319,7 @@ export function wouldCreateRelativeCycle(
  * `removedDefaultEdges`, and `customEdges`.
  */
 export function computeDisconnectedActionIds(params: {
-  actions: Array<{ id: string; scheduledFor: Date }>;
+  actions: Array<{ id: string; scheduledFor: Date; standaloneAction?: boolean }>;
   removedDefaultEdges: string[];
   customEdges: Array<{ from: string; to: string }>;
 }): Set<string> {
@@ -327,8 +327,9 @@ export function computeDisconnectedActionIds(params: {
   const removed = new Set(removedDefaultEdges);
 
   const sorted = [...actions].sort((a, b) => a.scheduledFor.getTime() - b.scheduledFor.getTime());
-  const byDay = new Map<string, Array<{ id: string; scheduledFor: Date }>>();
+  const byDay = new Map<string, Array<{ id: string; scheduledFor: Date; standaloneAction?: boolean }>>();
   for (const act of sorted) {
+    if (act.standaloneAction) continue;
     const brt = new Date(act.scheduledFor.getTime() - 3 * 60 * 60 * 1000);
     const key = `${brt.getUTCFullYear()}-${String(brt.getUTCMonth() + 1).padStart(2, '0')}-${String(brt.getUTCDate()).padStart(2, '0')}`;
     const list = byDay.get(key) || [];

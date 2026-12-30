@@ -79,6 +79,7 @@ const schedulePayloadSchema = z.object({
   weekdays: z.array(z.number().int().min(0).max(6)).max(7).optional(),
   targetFilter: z.enum(['inherit', 'only_open', 'only_first', 'paused']).optional(),
   disconnected: z.boolean().optional(),
+  standaloneAction: z.boolean().optional(),
   abTestEnabled: z.boolean().optional(),
   abVariantBText: z.string().max(4000).optional(),
 });

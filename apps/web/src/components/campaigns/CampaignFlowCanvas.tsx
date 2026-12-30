@@ -167,6 +167,10 @@ function isStandaloneTimerDraft(item: ScheduleItem): boolean {
   );
 }
 
+function isStandaloneActionDraft(item: ScheduleItem): boolean {
+  return item.payload?.standaloneAction === true;
+}
+
 function getDayShortLabel(day: DayGroup, rowIdx: number): string {
   const rawTitle = day.items[0]?.payload?.title?.trim() || '';
   const cleaned = rawTitle
@@ -496,9 +500,17 @@ export function CampaignFlowCanvas({
       const rowY = 76 + rowIdx * 205;
       let xCursor = 295;
       day.items.forEach((item) => {
-        map[`timer_${item.id}`] = { x: xCursor, y: rowY };
-        map[`action_${item.id}`] = { x: xCursor + 225, y: rowY };
-        xCursor += 455;
+        if (isStandaloneTimerDraft(item)) {
+          map[`timer_${item.id}`] = { x: xCursor, y: rowY };
+          xCursor += 230;
+        } else if (isStandaloneActionDraft(item)) {
+          map[`action_${item.id}`] = { x: xCursor, y: rowY };
+          xCursor += 230;
+        } else {
+          map[`timer_${item.id}`] = { x: xCursor, y: rowY };
+          map[`action_${item.id}`] = { x: xCursor + 225, y: rowY };
+          xCursor += 455;
+        }
       });
     });
     return map;
@@ -541,14 +553,15 @@ export function CampaignFlowCanvas({
     const list: Array<{ id: string; from: string; to: string; isDefault: boolean }> = [];
 
     for (const day of dayGroups) {
-      const first = day.items[0];
+      const chainableItems = day.items.filter((it) => !isStandaloneActionDraft(it));
+      const first = chainableItems[0];
       if (first) {
         const edgeId = `def_camp__timer_${first.id}`;
         if (!removed.has(edgeId)) {
           list.push({ id: edgeId, from: 'campaign', to: `timer_${first.id}`, isDefault: true });
         }
       }
-      day.items.forEach((item, idx) => {
+      chainableItems.forEach((item, idx) => {
         const timerOnly = isStandaloneTimerDraft(item);
         if (!timerOnly) {
           const pairId = `def_timer_${item.id}__action_${item.id}`;
@@ -561,7 +574,7 @@ export function CampaignFlowCanvas({
             });
           }
         }
-        const next = day.items[idx + 1];
+        const next = chainableItems[idx + 1];
         if (next) {
           const fromNode = timerOnly ? `timer_${item.id}` : `action_${item.id}`;
           const chainId = `def_${fromNode}__timer_${next.id}`;
@@ -580,10 +593,10 @@ export function CampaignFlowCanvas({
     const validIds = new Set<string>(['campaign']);
     for (const day of dayGroups) {
       for (const item of day.items) {
-        validIds.add(`timer_${item.id}`);
-        if (!isStandaloneTimerDraft(item)) {
-          validIds.add(`action_${item.id}`);
-        }
+        const timerOnly = isStandaloneTimerDraft(item);
+        const actionOnly = isStandaloneActionDraft(item);
+        if (!actionOnly) validIds.add(`timer_${item.id}`);
+        if (!timerOnly) validIds.add(`action_${item.id}`);
       }
     }
 
@@ -1050,14 +1063,63 @@ export function CampaignFlowCanvas({
         { id: `ce_${Date.now().toString(36)}`, from: fromId, to: toId },
       ]);
     }
+    // Honest backend sync (NO-07): connecting a Horário node to a standalone action copies real schedule & unpauses
+    if (fromId.startsWith('timer_') && toId.startsWith('action_')) {
+      const timerItem = schedules.find((s) => s.id === fromId.slice(6));
+      const actionItem = schedules.find((s) => s.id === toId.slice(7));
+      if (timerItem && actionItem && isStandaloneActionDraft(actionItem) && actionItem.status === 'pending') {
+        const nextPayload = {
+          ...actionItem.payload,
+          standaloneAction: true,
+          disconnected: false,
+          targetFilter: 'inherit' as const,
+          expiresAt: timerItem.payload?.expiresAt ?? null,
+        };
+        void apiFetch(`/api/schedules/${actionItem.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            scheduledFor: timerItem.scheduledFor,
+            recurrenceRule: timerItem.recurrenceRule || 'none',
+            payload: nextPayload,
+          }),
+        })
+          .then(() => onSynced?.())
+          .catch(() => {});
+      }
+    }
   };
 
   const handleDisconnect = (edgeId: string, isDefault: boolean) => {
+    const edge = visibleEdges.find((e) => e.id === edgeId);
     pushUndo();
     if (isDefault) {
       setRemovedDefaultEdges((prev) => (prev.includes(edgeId) ? prev : [...prev, edgeId]));
     } else {
       setCustomEdges((prev) => prev.filter((e) => e.id !== edgeId));
+    }
+    // Honest backend sync (NO-07): disconnecting Horário from a standalone action pauses it immediately
+    if (edge && edge.from.startsWith('timer_') && edge.to.startsWith('action_')) {
+      const actionItem = schedules.find((s) => s.id === edge.to.slice(7));
+      if (actionItem && isStandaloneActionDraft(actionItem) && actionItem.status === 'pending') {
+        const stillHasTimer = visibleEdges.some(
+          (e) => e.id !== edgeId && e.to === edge.to && e.from.startsWith('timer_'),
+        );
+        if (!stillHasTimer) {
+          void apiFetch(`/api/schedules/${actionItem.id}`, {
+            method: 'PATCH',
+            body: JSON.stringify({
+              payload: {
+                ...actionItem.payload,
+                standaloneAction: true,
+                disconnected: true,
+                targetFilter: 'paused' as const,
+              },
+            }),
+          })
+            .then(() => onSynced?.())
+            .catch(() => {});
+        }
+      }
     }
   };
 
@@ -1579,6 +1641,7 @@ export function CampaignFlowCanvas({
               const timerId = `timer_${item.id}`;
               const actionId = `action_${item.id}`;
               const timerOnly = isStandaloneTimerDraft(item);
+              const actionOnly = isStandaloneActionDraft(item);
               const tp = getPos(timerId);
               const ap = getPos(actionId);
               const isPausedFilter = item.payload?.targetFilter === 'paused';
@@ -1625,6 +1688,7 @@ export function CampaignFlowCanvas({
               return (
                 <div key={`pair_${item.id}`}>
                   {/* HORÁRIO NODE */}
+                  {!actionOnly && (
                   <div
                     data-flow-node="true"
                     style={{ position: 'absolute', left: tp.x, top: tp.y, width: NODE_W }}
@@ -1751,6 +1815,7 @@ export function CampaignFlowCanvas({
                       </div>
                     )}
                   </div>
+                  )}
 
                   {/* ACTION NODE (WhatsApp / Abrir grupo / Fechar grupo / Editar grupos) */}
                   {!timerOnly && (
@@ -1856,11 +1921,13 @@ export function CampaignFlowCanvas({
                         isDimAction ? 'text-amber-400' : 'text-zinc-400'
                       }`}
                     >
-                      {isPausedFilter
-                        ? '⏸ Pausado'
-                        : isDimAction
-                          ? '⚠ Conecte a um horário'
-                          : `◷ ${formatDateTimeShort(item.scheduledFor)}`}
+                      {actionOnly && isDimAction
+                        ? 'Sem horário'
+                        : isPausedFilter
+                          ? '⏸ Pausado'
+                          : isDimAction
+                            ? '⚠ Conecte a um horário'
+                            : `◷ ${formatDateTimeShort(item.scheduledFor)}`}
                     </p>
                     {!isFar && (
                       <div

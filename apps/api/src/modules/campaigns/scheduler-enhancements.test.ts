@@ -364,4 +364,20 @@ describe('wouldCreateRelativeCycle & computeDisconnectedActionIds', () => {
     });
     assert.equal(recon.size, 0);
   });
+
+  it('keeps standaloneAction disconnected until explicitly linked via customEdge', () => {
+    const actions = [
+      { id: 't1', scheduledFor: new Date('2027-01-05T12:00:00.000Z') },
+      { id: 'a_solo', scheduledFor: new Date('2027-01-05T15:00:00.000Z'), standaloneAction: true },
+    ];
+    const disc = computeDisconnectedActionIds({ actions, removedDefaultEdges: [], customEdges: [] });
+    assert.deepEqual(Array.from(disc), ['a_solo']);
+
+    const linked = computeDisconnectedActionIds({
+      actions,
+      removedDefaultEdges: [],
+      customEdges: [{ from: 'timer_t1', to: 'action_a_solo' }],
+    });
+    assert.equal(linked.size, 0);
+  });
 });

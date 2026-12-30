@@ -147,6 +147,7 @@ export interface SchedulePayload {
   weekdays?: number[];
   targetFilter?: 'inherit' | 'only_open' | 'only_first' | 'paused';
   disconnected?: boolean;
+  standaloneAction?: boolean;
   blocks?: ScheduleBlock[];
   abTestEnabled?: boolean;
   abVariantBText?: string;

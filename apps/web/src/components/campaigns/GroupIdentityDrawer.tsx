@@ -378,9 +378,25 @@ export function GroupIdentityDrawer({
     };
     const payload =
       canvasOnly && editingSchedule
-        ? basePayload
+        ? {
+            ...basePayload,
+            ...(editingSchedule.payload?.standaloneAction ? { standaloneAction: true } : {}),
+            ...(editingSchedule.payload?.disconnected !== undefined
+              ? { disconnected: editingSchedule.payload.disconnected }
+              : {}),
+            ...(editingSchedule.payload?.targetFilter
+              ? { targetFilter: editingSchedule.payload.targetFilter }
+              : {}),
+          }
         : {
             ...basePayload,
+            ...(canvasOnly
+              ? {
+                  standaloneAction: true,
+                  disconnected: true,
+                  targetFilter: 'paused' as const,
+                }
+              : {}),
             expiresAt:
               (sendMode === 'schedule' || editingSchedule) && hasExpiresAt && expiresAt
                 ? new Date(expiresAt).toISOString()
@@ -425,7 +441,7 @@ export function GroupIdentityDrawer({
             !canvasOnly && sendMode === 'now'
               ? 'Identidade dos grupos enviada para atualização agora! Acompanhe o relatório na Linha do Tempo.'
               : canvasOnly
-                ? 'Edição de grupos salva! Ajuste data e hora no ícone Horário ao lado.'
+                ? 'Edição de grupos salva! Arraste um ícone Horário e conecte para agendar.'
                 : 'Virada de fase agendada na Linha do Tempo!',
         });
       }

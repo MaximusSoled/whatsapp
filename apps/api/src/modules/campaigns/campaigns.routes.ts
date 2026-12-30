@@ -1653,7 +1653,15 @@ export async function campaignsRoutes(app: FastifyInstance) {
 
     // Sync real payload.disconnected flag strictly on pending actions + BullMQ queue (NO-07/NO-09)
     const disconnectedIds = computeDisconnectedActionIds({
-      actions: existing.scheduledActions.map((a) => ({ id: a.id, scheduledFor: a.scheduledFor })),
+      actions: existing.scheduledActions.map((a) => {
+        const p =
+          a.payload && typeof a.payload === 'object' ? (a.payload as Record<string, unknown>) : {};
+        return {
+          id: a.id,
+          scheduledFor: a.scheduledFor,
+          standaloneAction: p.standaloneAction === true,
+        };
+      }),
       removedDefaultEdges: parsed.data.removedDefaultEdges,
       customEdges: parsed.data.customEdges,
     });

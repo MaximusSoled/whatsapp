@@ -470,6 +470,24 @@ export function CampaignSchedulerTab({
       mentionAll:
         actionType === 'send_message' && primary.type !== 'poll' ? primary.mentionAll : undefined,
       speed,
+      ...(canvasOnly && !editingId
+        ? {
+            standaloneAction: true,
+            disconnected: true,
+            targetFilter: 'paused' as const,
+          }
+        : {}),
+      ...(canvasOnly && editingId
+        ? {
+            ...(editingItem?.payload?.standaloneAction ? { standaloneAction: true } : {}),
+            ...(editingItem?.payload?.disconnected !== undefined
+              ? { disconnected: editingItem.payload.disconnected }
+              : {}),
+            ...(editingItem?.payload?.targetFilter
+              ? { targetFilter: editingItem.payload.targetFilter }
+              : {}),
+          }
+        : {}),
       ...(canvasOnly && editingId
         ? {}
         : {
