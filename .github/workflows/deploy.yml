@@ -4,12 +4,40 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
   workflow_dispatch:
+
+concurrency:
+  group: deploy-hostinger-vps
+  cancel-in-progress: false
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
+      - name: Wait for VPS SSH port 22
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+        run: |
+          if [ -z "${VPS_HOST:-}" ]; then
+            echo "VPS_HOST secret is empty." >&2
+            exit 1
+          fi
+          for attempt in 1 2 3 4 5 6; do
+            if (command -v nc >/dev/null 2>&1 && nc -z -w 10 "$VPS_HOST" 22 >/dev/null 2>&1) || \
+               (! command -v nc >/dev/null 2>&1 && timeout 10 bash -c 'exec 3<>/dev/tcp/"$1"/22' _ "$VPS_HOST" >/dev/null 2>&1); then
+              echo "VPS SSH port 22 reachable (attempt ${attempt}/6)."
+              exit 0
+            fi
+            wait_sec=$((attempt * 5 + 5))
+            echo "VPS SSH port 22 unreachable (attempt ${attempt}/6). Retrying in ${wait_sec}s..."
+            sleep "$wait_sec"
+          done
+          echo "VPS SSH port 22 remained unreachable after 6 attempts." >&2
+          exit 1
+
       - name: Deploy via SSH to Hostinger VPS
         uses: appleboy/ssh-action@v1.0.3
         env:
@@ -30,6 +58,8 @@ jobs:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           password: ${{ secrets.VPS_PASSWORD }}
+          timeout: 60s
+          command_timeout: 15m
           envs: EXTERNAL_API_KEY,META_ACCESS_TOKEN,META_APP_ID,META_CONFIG_ID,META_APP_SECRET,META_VERIFY_TOKEN,GROQ_API_KEY,KINBOX_JUNDIAI_API_KEY,KINBOX_PORTO_VELHO_API_KEY,KINBOX_SALVADOR_API_KEY,RISE_SARA_RENATA_API_KEY,RISE_GIOVANNA_AKL_API_KEY,RISE_JULIANA_MENDES_API_KEY
           script: |
             set -e
