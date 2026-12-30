@@ -14,166 +14,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  deploy_1:
+    name: Deploy attempt 1
+    uses: ./.github/workflows/_deploy-once.yml
+    secrets: inherit
+
+  deploy_2:
+    name: Deploy attempt 2 (failover runner)
+    needs: deploy_1
+    if: needs.deploy_1.result == 'success' && needs.deploy_1.outputs.deployed != 'true'
+    uses: ./.github/workflows/_deploy-once.yml
+    secrets: inherit
+
+  deploy_3:
+    name: Deploy attempt 3 (failover runner)
+    needs: [deploy_1, deploy_2]
+    if: needs.deploy_2.result == 'success' && needs.deploy_2.outputs.deployed != 'true'
+    uses: ./.github/workflows/_deploy-once.yml
+    secrets: inherit
+
+  verify_deployed:
+    name: Verify deploy succeeded
+    needs: [deploy_1, deploy_2, deploy_3]
+    if: always() && !cancelled() && needs.deploy_3.result == 'success' && needs.deploy_3.outputs.deployed != 'true'
     runs-on: ubuntu-latest
     steps:
-      - name: Wait for VPS SSH port 22
-        env:
-          VPS_HOST: ${{ secrets.VPS_HOST }}
+      - name: Fail when all 3 runners were blocked
         run: |
-          if [ -z "${VPS_HOST:-}" ]; then
-            echo "VPS_HOST secret is empty." >&2
-            exit 1
-          fi
-          for attempt in 1 2 3 4 5 6; do
-            if (command -v nc >/dev/null 2>&1 && nc -z -w 10 "$VPS_HOST" 22 >/dev/null 2>&1) || \
-               (! command -v nc >/dev/null 2>&1 && timeout 10 bash -c 'exec 3<>/dev/tcp/"$1"/22' _ "$VPS_HOST" >/dev/null 2>&1); then
-              echo "VPS SSH port 22 reachable (attempt ${attempt}/6)."
-              exit 0
-            fi
-            wait_sec=$((attempt * 5 + 5))
-            echo "VPS SSH port 22 unreachable (attempt ${attempt}/6). Retrying in ${wait_sec}s..."
-            sleep "$wait_sec"
-          done
-          echo "VPS SSH port 22 remained unreachable after 6 attempts." >&2
+          echo "VPS SSH port 22 was unreachable from 3 distinct GitHub Actions runners." >&2
           exit 1
-
-      - name: Deploy via SSH to Hostinger VPS
-        uses: appleboy/ssh-action@v1.0.3
-        env:
-          EXTERNAL_API_KEY: ${{ secrets.EXTERNAL_API_KEY }}
-          META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
-          META_APP_ID: ${{ secrets.META_APP_ID }}
-          META_CONFIG_ID: ${{ secrets.META_CONFIG_ID }}
-          META_APP_SECRET: ${{ secrets.META_APP_SECRET }}
-          META_VERIFY_TOKEN: ${{ secrets.META_VERIFY_TOKEN }}
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          KINBOX_JUNDIAI_API_KEY: ${{ secrets.KINBOX_JUNDIAI_API_KEY }}
-          KINBOX_PORTO_VELHO_API_KEY: ${{ secrets.KINBOX_PORTO_VELHO_API_KEY }}
-          KINBOX_SALVADOR_API_KEY: ${{ secrets.KINBOX_SALVADOR_API_KEY }}
-          RISE_SARA_RENATA_API_KEY: ${{ secrets.RISE_SARA_RENATA_API_KEY }}
-          RISE_GIOVANNA_AKL_API_KEY: ${{ secrets.RISE_GIOVANNA_AKL_API_KEY }}
-          RISE_JULIANA_MENDES_API_KEY: ${{ secrets.RISE_JULIANA_MENDES_API_KEY }}
-        with:
-          host: ${{ secrets.VPS_HOST }}
-          username: ${{ secrets.VPS_USER }}
-          password: ${{ secrets.VPS_PASSWORD }}
-          timeout: 60s
-          command_timeout: 15m
-          envs: EXTERNAL_API_KEY,META_ACCESS_TOKEN,META_APP_ID,META_CONFIG_ID,META_APP_SECRET,META_VERIFY_TOKEN,GROQ_API_KEY,KINBOX_JUNDIAI_API_KEY,KINBOX_PORTO_VELHO_API_KEY,KINBOX_SALVADOR_API_KEY,RISE_SARA_RENATA_API_KEY,RISE_GIOVANNA_AKL_API_KEY,RISE_JULIANA_MENDES_API_KEY
-          script: |
-            set -e
-            cd /opt/zaplaunch
-            git pull origin main
-            sync_env() {
-              KEY="$1"
-              VAL="$2"
-              if [ -n "$VAL" ]; then
-                grep -v "^${KEY}=" .env > .env.tmp || true
-                printf '%s=%s\n' "$KEY" "$VAL" >> .env.tmp
-                mv .env.tmp .env
-              fi
-            }
-            sync_env EXTERNAL_API_KEY "${EXTERNAL_API_KEY:-}"
-            sync_env META_ACCESS_TOKEN "${META_ACCESS_TOKEN:-}"
-            sync_env META_APP_ID "${META_APP_ID:-1212423138010150}"
-            sync_env META_CONFIG_ID "${META_CONFIG_ID:-2206147639997727}"
-            sync_env META_APP_SECRET "${META_APP_SECRET:-}"
-            sync_env META_VERIFY_TOKEN "${META_VERIFY_TOKEN:-zaplaunch_meta_verify}"
-            sync_env GROQ_API_KEY "${GROQ_API_KEY:-}"
-            sync_env KINBOX_JUNDIAI_API_KEY "${KINBOX_JUNDIAI_API_KEY:-}"
-            sync_env KINBOX_PORTO_VELHO_API_KEY "${KINBOX_PORTO_VELHO_API_KEY:-}"
-            sync_env KINBOX_SALVADOR_API_KEY "${KINBOX_SALVADOR_API_KEY:-}"
-            sync_env RISE_SARA_RENATA_API_KEY "${RISE_SARA_RENATA_API_KEY:-}"
-            sync_env RISE_GIOVANNA_AKL_API_KEY "${RISE_GIOVANNA_AKL_API_KEY:-}"
-            sync_env RISE_JULIANA_MENDES_API_KEY "${RISE_JULIANA_MENDES_API_KEY:-}"
-            CURRENT_JWT=$(grep -E '^JWT_SECRET=' .env | tail -n1 | cut -d= -f2- | tr -d '"\r' || true)
-            if [ "${#CURRENT_JWT}" -lt 24 ] || [ "$CURRENT_JWT" = "dev_secret_change_in_production" ] || [ "$CURRENT_JWT" = "changeme" ] || [ "$CURRENT_JWT" = "change_me" ] || [ "$CURRENT_JWT" = "secret" ]; then
-              NEW_JWT=$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
-              sync_env JWT_SECRET "$NEW_JWT"
-              echo "Upgraded weak/missing JWT_SECRET to a 256-bit random secret."
-            fi
-            docker exec -i whatsapp_api npx prisma db execute --stdin --schema=prisma/schema.prisma <<<'ALTER TABLE "short_links" ADD COLUMN IF NOT EXISTS "metadata" JSONB;' || true
-            docker exec -i whatsapp_api npx prisma db execute --stdin --schema=prisma/schema.prisma <<<'CREATE TABLE IF NOT EXISTS "project_tags" ("id" TEXT NOT NULL, "project_id" TEXT NOT NULL, "name" TEXT NOT NULL, "normalized_name" TEXT NOT NULL, "color" TEXT NOT NULL DEFAULT '\''teal'\'', "description" TEXT, "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, "updated_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, CONSTRAINT "project_tags_pkey" PRIMARY KEY ("id"), CONSTRAINT "project_tags_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "projects"("id") ON DELETE CASCADE ON UPDATE CASCADE); CREATE UNIQUE INDEX IF NOT EXISTS "project_tags_project_id_normalized_name_key" ON "project_tags"("project_id", "normalized_name"); CREATE INDEX IF NOT EXISTS "project_tags_project_id_idx" ON "project_tags"("project_id");' || true
-            docker compose --profile prod up -d --build
-            docker compose --profile prod up -d --force-recreate --no-deps api worker
-            docker compose --profile prod restart caddy
-            printf '%s\n' \
-              'ALTER TABLE "campaigns" ADD COLUMN IF NOT EXISTS "identity_presets" JSONB;' \
-              'ALTER TABLE "campaigns" ADD COLUMN IF NOT EXISTS "survey_slug" TEXT;' \
-              'ALTER TABLE "campaigns" ADD COLUMN IF NOT EXISTS "survey_config" JSONB;' \
-              'ALTER TABLE "campaigns" ADD COLUMN IF NOT EXISTS "auto_provision_config" JSONB;' \
-              'CREATE UNIQUE INDEX IF NOT EXISTS "campaigns_survey_slug_key" ON "campaigns"("survey_slug");' \
-              'ALTER TABLE "contacts" ADD COLUMN IF NOT EXISTS "lead_score" INTEGER NOT NULL DEFAULT 0;' \
-              'CREATE INDEX IF NOT EXISTS "contacts_lead_score_idx" ON "contacts"("lead_score");' \
-              'ALTER TYPE "BroadcastStatus" ADD VALUE IF NOT EXISTS '\''scheduled'\'';' \
-              'ALTER TYPE "FunnelExecutionStatus" ADD VALUE IF NOT EXISTS '\''canceled'\'';' \
-              'CREATE TABLE IF NOT EXISTS "projects" ("id" TEXT NOT NULL, "name" TEXT NOT NULL, "slug" TEXT NOT NULL, "color" TEXT NOT NULL DEFAULT '\''emerald'\'', "is_default" BOOLEAN NOT NULL DEFAULT false, "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, "updated_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, CONSTRAINT "projects_pkey" PRIMARY KEY ("id"));' \
-              'CREATE UNIQUE INDEX IF NOT EXISTS "projects_slug_key" ON "projects"("slug");' \
-              'CREATE TABLE IF NOT EXISTS "project_tags" ("id" TEXT NOT NULL, "project_id" TEXT NOT NULL, "name" TEXT NOT NULL, "normalized_name" TEXT NOT NULL, "color" TEXT NOT NULL DEFAULT '\''teal'\'', "description" TEXT, "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, "updated_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, CONSTRAINT "project_tags_pkey" PRIMARY KEY ("id"), CONSTRAINT "project_tags_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "projects"("id") ON DELETE CASCADE ON UPDATE CASCADE);' \
-              'CREATE UNIQUE INDEX IF NOT EXISTS "project_tags_project_id_normalized_name_key" ON "project_tags"("project_id", "normalized_name");' \
-              'CREATE INDEX IF NOT EXISTS "project_tags_project_id_idx" ON "project_tags"("project_id");' \
-              'ALTER TABLE "instances" ADD COLUMN IF NOT EXISTS "project_id" TEXT;' \
-              'ALTER TABLE "campaigns" ADD COLUMN IF NOT EXISTS "project_id" TEXT;' \
-              'ALTER TABLE "contacts" ADD COLUMN IF NOT EXISTS "project_id" TEXT;' \
-              'ALTER TABLE "broadcasts" ADD COLUMN IF NOT EXISTS "project_id" TEXT;' \
-              'ALTER TABLE "funnels" ADD COLUMN IF NOT EXISTS "project_id" TEXT;' \
-              'ALTER TABLE "short_links" ADD COLUMN IF NOT EXISTS "project_id" TEXT;' \
-              'ALTER TABLE "short_links" ADD COLUMN IF NOT EXISTS "metadata" JSONB;' \
-              'CREATE INDEX IF NOT EXISTS "instances_project_id_idx" ON "instances"("project_id");' \
-              'CREATE INDEX IF NOT EXISTS "campaigns_project_id_idx" ON "campaigns"("project_id");' \
-              'CREATE INDEX IF NOT EXISTS "contacts_project_id_idx" ON "contacts"("project_id");' \
-              'CREATE INDEX IF NOT EXISTS "broadcasts_project_id_idx" ON "broadcasts"("project_id");' \
-              'CREATE INDEX IF NOT EXISTS "funnels_project_id_idx" ON "funnels"("project_id");' \
-              'CREATE INDEX IF NOT EXISTS "short_links_project_id_idx" ON "short_links"("project_id");' \
-              | docker exec -i whatsapp_api npx prisma db execute --stdin --schema=prisma/schema.prisma
-            docker exec whatsapp_api npx prisma db push --schema=prisma/schema.prisma
-            printf '%s\n' \
-              'INSERT INTO "projects" ("id", "name", "slug", "color", "is_default", "created_at", "updated_at") VALUES (gen_random_uuid()::text, '\''Principal'\'', '\''principal'\'', '\''emerald'\'', true, NOW(), NOW()) ON CONFLICT ("slug") DO UPDATE SET "is_default" = true;' \
-              'UPDATE "instances" SET "project_id" = (SELECT "id" FROM "projects" WHERE "is_default" = true ORDER BY "created_at" ASC LIMIT 1) WHERE "project_id" IS NULL;' \
-              'UPDATE "campaigns" SET "project_id" = (SELECT "id" FROM "projects" WHERE "is_default" = true ORDER BY "created_at" ASC LIMIT 1) WHERE "project_id" IS NULL;' \
-              'UPDATE "contacts" SET "project_id" = (SELECT "id" FROM "projects" WHERE "is_default" = true ORDER BY "created_at" ASC LIMIT 1) WHERE "project_id" IS NULL;' \
-              'UPDATE "broadcasts" SET "project_id" = (SELECT "id" FROM "projects" WHERE "is_default" = true ORDER BY "created_at" ASC LIMIT 1) WHERE "project_id" IS NULL;' \
-              'UPDATE "funnels" SET "project_id" = (SELECT "id" FROM "projects" WHERE "is_default" = true ORDER BY "created_at" ASC LIMIT 1) WHERE "project_id" IS NULL;' \
-              'UPDATE "short_links" SET "project_id" = (SELECT "id" FROM "projects" WHERE "is_default" = true ORDER BY "created_at" ASC LIMIT 1) WHERE "project_id" IS NULL;' \
-              | docker exec -i whatsapp_api npx prisma db execute --stdin --schema=prisma/schema.prisma
-            for i in 1 2 3 4 5 6; do
-              if curl -fsS http://127.0.0.1:3333/health >/dev/null; then
-                echo "API healthcheck passed"
-                break
-              fi
-              sleep 3
-            done
-
-            # Deploy Visual Board Capture Server (capture.fluxohub.tech)
-            if [ ! -d /opt/visual-board/.git ]; then
-              git clone https://github.com/MaximusSoled/visual-board.git /opt/visual-board
-            else
-              git -C /opt/visual-board pull origin main
-            fi
-            touch /opt/visual-board/.env
-            cat << 'EOF' > /opt/visual-board/docker-compose.capture.yml
-            services:
-              capture:
-                build:
-                  context: .
-                  dockerfile: server/Dockerfile
-                container_name: visual_board_capture
-                restart: unless-stopped
-                env_file:
-                  - .env
-                ports:
-                  - "127.0.0.1:7860:7860"
-                volumes:
-                  - capture_downloads:/app/downloads
-                environment:
-                  - PORT=7860
-                  - CAPTURE_PORT=7860
-            volumes:
-              capture_downloads:
-            EOF
-            docker compose -f /opt/visual-board/docker-compose.capture.yml up -d --build
-            CADDY_NET=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' whatsapp_caddy | awk '{print $1}')
-            docker network connect "$CADDY_NET" visual_board_capture 2>/dev/null || true
-            docker compose --profile prod restart caddy
-            docker image prune -f
