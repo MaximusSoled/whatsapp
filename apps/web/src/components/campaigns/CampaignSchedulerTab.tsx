@@ -379,11 +379,11 @@ export function CampaignSchedulerTab({
 
   async function handleSubmitComposer(e: React.FormEvent) {
     e.preventDefault();
-    if (campaign.groups.length === 0) {
+    if (!canvasOnly && campaign.groups.length === 0) {
       onFeedback({ type: 'err', text: 'Adicione pelo menos 1 grupo na visão "Grupos" primeiro.' });
       return;
     }
-    if (!targetAll && selectedGroupIds.length === 0) {
+    if (campaign.groups.length > 0 && !targetAll && selectedGroupIds.length === 0) {
       onFeedback({ type: 'err', text: 'Selecione pelo menos 1 grupo de destino.' });
       return;
     }
