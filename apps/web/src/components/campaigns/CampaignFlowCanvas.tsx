@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlarmClock,
   Copy,
@@ -796,7 +797,7 @@ export function CampaignFlowCanvas({
         rd.x = e.clientX;
         rd.y = e.clientY;
         if (ghostRef.current) {
-          ghostRef.current.style.transform = `translate3d(${e.clientX + 14}px, ${e.clientY + 14}px, 0)`;
+          ghostRef.current.style.transform = `translate3d(${e.clientX - 24}px, ${e.clientY - 24}px, 0)`;
         }
         const rect = viewportRef.current?.getBoundingClientRect();
         const over = Boolean(
@@ -811,13 +812,13 @@ export function CampaignFlowCanvas({
           setIsOverCanvas(over);
         }
         let nextDayKey: string | null = null;
-        let ghostLabel = `+ ${rd.label}`;
+        let ghostLabel = rd.label;
         if (over && rect && rd.kind !== 'note' && rd.kind !== 'campaign') {
           const canvasY = (e.clientY - rect.top - curPan.y) / curZoom;
           const target = findTargetDay(canvasY);
           if (target) {
             nextDayKey = target.dayKey;
-            ghostLabel = `+ ${rd.label} · ${target.label}`;
+            ghostLabel = `${rd.label} · ${target.label}`;
           }
         }
         if (ghostTextRef.current) {
@@ -1847,21 +1848,50 @@ export function CampaignFlowCanvas({
         </div>
       </div>
 
-      {/* Drag Ghost (positioned directly via ref for 60fps drag) */}
-      {railDrag && (
-        <div
-          ref={ghostRef}
-          style={{
-            position: 'fixed',
-            left: 0,
-            top: 0,
-            transform: `translate3d(${railDrag.x + 14}px, ${railDrag.y + 14}px, 0)`,
-          }}
-          className="pointer-events-none z-[90] rounded-lg border border-emerald-500/60 bg-[#111114]/95 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-300 shadow-2xl will-change-transform"
-        >
-          <span ref={ghostTextRef}>+ {railDrag.label}</span>
-        </div>
-      )}
+      {/* Drag Ghost (animated icon card rendered in portal so it is never clipped) */}
+      {railDrag &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={ghostRef}
+            style={{
+              position: 'fixed',
+              left: 0,
+              top: 0,
+              transform: `translate3d(${railDrag.x - 24}px, ${railDrag.y - 24}px, 0)`,
+            }}
+            className="pointer-events-none z-[9999] flex flex-col items-center gap-1.5 will-change-transform"
+          >
+            <div
+              className={`zl-drag-pop flex h-12 w-12 items-center justify-center rounded-2xl border shadow-2xl backdrop-blur-md ${
+                railDrag.kind === 'send_message'
+                  ? 'border-emerald-300/90 bg-emerald-500 text-zinc-950 shadow-emerald-500/35'
+                  : railDrag.kind === 'timer'
+                    ? 'border-sky-400/80 bg-sky-500/20 text-sky-300 shadow-sky-500/25'
+                    : railDrag.kind === 'open_group'
+                      ? 'border-teal-400/80 bg-teal-500/20 text-teal-300 shadow-teal-500/25'
+                      : railDrag.kind === 'close_group'
+                        ? 'border-amber-400/80 bg-amber-500/20 text-amber-300 shadow-amber-500/25'
+                        : 'border-zinc-500/80 bg-[#141418]/95 text-zinc-100 shadow-black/60'
+              }`}
+            >
+              {railDrag.kind === 'campaign' && <Link2 className="h-5 w-5" />}
+              {railDrag.kind === 'timer' && <AlarmClock className="h-5 w-5" />}
+              {railDrag.kind === 'update_meta' && <Settings className="h-5 w-5" />}
+              {railDrag.kind === 'send_message' && <MessageCircle className="h-5 w-5" strokeWidth={2.2} />}
+              {railDrag.kind === 'open_group' && <Unlock className="h-5 w-5" />}
+              {railDrag.kind === 'close_group' && <Lock className="h-5 w-5" />}
+              {railDrag.kind === 'note' && <Type className="h-5 w-5" />}
+            </div>
+            <span
+              ref={ghostTextRef}
+              className="whitespace-nowrap rounded-full border border-emerald-500/45 bg-[#0c0c0e]/95 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-300 shadow-xl"
+            >
+              {railDrag.label}
+            </span>
+          </div>,
+          document.body,
+        )}
 
       {/* Edge Context Menu (Desconectar) */}
       {edgeMenu && (

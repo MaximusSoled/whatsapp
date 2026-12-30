@@ -1,5 +1,6 @@
 'use client';
 
+import { useState } from 'react';
 import {
   MessageSquare,
   ListChecks,
@@ -59,12 +60,60 @@ function getBlockIcon(item: BlockCatalogItem) {
 }
 
 export function FunnelBlockPalette({ onSelect, onClose }: FunnelBlockPaletteProps) {
-  function handleDragStart(e: React.DragEvent, item: BlockCatalogItem) {
+  const [draggingKey, setDraggingKey] = useState<string | null>(null);
+
+  function handleDragStart(e: React.DragEvent<HTMLButtonElement>, item: BlockCatalogItem) {
+    setDraggingKey(item.key);
     e.dataTransfer.setData(
       FUNNEL_NODE_DRAG_MIME,
       JSON.stringify({ type: item.type, variant: item.variant }),
     );
     e.dataTransfer.effectAllowed = 'copy';
+
+    // Render a crisp floating icon card as the native drag preview (off-screen, no opacity:0)
+    if (typeof document !== 'undefined') {
+      const ghost = document.createElement('div');
+      ghost.style.position = 'fixed';
+      ghost.style.left = '-9999px';
+      ghost.style.top = '-9999px';
+      ghost.style.zIndex = '9999';
+      ghost.style.pointerEvents = 'none';
+      ghost.style.display = 'flex';
+      ghost.style.alignItems = 'center';
+      ghost.style.gap = '10px';
+      ghost.style.padding = '8px 12px';
+      ghost.style.borderRadius = '12px';
+      ghost.style.background = '#111114';
+      ghost.style.border = '1px solid rgba(52, 211, 153, 0.75)';
+      ghost.style.boxShadow = '0 14px 36px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(16, 185, 129, 0.18)';
+
+      const iconSource = e.currentTarget.querySelector('[data-palette-icon="true"]');
+      if (iconSource) {
+        const iconClone = iconSource.cloneNode(true) as HTMLElement;
+        iconClone.style.width = '30px';
+        iconClone.style.height = '30px';
+        iconClone.style.flexShrink = '0';
+        ghost.appendChild(iconClone);
+      }
+
+      const labelEl = document.createElement('span');
+      labelEl.textContent = item.label;
+      labelEl.style.fontSize = '12px';
+      labelEl.style.fontWeight = '600';
+      labelEl.style.color = '#f4f4f5';
+      labelEl.style.whiteSpace = 'nowrap';
+      ghost.appendChild(labelEl);
+
+      document.body.appendChild(ghost);
+      try {
+        e.dataTransfer.setDragImage(ghost, 26, 23);
+      } catch {
+        // Fallback to browser default if setDragImage is unavailable
+      }
+      requestAnimationFrame(() => {
+        ghost.remove();
+      });
+    }
   }
 
   return (
@@ -102,6 +151,7 @@ export function FunnelBlockPalette({ onSelect, onClose }: FunnelBlockPaletteProp
                     type="button"
                     draggable
                     onDragStart={(e) => handleDragStart(e, item)}
+                    onDragEnd={() => setDraggingKey(null)}
                     onClick={() => {
                       onSelect(item.type, item.variant);
                       if (typeof window !== 'undefined' && window.innerWidth < 1024) {
@@ -109,9 +159,14 @@ export function FunnelBlockPalette({ onSelect, onClose }: FunnelBlockPaletteProp
                       }
                     }}
                     title={`Arraste ou clique para adicionar ${item.label}`}
-                    className="group flex w-full cursor-grab items-center gap-2 rounded-lg border border-zinc-800/70 bg-[#0b0b0e] px-2 py-1.5 text-left transition hover:border-emerald-500/40 hover:bg-zinc-900/80 active:cursor-grabbing"
+                    className={`group flex w-full cursor-grab items-center gap-2 rounded-lg border px-2 py-1.5 text-left transition active:cursor-grabbing ${
+                      draggingKey === item.key
+                        ? 'scale-[0.98] border-emerald-500/60 bg-emerald-500/10 opacity-60'
+                        : 'border-zinc-800/70 bg-[#0b0b0e] hover:border-emerald-500/40 hover:bg-zinc-900/80'
+                    }`}
                   >
                     <div
+                      data-palette-icon="true"
                       className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border ${item.accentClass}`}
                     >
                       {getBlockIcon(item)}

@@ -50,3 +50,22 @@
 .react-flow__controls-button:last-child {
   border-bottom: none !important;
 }
+
+@keyframes zl-drag-pop {
+  0% {
+    opacity: 0.72;
+    transform: scale(0.84);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.zl-drag-pop {
+  animation: zl-drag-pop 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}

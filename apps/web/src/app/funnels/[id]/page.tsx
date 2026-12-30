@@ -124,6 +124,7 @@ export default function FunnelEditorPage() {
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [edgeMenu, setEdgeMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const [showAddMenu, setShowAddMenu] = useState(false);
+  const [isPaletteDragOver, setIsPaletteDragOver] = useState(false);
   const [rfInstance, setRfInstance] =
     useState<ReactFlowInstance<Node<CustomNodeData>, Edge> | null>(null);
 
@@ -131,6 +132,9 @@ export default function FunnelEditorPage() {
     if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
       setShowAddMenu(true);
     }
+    const clearDrag = () => setIsPaletteDragOver(false);
+    window.addEventListener('dragend', clearDrag);
+    return () => window.removeEventListener('dragend', clearDrag);
   }, []);
 
   const [execModalOpen, setExecModalOpen] = useState(false);
@@ -403,9 +407,17 @@ export default function FunnelEditorPage() {
     if (!e.dataTransfer.types.includes(FUNNEL_NODE_DRAG_MIME)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'copy';
+    if (!isPaletteDragOver) setIsPaletteDragOver(true);
+  }
+
+  function handleCanvasDragLeave(e: React.DragEvent) {
+    if (!e.currentTarget.contains(e.relatedTarget as globalThis.Node | null)) {
+      if (isPaletteDragOver) setIsPaletteDragOver(false);
+    }
   }
 
   function handleCanvasDrop(e: React.DragEvent) {
+    setIsPaletteDragOver(false);
     const raw = e.dataTransfer.getData(FUNNEL_NODE_DRAG_MIME);
     if (!raw || !rfInstance) return;
     e.preventDefault();
@@ -955,10 +967,19 @@ export default function FunnelEditorPage() {
         {/* React Flow Canvas */}
         <div
           onDragOver={handleCanvasDragOver}
+          onDragLeave={handleCanvasDragLeave}
           onDrop={handleCanvasDrop}
-          className="relative min-w-0 flex-1 bg-[#09090b]"
+          className={`relative min-w-0 flex-1 bg-[#09090b] transition-shadow ${
+            isPaletteDragOver ? 'ring-2 ring-inset ring-emerald-500/55' : ''
+          }`}
         >
-          {nodes.length <= 2 && (
+          {isPaletteDragOver && (
+            <div className="pointer-events-none absolute left-1/2 top-3 z-30 -translate-x-1/2 rounded-full border border-emerald-500/55 bg-[#0c0c0e]/95 px-3.5 py-1 text-[11px] font-medium text-emerald-300 shadow-lg backdrop-blur-md">
+              Solte para adicionar este bloco
+            </div>
+          )}
+
+          {nodes.length <= 2 && !isPaletteDragOver && (
             <div className="pointer-events-none absolute left-1/2 top-3 z-20 hidden -translate-x-1/2 rounded-full border border-zinc-800/90 bg-[#111113]/90 px-3.5 py-1.5 text-[11px] text-zinc-400 backdrop-blur-sm sm:block">
               Arraste blocos da esquerda · Clique em um card para editar · Conecte pelas bolinhas
             </div>
