@@ -48,7 +48,7 @@ export const MEDIA_TYPES: Array<{ id: MsgType; label: string; icon: typeof FileT
 export const PHASE_STRIP = [
   { key: 'captacao', label: 'Captação', phaseTag: '', hint: 'Grupos enchem com nome normal' },
   { key: 'aula_20h', label: 'Aula / Aquecimento', phaseTag: 'aula_20h', hint: 'Trocar capa/título para aula' },
-  { key: 'ao_vivo', label: 'AO VIVO', phaseTag: 'ao_vivo', hint: 'Sinalizar transmissão no ar' },
+  { key: 'ao_vivo', label: 'AO VIVO', phaseTag: 'ao_vivo', hint: 'Sinalizar aula ao vivo' },
   { key: 'carrinho_aberto', label: 'Carrinho Aberto', phaseTag: 'carrinho_aberto', hint: 'Oferta + abrir dúvidas' },
   { key: 'ultimas_horas', label: 'Últimas Horas', phaseTag: 'ultimas_horas', hint: 'Urgência de encerramento' },
   { key: 'encerrado', label: 'Encerrado', phaseTag: 'encerrado', hint: 'Fechar e agradecer turma' },

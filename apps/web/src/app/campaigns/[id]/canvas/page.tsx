@@ -264,7 +264,7 @@ function CampaignCanvasInner() {
               ? 'Enviando agora'
               : 'Enviado';
         const summary = rep
-          ? `${rep.delivered}/${rep.total} grupo(s) entregue(s)${rep.failed > 0 ? ` · ${rep.failed} falha(s)` : ''}`
+          ? `${rep.delivered}/${rep.total} ${rep.total === 1 ? 'grupo entregue' : 'grupos entregues'}${rep.failed > 0 ? ` · ${rep.failed} ${rep.failed === 1 ? 'falha' : 'falhas'}` : ''}`
           : getSearchableSnippet(s).slice(0, 80);
         return {
           id: s.id,
@@ -296,9 +296,10 @@ function CampaignCanvasInner() {
   const campaignChips = useMemo(() => {
     if (!campaign) return [];
     const backupIds = campaign.autoProvisionConfig?.backupInstanceIds || [];
-    const ids = new Set<string>([campaign.instance.id, ...backupIds]);
+    const ids = new Set<string>([...(campaign.instance ? [campaign.instance.id] : []), ...backupIds]);
     const matched = instances.filter((i) => ids.has(i.id));
     if (matched.length === 0) {
+      if (!campaign.instance) return [];
       return [
         {
           id: campaign.instance.id,
@@ -544,14 +545,14 @@ function CampaignCanvasInner() {
 
           <span className="hidden text-zinc-600 sm:inline">
             · {stats.pending} envios na fila
-            {stats.failed > 0 ? ` · ${stats.failed} falha(s)` : ''}
+            {stats.failed > 0 ? ` · ${stats.failed} ${stats.failed === 1 ? 'falha' : 'falhas'}` : ''}
           </span>
         </div>
 
         <button
           type="button"
           onClick={() => setGroupsModalOpen(true)}
-          className="inline-flex shrink-0 items-center gap-1.5 text-zinc-400 transition hover:text-emerald-300"
+          className="inline-flex shrink-0 items-center gap-1.5 text-zinc-400 transition hover:text-emerald-300 md:hidden"
         >
           <Users className="h-3.5 w-3.5" />
           Gerenciar grupos ({campaign.groups.length})

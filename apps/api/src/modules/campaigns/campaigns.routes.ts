@@ -43,7 +43,7 @@ const slugSchema = z
 
 const createCampaignSchema = z.object({
   name: z.string().trim().min(2).max(100),
-  instanceId: z.string().uuid(),
+  instanceId: z.string().uuid().nullable().optional(),
   maxMembersPerGroup: z.number().int().min(10).max(1024).default(1000),
   maxClicksPerGroup: z.number().int().min(10).max(10000).default(1800),
   slug: slugSchema.optional(),
@@ -678,12 +678,19 @@ export async function campaignsRoutes(app: FastifyInstance) {
       return reply.code(409).send({ error: `O endereço "${generatedSlug}" já está em uso por outro lançamento.` });
     }
 
-    const primaryInst = await prisma.instance.findFirst({
-      where: { id: instanceId, projectId: project.id },
-      select: { id: true, phoneNumber: true },
-    });
-    if (!primaryInst) {
-      return reply.code(404).send({ error: 'Instância principal não encontrada neste cliente/projeto.' });
+    let primaryInst: { id: string; phoneNumber: string | null } | null = null;
+    if (instanceId) {
+      primaryInst = await prisma.instance.findFirst({
+        where: { id: instanceId, projectId: project.id },
+        select: { id: true, phoneNumber: true },
+      });
+      if (!primaryInst) {
+        return reply.code(404).send({ error: 'Instância principal não encontrada neste cliente/projeto.' });
+      }
+    } else if (createInitialGroup) {
+      return reply.code(400).send({
+        error: 'Conecte e selecione um WhatsApp para criar o Grupo #01 agora, ou desmarque essa opção para salvar como rascunho.',
+      });
     }
 
     if (autoProvisionConfig?.backupInstanceIds?.length) {
@@ -708,7 +715,7 @@ export async function campaignsRoutes(app: FastifyInstance) {
       data: {
         projectId: project.id,
         name,
-        instanceId,
+        instanceId: primaryInst?.id ?? null,
         maxMembersPerGroup,
         maxClicksPerGroup,
         description,
@@ -718,7 +725,7 @@ export async function campaignsRoutes(app: FastifyInstance) {
         antiSpamEnabled,
         whitelistPhones: adminPhonesForWhitelist,
         ...(autoProvisionConfig ? { autoProvisionConfig } : {}),
-        status: 'active',
+        status: primaryInst ? 'active' : 'draft',
         redirectLinks: {
           create: {
             slug: generatedSlug,
@@ -730,7 +737,7 @@ export async function campaignsRoutes(app: FastifyInstance) {
     });
 
     await refreshRedirectCache(generatedSlug);
-    if (createInitialGroup) {
+    if (createInitialGroup && primaryInst) {
       void requestAutoProvisionIfNeeded(campaign.id, 'initial').catch(() => {});
     }
     return reply.code(201).send({ campaign });
@@ -776,6 +783,12 @@ export async function campaignsRoutes(app: FastifyInstance) {
         return reply.code(400).send({ error: 'Instância principal não encontrada neste cliente/projeto.' });
       }
       nextPrimaryInstance = candidate;
+    }
+
+    if (campaignFields.status === 'active' && !nextPrimaryInstance) {
+      return reply.code(400).send({
+        error: 'Conecte e selecione um WhatsApp principal antes de ativar este lançamento.',
+      });
     }
 
     if (campaignFields.autoProvisionConfig?.backupInstanceIds?.length) {
@@ -933,6 +946,9 @@ export async function campaignsRoutes(app: FastifyInstance) {
       include: { instance: true, groups: { select: { sortOrder: true } } },
     });
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
+    if (!campaign.instance) {
+      return reply.code(400).send({ error: 'Conecte e selecione um WhatsApp principal antes de criar grupos.' });
+    }
 
     const cleanedParticipants = parsed.data.participants
       .map((p) => p.replace(/\D/g, ''))
@@ -1040,6 +1056,9 @@ export async function campaignsRoutes(app: FastifyInstance) {
       include: { campaign: { include: { instance: true, redirectLinks: true } } },
     });
     if (!group) return reply.code(404).send({ error: 'Grupo não encontrado nesta campanha.' });
+    if (!group.campaign.instance) {
+      return reply.code(400).send({ error: 'Conecte um WhatsApp principal a este lançamento antes de alterar grupos.' });
+    }
 
     const provider = getProvider(group.campaign.instance.provider);
     const token = group.campaign.instance.apiToken;
@@ -1112,6 +1131,9 @@ export async function campaignsRoutes(app: FastifyInstance) {
       include: { instance: true, groups: true, redirectLinks: true },
     });
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
+    if (!campaign.instance) {
+      return reply.code(400).send({ error: 'Conecte um WhatsApp principal antes de importar grupos.' });
+    }
 
     const provider = getProvider(campaign.instance.provider);
     if (!(provider instanceof EvolutionProvider)) {
@@ -1173,6 +1195,9 @@ export async function campaignsRoutes(app: FastifyInstance) {
       include: { instance: true, groups: true, redirectLinks: true },
     });
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
+    if (!campaign.instance) {
+      return reply.code(400).send({ error: 'Conecte um WhatsApp principal antes de sincronizar grupos.' });
+    }
 
     const provider = getProvider(campaign.instance.provider);
     let updated = 0;
@@ -1212,6 +1237,9 @@ export async function campaignsRoutes(app: FastifyInstance) {
       include: { instance: true, groups: { orderBy: { sortOrder: 'asc' } } },
     });
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
+    if (!campaign.instance) {
+      return reply.code(400).send({ error: 'Conecte um WhatsApp principal antes de exportar contatos.' });
+    }
 
     const provider = getProvider(campaign.instance.provider);
     const rows: string[] = ['phone,group_name'];
@@ -1245,6 +1273,9 @@ export async function campaignsRoutes(app: FastifyInstance) {
       include: { instance: true, groups: { orderBy: { sortOrder: 'asc' } } },
     });
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
+    if (!campaign.instance) {
+      return reply.code(400).send({ error: 'Conecte um WhatsApp principal antes de verificar duplicados.' });
+    }
 
     const provider = getProvider(campaign.instance.provider);
     const phoneGroups = new Map<string, Array<{ groupId: string; groupJid: string; name: string }>>();
@@ -1288,6 +1319,9 @@ export async function campaignsRoutes(app: FastifyInstance) {
     if (!ownsGroup) {
       return reply.code(403).send({ error: 'Este grupo não pertence à campanha informada' });
     }
+    if (!campaign.instance) {
+      return reply.code(400).send({ error: 'Conecte um WhatsApp principal antes de remover participantes.' });
+    }
 
     const provider = getProvider(campaign.instance.provider);
     try {
@@ -1310,6 +1344,9 @@ export async function campaignsRoutes(app: FastifyInstance) {
       include: { instance: true, groups: { orderBy: { sortOrder: 'asc' } } },
     });
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
+    if (!campaign.instance) {
+      return reply.code(400).send({ error: 'Conecte um WhatsApp principal antes de limpar duplicados.' });
+    }
 
     const provider = getProvider(campaign.instance.provider);
     const seen = new Map<string, string>();

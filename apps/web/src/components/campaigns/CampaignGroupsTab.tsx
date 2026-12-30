@@ -545,7 +545,7 @@ export function CampaignGroupsTab({
           </div>
           <div className="text-right text-[11px] text-zinc-400">
             <span className="tabular-nums">
-              {campaign.groups.length} grupo(s) · virada em {campaign.maxMembersPerGroup} membros
+              {campaign.groups.length} {campaign.groups.length === 1 ? 'grupo' : 'grupos'} · virada em {campaign.maxMembersPerGroup} membros
             </span>
           </div>
         </div>
@@ -846,7 +846,7 @@ export function CampaignGroupsTab({
       {selectedIds.length > 0 && (
         <div className="fixed bottom-5 left-1/2 z-40 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-2xl border border-zinc-700 bg-[#141418]/95 px-4 py-2.5 shadow-2xl backdrop-blur-md md:left-[calc(50%+7.5rem)]">
           <span className="pr-2 text-xs font-semibold tabular-nums text-zinc-100">
-            {selectedIds.length} selecionado(s)
+            {selectedIds.length} {selectedIds.length === 1 ? 'selecionado' : 'selecionados'}
           </span>
           <button
             type="button"

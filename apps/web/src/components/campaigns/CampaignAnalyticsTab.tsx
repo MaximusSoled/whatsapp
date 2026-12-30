@@ -608,7 +608,7 @@ export function CampaignAnalyticsTab({
                       )}
                     </div>
                     <span className="shrink-0 font-semibold tabular-nums text-emerald-400">
-                      {m.clicks} clique(s)
+                      {m.clicks} {m.clicks === 1 ? 'clique' : 'cliques'}
                     </span>
                   </div>
                 ))}
@@ -631,8 +631,8 @@ export function CampaignAnalyticsTab({
                   <div key={h.hour} className="flex items-center justify-between gap-2 text-xs">
                     <span className="font-mono text-zinc-200">{h.label}</span>
                     <span className="tabular-nums text-[11px] text-zinc-400">
-                      <strong className="text-sky-300">{h.clicks}</strong> clique(s) ·{' '}
-                      <strong className="text-emerald-300">{h.joins}</strong> entrada(s)
+                      <strong className="text-sky-300">{h.clicks}</strong> {h.clicks === 1 ? 'clique' : 'cliques'} ·{' '}
+                      <strong className="text-emerald-300">{h.joins}</strong> {h.joins === 1 ? 'entrada' : 'entradas'}
                     </span>
                   </div>
                 ))}
@@ -663,7 +663,7 @@ export function CampaignAnalyticsTab({
                       {analytics.abComparison.variantA.clicks}
                     </p>
                     <p className="text-[9.5px] text-zinc-500">
-                      {analytics.abComparison.variantA.groups} grupo(s)
+                      {analytics.abComparison.variantA.groups} {analytics.abComparison.variantA.groups === 1 ? 'grupo' : 'grupos'}
                     </p>
                   </div>
                   <div
@@ -678,7 +678,7 @@ export function CampaignAnalyticsTab({
                       {analytics.abComparison.variantB.clicks}
                     </p>
                     <p className="text-[9.5px] text-zinc-500">
-                      {analytics.abComparison.variantB.groups} grupo(s)
+                      {analytics.abComparison.variantB.groups} {analytics.abComparison.variantB.groups === 1 ? 'grupo' : 'grupos'}
                     </p>
                   </div>
                 </div>

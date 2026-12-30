@@ -382,11 +382,22 @@ export default function FunnelEditorPage() {
     const anchorNode = nodes.find((n) => n.id === selectedNodeId) || nodes[nodes.length - 1];
     const outgoingIndex = anchorNode ? edges.filter((e) => e.source === anchorNode.id).length : 0;
 
-    const pos =
+    const basePos =
       positionOverride ??
       (anchorNode
         ? { x: anchorNode.position.x + 350, y: anchorNode.position.y + outgoingIndex * 180 }
         : { x: 80 + nodes.length * 320, y: 140 });
+    // Avoid stacking newly dropped/added blocks directly on top of existing ones
+    const pos = { ...basePos };
+    let tries = 0;
+    while (
+      tries < 12 &&
+      nodes.some((n) => Math.abs(n.position.x - pos.x) < 42 && Math.abs(n.position.y - pos.y) < 42)
+    ) {
+      pos.x += 34;
+      pos.y += 34;
+      tries += 1;
+    }
 
     setNodes((nds) => [
       ...nds,
@@ -602,11 +613,11 @@ export default function FunnelEditorPage() {
         const lvl = levels.get(n.id) ?? 0;
         const rowList = columns.get(lvl) || [n.id];
         const rowIdx = rowList.indexOf(n.id);
-        return { ...n, position: { x: 60 + lvl * 360, y: 100 + rowIdx * 240 } };
+        return { ...n, position: { x: 110 + lvl * 360, y: 90 + rowIdx * 250 } };
       }),
     );
 
-    setTimeout(() => rfInstance?.fitView({ padding: 0.2, duration: 300 }), 50);
+    setTimeout(() => rfInstance?.fitView({ padding: 0.28, duration: 300 }), 60);
   }
 
   function evaluateSimCondition(nodeData: CustomNodeData, lastReply: string): boolean {
@@ -692,7 +703,7 @@ export default function FunnelEditorPage() {
           text: `${resolveSimTemplate(d.text || '', simContext)}\n\n${opts}`,
         });
       } else if (d.nodeType === 'delay') {
-        newMsgs.push({ from: 'bot', text: `[Atraso de ${formatDurationPtBr(d.seconds || 60)}]` });
+        newMsgs.push({ from: 'bot', text: `Aguardando ${formatDurationPtBr(d.seconds || 60)}` });
       } else if (d.nodeType === 'tag') {
         newMsgs.push({
           from: 'bot',

@@ -216,18 +216,18 @@ export function resolveGroupAdminPhones(params: {
  */
 export async function collectAllCampaignAdminPhones(campaign: {
   projectId?: string | null;
-  instance: { id: string; phoneNumber?: string | null };
+  instance: { id: string; phoneNumber?: string | null } | null;
   autoProvisionConfig?: unknown;
 }): Promise<string[]> {
   const config = parseAutoProvisionConfig(campaign.autoProvisionConfig);
   const backups = await loadExplicitBackupInstances(
     config.backupInstanceIds,
-    campaign.instance.id,
+    campaign.instance?.id || '',
     campaign.projectId,
   );
   const set = new Set<string>();
 
-  if (campaign.instance.phoneNumber) {
+  if (campaign.instance?.phoneNumber) {
     const p = normalizeBrPhone(campaign.instance.phoneNumber);
     if (p.length >= 10) set.add(p);
   }
@@ -332,7 +332,7 @@ export async function provisionSingleCampaignGroup(params: {
       groups: { select: { sortOrder: true } },
     },
   });
-  if (!campaign) return null;
+  if (!campaign || !campaign.instance) return null;
 
   const config = parseAutoProvisionConfig(campaign.autoProvisionConfig);
   const { instance: chosenInstance, backupInstances } = await resolveExecutionInstance({

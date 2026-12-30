@@ -69,6 +69,7 @@ export default function CampaignsPage() {
   const [targetCampaignId, setTargetCampaignId] = useState('');
   const [remoteGroups, setRemoteGroups] = useState<RemoteGroup[]>([]);
   const [loadingGroups, setLoadingGroups] = useState(false);
+  const [groupsError, setGroupsError] = useState<string | null>(null);
   const [groupSearch, setGroupSearch] = useState('');
 
   // New Launch modal (explicit opt-in backup admins — NEVER pre-checked)
@@ -91,14 +92,31 @@ export default function CampaignsPage() {
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!createOpen) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape' && !e.defaultPrevented && !creating && !confirmState) {
+        setCreateOpen(false);
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [createOpen, creating, confirmState]);
+
   async function loadRemoteGroups(instId: string) {
     if (!instId) return;
     setLoadingGroups(true);
+    setGroupsError(null);
     try {
       const res = await apiFetch<{ groups: RemoteGroup[] }>(`/api/instances/${instId}/groups`);
       setRemoteGroups(res.groups || []);
-    } catch {
+    } catch (err) {
       setRemoteGroups([]);
+      setGroupsError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível buscar os grupos no WhatsApp agora.',
+      );
     } finally {
       setLoadingGroups(false);
     }
@@ -264,10 +282,9 @@ export default function CampaignsPage() {
 
   async function handleCreateCampaign(e: React.FormEvent) {
     e.preventDefault();
-    if (!wizardInstanceId) {
-      const msg = 'Conecte e selecione um WhatsApp primeiro.';
+    if (!wizardInstanceId && createInitialGroup) {
+      const msg = 'Conecte um WhatsApp para criar o Grupo #01 agora, ou desmarque essa opção para salvar como rascunho.';
       setCreateError(msg);
-      setFeedback({ type: 'err', text: msg });
       return;
     }
 
@@ -304,7 +321,7 @@ export default function CampaignsPage() {
         method: 'POST',
         body: JSON.stringify({
           name: name.trim(),
-          instanceId: wizardInstanceId,
+          instanceId: wizardInstanceId || undefined,
           maxMembersPerGroup: safeMaxMembers,
           maxClicksPerGroup: safeMaxClicks,
           slug: slug.trim() || undefined,
@@ -410,6 +427,7 @@ export default function CampaignsPage() {
           onClick={() => {
             if (!wizardInstanceId && instances[0]) setWizardInstanceId(instances[0].id);
             setNewLaunchFolder(selectedFolder === 'ALL' ? 'Geral' : selectedFolder);
+            setCreateInitialGroup(instances.some((i) => i.provider !== 'meta_cloud'));
             setCreateOpen(true);
           }}
           className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400"
@@ -598,7 +616,7 @@ export default function CampaignsPage() {
                 {campaigns.length === 0 && (
                   <button
                     type="button"
-                    onClick={() => setCreateOpen(true)}
+                    onClick={() => { setCreateInitialGroup(instances.some((i) => i.provider !== 'meta_cloud')); setCreateOpen(true); }}
                     className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
                   >
                     <Plus className="h-4 w-4" />
@@ -876,7 +894,23 @@ export default function CampaignsPage() {
             </div>
           </div>
 
-          {filteredRemoteGroups.length === 0 ? (
+          {groupsError ? (
+            <div
+              role="alert"
+              className="flex flex-col items-center justify-center gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-8 text-center"
+            >
+              <p className="text-xs text-rose-200">{groupsError}</p>
+              <button
+                type="button"
+                onClick={() => void loadRemoteGroups(selectedInstanceId)}
+                disabled={loadingGroups || !selectedInstanceId}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 text-xs font-medium text-rose-100 hover:bg-rose-500/25 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loadingGroups ? 'animate-spin' : ''}`} />
+                Tentar novamente
+              </button>
+            </div>
+          ) : filteredRemoteGroups.length === 0 ? (
             <p className="py-10 text-center text-xs text-zinc-500">
               {loadingGroups
                 ? 'Buscando grupos do WhatsApp...'
@@ -974,7 +1008,7 @@ export default function CampaignsPage() {
 
       {/* New Launch Modal */}
       {createOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+        <div role="dialog" aria-modal="true" aria-label="Novo Lançamento" className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
           <div className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#111114] shadow-2xl">
             <div className="flex shrink-0 items-center justify-between border-b border-zinc-800/80 px-5 py-4">
               <div>
@@ -993,11 +1027,7 @@ export default function CampaignsPage() {
             </div>
 
             <form onSubmit={handleCreateCampaign} className="flex-1 space-y-4 overflow-y-auto p-5">
-              {createError && (
-                <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-200">
-                  {createError}
-                </div>
-              )}
+
 
               <div>
                 <label className="mb-1 block text-xs font-medium text-zinc-300">
@@ -1127,7 +1157,7 @@ export default function CampaignsPage() {
                     </p>
                   </div>
                   <span className="shrink-0 rounded-full bg-zinc-900 px-2 py-0.5 text-[10px] font-medium tabular-nums text-zinc-400">
-                    {backupInstanceIds.length} marcado(s)
+                    {backupInstanceIds.length} {backupInstanceIds.length === 1 ? 'marcado' : 'marcados'}
                   </span>
                 </div>
 
@@ -1224,7 +1254,7 @@ export default function CampaignsPage() {
                   <div>
                     <p className="text-xs font-medium text-zinc-100">Criar Grupo #01 agora</p>
                     <p className="text-[10px] text-zinc-500">
-                      Já cria e configura o primeiro grupo com os admins selecionados.
+                      Já cria e configura o primeiro grupo. Sem chip? Deixe desmarcado para salvar como rascunho.
                     </p>
                   </div>
                 </label>
@@ -1300,6 +1330,15 @@ export default function CampaignsPage() {
                   </div>
                 </div>
               </details>
+
+              {createError && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200"
+                >
+                  {createError}
+                </div>
+              )}
 
               <div className="flex justify-end gap-2 border-t border-zinc-800/80 pt-3">
                 <button

@@ -219,7 +219,7 @@ export default function DashboardPage() {
           </h1>
           <p className="text-xs text-zinc-500">
             {summary
-              ? `${summary.activeFunnels} funis ativos · ${summary.totalExecutions} execuções · ${summary.replyRate}% taxa de resposta`
+              ? `${summary.activeFunnels} ${summary.activeFunnels === 1 ? 'funil ativo' : 'funis ativos'} · ${summary.totalExecutions} ${summary.totalExecutions === 1 ? 'execução' : 'execuções'} · ${summary.replyRate}% taxa de resposta`
               : 'Carregando seu painel...'}
           </p>
         </div>
@@ -387,7 +387,7 @@ export default function DashboardPage() {
                   <div className="min-w-0">
                     <div className="truncate text-xs font-semibold text-zinc-100">{camp.name}</div>
                     <div className="mt-1 text-[11px] text-zinc-500">
-                      {groupsCount} grupo(s) · {membersCount} membros
+                      {groupsCount} {groupsCount === 1 ? 'grupo' : 'grupos'} · {membersCount} {membersCount === 1 ? 'membro' : 'membros'}
                     </div>
                   </div>
                   <span
@@ -460,10 +460,14 @@ export default function DashboardPage() {
         />
         <MiniBarChart
           title="Envios Agendados"
-          subtitle={`Em espera agora: ${summary?.followUpsPending ?? 0}`}
+          subtitle={`Na fila futura: ${summary?.followUpsPending ?? 0}`}
           values={days.map((d) => d.followUps)}
           colorFn={() => 'bg-amber-400'}
-          legend="● Aguardando horário ou pausa"
+          legend={
+            (summary?.followUpsPending ?? 0) > 0 && days.every((d) => d.followUps === 0)
+              ? '● Histórico 14d vazio (fila programada)'
+              : '● Aguardando horário ou pausa'
+          }
         />
         <MiniBarChart
           title="Leads que Responderam"

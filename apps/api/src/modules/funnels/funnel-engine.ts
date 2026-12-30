@@ -1385,7 +1385,7 @@ export async function stepFunnelExecution(
           },
           include: { instance: true, groups: true },
         }).catch(() => null);
-        if (campaign && campaign.groups.length > 0) {
+        if (campaign && campaign.instance && campaign.groups.length > 0) {
           const groupProvider = getProvider(campaign.instance.provider);
           for (const g of campaign.groups) {
             await groupProvider
@@ -1551,7 +1551,7 @@ export async function stepFunnelExecution(
           orderBy: { createdAt: 'desc' },
         });
 
-    if (campaign && campaign.groups.length > 0) {
+    if (campaign && campaign.instance && campaign.groups.length > 0) {
       const { resolveExecutionInstance } = await import('../campaigns/auto-provision.service.js');
       const { instance: execInstance } = await resolveExecutionInstance({
         instance: campaign.instance,

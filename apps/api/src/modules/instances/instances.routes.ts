@@ -120,6 +120,7 @@ export async function instancesRoutes(app: FastifyInstance) {
     const sFail = new Map<string, number>();
     for (const sa of scheduledActions24h) {
       const iid = sa.campaign.instanceId;
+      if (!iid) continue;
       if (sa.status === 'done') sDone.set(iid, (sDone.get(iid) || 0) + 1);
       if (sa.status === 'failed') sFail.set(iid, (sFail.get(iid) || 0) + 1);
     }

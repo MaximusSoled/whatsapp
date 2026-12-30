@@ -356,7 +356,7 @@ export function ScheduleTimerModal({
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="block text-[10.5px] text-zinc-500">Horário (BRT)</label>
+                  <label className="block text-[10.5px] text-zinc-500">Horário</label>
                   <input
                     type="time"
                     required

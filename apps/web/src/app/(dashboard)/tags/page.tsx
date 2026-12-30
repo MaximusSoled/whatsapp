@@ -423,6 +423,8 @@ export default function TagsPage() {
       {/* Create / Edit Modal */}
       {modalOpen && (
         <div
+          role="dialog"
+          aria-modal="true"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
           onClick={() => setModalOpen(false)}
         >
@@ -554,6 +556,8 @@ export default function TagsPage() {
       {/* Delete Confirmation Modal */}
       {deletingTag && (
         <div
+          role="dialog"
+          aria-modal="true"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
           onClick={() => setDeletingTag(null)}
         >

@@ -99,6 +99,7 @@ jobs:
               sync_env JWT_SECRET "$NEW_JWT"
               echo "Upgraded weak/missing JWT_SECRET to a 256-bit random secret."
             fi
+            docker exec -i whatsapp_api npx prisma db execute --stdin --schema=prisma/schema.prisma <<<'ALTER TABLE "campaigns" ALTER COLUMN "instance_id" DROP NOT NULL;' || true
             docker exec -i whatsapp_api npx prisma db execute --stdin --schema=prisma/schema.prisma <<<'ALTER TABLE "short_links" ADD COLUMN IF NOT EXISTS "metadata" JSONB;' || true
             docker exec -i whatsapp_api npx prisma db execute --stdin --schema=prisma/schema.prisma <<<'CREATE TABLE IF NOT EXISTS "project_tags" ("id" TEXT NOT NULL, "project_id" TEXT NOT NULL, "name" TEXT NOT NULL, "normalized_name" TEXT NOT NULL, "color" TEXT NOT NULL DEFAULT '\''teal'\'', "description" TEXT, "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, "updated_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, CONSTRAINT "project_tags_pkey" PRIMARY KEY ("id"), CONSTRAINT "project_tags_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "projects"("id") ON DELETE CASCADE ON UPDATE CASCADE); CREATE UNIQUE INDEX IF NOT EXISTS "project_tags_project_id_normalized_name_key" ON "project_tags"("project_id", "normalized_name"); CREATE INDEX IF NOT EXISTS "project_tags_project_id_idx" ON "project_tags"("project_id");' || true
             docker compose --profile prod up -d --build

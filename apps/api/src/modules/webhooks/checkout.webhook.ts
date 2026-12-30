@@ -643,7 +643,7 @@ export async function processCheckoutEvent(options: {
             });
             const slug = studentCampaign?.redirectLinks[0]?.slug;
             let inviteInst =
-              sourceCampaign.instance.status === 'connected' ? sourceCampaign.instance : null;
+              sourceCampaign.instance?.status === 'connected' ? sourceCampaign.instance : null;
             if (!inviteInst && Array.isArray(cfg.backupInstanceIds) && cfg.backupInstanceIds.length > 0) {
               const explicitBackupIds = cfg.backupInstanceIds
                 .map((id) => (typeof id === 'string' ? id.trim() : ''))

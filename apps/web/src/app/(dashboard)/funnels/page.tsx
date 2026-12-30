@@ -432,7 +432,7 @@ export default function FunnelsDirectoryPage() {
                 trigger: 'checkout_approved',
                 folder: 'Pós-Compra VIP',
                 title: 'Pós-Compra VIP',
-                desc: 'Adiciona tag, para outros fluxos e dá boas-vindas',
+                desc: 'Adiciona etiqueta, para outros fluxos e dá boas-vindas',
                 tag: 'Venda aprovada',
               },
             ]
@@ -573,7 +573,7 @@ export default function FunnelsDirectoryPage() {
                 Nenhum fluxo encontrado neste filtro
               </h3>
               <p className="mt-1 text-xs text-zinc-500">
-                Crie um fluxo do zero ou use um template pronto de PIX, Carrinho Abandonado ou Pós-Compra VIP.
+                Crie um fluxo do zero ou use um modelo pronto de PIX, Carrinho Abandonado ou Pós-Compra VIP.
               </p>
               <button
                 onClick={() => setShowCreateModal(true)}
@@ -672,6 +672,8 @@ export default function FunnelsDirectoryPage() {
       {/* Create Funnel Modal */}
       {showCreateModal && (
         <div
+          role="dialog"
+          aria-modal="true"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
           onClick={(e) => {
             if (e.target === e.currentTarget) {

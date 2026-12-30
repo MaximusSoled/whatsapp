@@ -676,7 +676,7 @@ export default function BroadcastsPage() {
                 1. Configuração &amp; Chips de Envio
               </span>
               <span className="text-[11px] text-zinc-500">
-                {selectedInstances.length} chip(s) selecionado(s)
+                {selectedInstances.length} {selectedInstances.length === 1 ? 'chip selecionado' : 'chips selecionados'}
               </span>
             </div>
 
@@ -728,7 +728,17 @@ export default function BroadcastsPage() {
                   Chips para alternância de envio
                 </label>
                 <div className="flex flex-wrap gap-2">
-                  {instances.map((i) => {
+                  {instances.length === 0 ? (
+                    <div className="flex w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-zinc-800 bg-[#09090b] px-3.5 py-2.5 text-xs text-zinc-400">
+                      <span>Nenhum WhatsApp conectado neste cliente.</span>
+                      <Link
+                        href="/instances"
+                        className="font-medium text-emerald-400 hover:text-emerald-300"
+                      >
+                        Conectar WhatsApp →
+                      </Link>
+                    </div>
+                  ) : instances.map((i) => {
                     const active = selectedInstances.includes(i.id);
                     return (
                       <button
@@ -767,7 +777,7 @@ export default function BroadcastsPage() {
                   2. Selecionar Destinatários
                 </span>
                 <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-400">
-                  {selectedList.length} selecionado(s)
+                  {selectedList.length} {selectedList.length === 1 ? 'selecionado' : 'selecionados'}
                 </span>
               </div>
 
@@ -796,7 +806,7 @@ export default function BroadcastsPage() {
                   key={id}
                   type="button"
                   onClick={() => handleTabChange(id)}
-                  className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition ${
+                  className={`flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-medium transition ${
                     audienceTab === id
                       ? 'bg-zinc-800 text-zinc-100 shadow-sm'
                       : 'text-zinc-400 hover:text-zinc-200'
@@ -876,7 +886,7 @@ export default function BroadcastsPage() {
                       type="text"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Buscar por nome, telefone ou tag..."
+                      placeholder="Buscar por nome, telefone ou etiqueta..."
                       className="w-full rounded-xl border border-zinc-800 bg-[#09090b] py-2 pl-9 pr-3 text-xs text-zinc-100 outline-none focus:border-emerald-500"
                     />
                   </div>
@@ -1437,7 +1447,7 @@ export default function BroadcastsPage() {
 
       {/* Broadcast Detail Modal */}
       {detailOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
           <div className="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-zinc-800 bg-[#111113] p-5 shadow-2xl">
             <div className="flex items-start justify-between gap-3 border-b border-zinc-800 pb-3">
               <div className="min-w-0">

@@ -227,6 +227,83 @@ export async function leadsRoutes(app: FastifyInstance) {
     };
   });
 
+  const createLeadSchema = z.object({
+    name: z.string().trim().min(1, 'Informe o nome do lead.').max(120),
+    phone: z
+      .string()
+      .trim()
+      .min(10, 'Informe um WhatsApp válido com DDI/DDD.')
+      .max(32),
+    email: z.string().trim().email('E-mail inválido.').max(254).optional().or(z.literal('')),
+    stage: crmStageEnum.optional(),
+    tags: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
+    note: z.string().trim().max(1000).optional(),
+  });
+
+  app.post('/api/leads', { preHandler: [authenticate] }, async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
+    const parsed = createLeadSchema.safeParse(request.body || {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error.flatten() });
+    }
+
+    const digits = parsed.data.phone.replace(/\D/g, '');
+    if (digits.length < 10 || digits.length > 15) {
+      return reply.code(400).send({ error: 'Informe um número de WhatsApp válido (10 a 15 dígitos).' });
+    }
+    const normalizedPhone = digits.length === 10 || digits.length === 11 ? `55${digits}` : digits;
+
+    const existing = await prisma.contact.findUnique({
+      where: { phone: normalizedPhone },
+      select: { id: true, projectId: true },
+    });
+    if (existing) {
+      if (existing.projectId === project.id) {
+        return reply.code(409).send({
+          error: 'Já existe um lead cadastrado com este WhatsApp neste cliente.',
+          existingLeadId: existing.id,
+        });
+      }
+      return reply.code(409).send({
+        error: 'Este WhatsApp já está cadastrado em outro cliente/projeto da sua conta.',
+      });
+    }
+
+    const stage = parsed.data.stage || 'new';
+    const cleanTags = Array.from(
+      new Set((parsed.data.tags || []).map((t) => t.trim().toLowerCase()).filter(Boolean)),
+    );
+
+    const lead = await prisma.contact.create({
+      data: {
+        projectId: project.id,
+        name: parsed.data.name,
+        phone: normalizedPhone,
+        email: parsed.data.email || null,
+        origin: 'manual',
+        tags: cleanTags,
+        customFields: { crmStage: stage },
+        lastEventAt: new Date(),
+      },
+      include: {
+        _count: { select: { events: true, funnelExecutions: true } },
+      },
+    });
+
+    await prisma.leadEvent.create({
+      data: {
+        contactId: lead.id,
+        eventType: 'manual_create',
+        title: `Lead adicionado manualmente na etapa ${CRM_STAGE_LABELS[stage] || stage}`,
+        metadata: { source: 'crm_manual', note: parsed.data.note || null },
+      },
+    });
+
+    return reply.code(201).send({ lead });
+  });
+
   app.get('/api/leads/:id', { preHandler: [authenticate] }, async (request, reply) => {
     const project = await resolveRequestProject(request, reply);
     if (!project) return;

@@ -256,6 +256,7 @@ export function CampaignFlowCanvas({
     startY: number;
     x: number;
     y: number;
+    moved: boolean;
   } | null>(null);
   const [isOverCanvas, setIsOverCanvas] = useState(false);
   const [dropTargetDayKey, setDropTargetDayKey] = useState<string | null>(null);
@@ -750,6 +751,7 @@ export function CampaignFlowCanvas({
         startY: e.clientY,
         x: e.clientX,
         y: e.clientY,
+        moved: false,
       };
       railDragRef.current = next;
       isOverCanvasRef.current = false;
@@ -817,6 +819,9 @@ export function CampaignFlowCanvas({
           y: pn.origY + (e.clientY - pn.startClientY),
         });
       } else if (rd) {
+        if (!rd.moved && Math.hypot(e.clientX - rd.startX, e.clientY - rd.startY) > 6) {
+          rd.moved = true;
+        }
         rd.x = e.clientX;
         rd.y = e.clientY;
         if (ghostRef.current) {
@@ -899,8 +904,7 @@ export function CampaignFlowCanvas({
             e.clientY >= rect.top &&
             e.clientY <= rect.bottom,
         );
-        const dist = Math.hypot(e.clientX - rd.startX, e.clientY - rd.startY);
-        const isClick = dist <= 4;
+        const isClick = !rd.moved && Math.hypot(e.clientX - rd.startX, e.clientY - rd.startY) <= 6;
 
         railDragRef.current = null;
         isOverCanvasRef.current = false;
@@ -1000,6 +1004,18 @@ export function CampaignFlowCanvas({
       resetLayout();
     }
   }, [resetSignal]);
+
+  const mobileFittedRef = useRef(false);
+  useEffect(() => {
+    if (mobileFittedRef.current || typeof window === 'undefined') return;
+    if (window.innerWidth < 640 && stageBounds.w > 0) {
+      mobileFittedRef.current = true;
+      const t = window.setTimeout(() => {
+        fitAll();
+      }, 90);
+      return () => window.clearTimeout(t);
+    }
+  }, [stageBounds.w]);
 
   // Focus & pulse node from quick search (Ctrl+K)
   useEffect(() => {

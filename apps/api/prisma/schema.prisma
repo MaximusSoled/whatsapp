@@ -111,7 +111,7 @@ model Campaign {
   name               String
   description        String?
   photoUrl           String?        @map("photo_url")
-  instanceId         String         @map("instance_id")
+  instanceId         String?        @map("instance_id")
   status             CampaignStatus @default(draft)
   maxMembersPerGroup Int            @default(1000) @map("max_members_per_group")
   maxClicksPerGroup  Int            @default(1800) @map("max_clicks_per_group")
@@ -128,7 +128,7 @@ model Campaign {
   updatedAt           DateTime       @updatedAt @map("updated_at")
 
   project          Project?          @relation(fields: [projectId], references: [id], onDelete: SetNull)
-  instance         Instance          @relation(fields: [instanceId], references: [id], onDelete: Cascade)
+  instance         Instance?         @relation(fields: [instanceId], references: [id], onDelete: SetNull)
   groups           WhatsappGroup[]
   redirectLinks    RedirectLink[]
   scheduledActions ScheduledAction[]

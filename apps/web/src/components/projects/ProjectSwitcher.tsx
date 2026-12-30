@@ -295,8 +295,8 @@ export function ProjectSwitcher({ onSwitch }: ProjectSwitcherProps) {
                       type="button"
                       onClick={(e) => openEditModal(project, e)}
                       aria-label={`Editar ${project.name}`}
-                      title="Editar cliente"
-                      className="shrink-0 rounded-md p-1 text-zinc-500 opacity-60 transition hover:bg-zinc-800 hover:text-zinc-200 focus:opacity-100 md:opacity-0 md:group-hover:opacity-100"
+                      title="Renomear ou excluir cliente"
+                      className="shrink-0 rounded-md p-1 text-zinc-500 opacity-70 transition hover:bg-zinc-800 hover:text-zinc-100 hover:opacity-100 focus:opacity-100"
                     >
                       <Pencil className="h-3 w-3" />
                     </button>

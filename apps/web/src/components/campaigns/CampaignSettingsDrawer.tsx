@@ -691,7 +691,7 @@ export function CampaignSettingsDrawer({
                     </p>
                   </div>
                   <span className="shrink-0 rounded-full bg-zinc-900 px-2 py-0.5 text-[10px] tabular-nums text-zinc-400">
-                    {backupInstanceIds.length} ativo(s)
+                    {backupInstanceIds.length} {backupInstanceIds.length === 1 ? 'ativo' : 'ativos'}
                   </span>
                 </div>
 

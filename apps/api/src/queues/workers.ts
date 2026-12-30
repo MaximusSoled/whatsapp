@@ -130,7 +130,7 @@ export const groupOpsWorker = new Worker(
           redirectLinks: true,
         },
       });
-      if (!campaign) return;
+      if (!campaign || !campaign.instance) return;
       const { instance: execInstance } = await resolveExecutionInstance({
         instance: campaign.instance,
         autoProvisionConfig: campaign.autoProvisionConfig,
@@ -280,6 +280,9 @@ export const schedulerWorker = new Worker(
         return;
       }
 
+      if (!action.campaign.instance) {
+        throw new Error('Conecte um WhatsApp a este lançamento antes de executar disparos.');
+      }
       // Failover strictly to explicitly selected backup admin chip if primary is down
       const { instance: execInstance, isFailover } = await resolveExecutionInstance({
         instance: action.campaign.instance,

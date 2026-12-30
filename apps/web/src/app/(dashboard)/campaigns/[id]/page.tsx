@@ -313,7 +313,7 @@ export default function CampaignDetailPage() {
             {totalMembers.toLocaleString('pt-BR')}
           </p>
           <p className="mt-0.5 text-[10.5px] tabular-nums text-zinc-500">
-            {campaign.groups.length} grupo(s) ativo(s)
+            {campaign.groups.length} {campaign.groups.length === 1 ? 'grupo ativo' : 'grupos ativos'}
           </p>
         </div>
 

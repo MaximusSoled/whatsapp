@@ -509,18 +509,23 @@ export default function InstancesPage() {
                   <AlertTriangle className="h-3.5 w-3.5 text-amber-400" />
                   Atenção / Offline
                 </p>
-                <p className="mt-1 text-xl font-semibold tabular-nums text-zinc-100">
-                  <span className={healthSummary.warning > 0 ? 'text-amber-300' : 'text-zinc-300'}>
-                    {healthSummary.warning}
-                  </span>
-                  <span className="mx-1 text-xs font-normal text-zinc-600">/</span>
-                  <span className={healthSummary.critical > 0 ? 'text-rose-400' : 'text-zinc-400'}>
-                    {healthSummary.critical}
-                  </span>
+                <p
+                  className={`mt-1 text-xl font-semibold tabular-nums ${
+                    healthSummary.critical > 0
+                      ? 'text-rose-400'
+                      : healthSummary.warning > 0
+                        ? 'text-amber-300'
+                        : 'text-zinc-100'
+                  }`}
+                >
+                  {healthSummary.warning + healthSummary.critical}
+                </p>
+                <p className="mt-0.5 text-[10px] text-zinc-500">
+                  {healthSummary.warning} atenção · {healthSummary.critical} offline
                 </p>
               </div>
               <div className="rounded-2xl border border-zinc-800/80 bg-[#111113] p-4">
-                <p className="text-[11px] text-zinc-400">Envios hoje (BRT)</p>
+                <p className="text-[11px] text-zinc-400">Envios hoje</p>
                 <p className="mt-1 text-xl font-semibold tabular-nums text-zinc-100">
                   {healthSummary.totalSentToday}
                 </p>
@@ -605,7 +610,7 @@ export default function InstancesPage() {
                             <strong className={h.failed24h > 0 ? 'text-rose-400' : 'text-zinc-300'}>
                               {h.failed24h}
                             </strong>{' '}
-                            falha(s)
+                            {h.failed24h === 1 ? 'falha' : 'falhas'}
                           </span>
                           <span className="tabular-nums">
                             {h.errorRate24h}% erro
@@ -635,7 +640,7 @@ export default function InstancesPage() {
                                   href="/funnels"
                                   className="inline-flex items-center rounded-md border border-zinc-800 bg-[#111114] px-2 py-0.5 text-[10px] text-sky-300 hover:border-sky-500/40"
                                 >
-                                  {h.dependentFunnels} fluxo(s) X1
+                                  {h.dependentFunnels} {h.dependentFunnels === 1 ? 'fluxo' : 'fluxos'} X1
                                 </Link>
                               )}
                             </div>

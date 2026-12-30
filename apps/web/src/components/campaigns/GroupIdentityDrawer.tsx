@@ -1047,7 +1047,7 @@ export function GroupIdentityDrawer({
         {/* Footer */}
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-zinc-800/80 bg-[#111114] px-5 py-3.5">
           <span className="text-[11px] text-zinc-400">
-            Alvo: <strong className="text-zinc-200">{targetAll ? `Todos (${campaign.groups.length})` : `${selectedGroupIds.length} selecionado(s)`}</strong>
+            Alvo: <strong className="text-zinc-200">{targetAll ? `Todos (${campaign.groups.length})` : `${selectedGroupIds.length} ${selectedGroupIds.length === 1 ? 'selecionado' : 'selecionados'}`}</strong>
           </span>
           <div className="flex items-center gap-2">
             <button
