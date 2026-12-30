@@ -116,12 +116,17 @@ export default function LoginPage() {
           </button>
         </form>
 
-        <div className="mt-5 border-t border-zinc-800/70 pt-4 text-center">
-          <a
-            href="/privacidade"
-            className="text-xs text-zinc-500 transition hover:text-emerald-400"
-          >
+        <div className="mt-5 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 border-t border-zinc-800/70 pt-4 text-center text-xs text-zinc-500">
+          <a href="/privacidade" className="transition hover:text-emerald-400">
             Política de Privacidade
+          </a>
+          <span aria-hidden="true">·</span>
+          <a href="/termos" className="transition hover:text-emerald-400">
+            Termos de Serviço
+          </a>
+          <span aria-hidden="true">·</span>
+          <a href="/exclusao-de-dados" className="transition hover:text-emerald-400">
+            Exclusão de Dados
           </a>
         </div>
       </div>
