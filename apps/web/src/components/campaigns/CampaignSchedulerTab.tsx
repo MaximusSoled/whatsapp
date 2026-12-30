@@ -201,6 +201,7 @@ export function CampaignSchedulerTab({
     title?: string;
     text?: string;
     phaseTag?: string;
+    scheduledFor?: string;
     type?: 'send_message' | 'open_group' | 'close_group';
   }) {
     setEditingId(null);
@@ -220,7 +221,12 @@ export function CampaignSchedulerTab({
     setSelectedGroupIds([]);
     setSpeed('normal');
     setSendMode('schedule');
-    setScheduledFor(toLocalDatetimeInput(new Date(Date.now() + 60 * 60 * 1000)));
+    const parsedSuggested = prefill?.scheduledFor ? new Date(prefill.scheduledFor) : null;
+    const validSuggested =
+      parsedSuggested && !Number.isNaN(parsedSuggested.getTime())
+        ? parsedSuggested
+        : new Date(Date.now() + 60 * 60 * 1000);
+    setScheduledFor(toLocalDatetimeInput(validSuggested));
     setHasExpiresAt(false);
     setExpiresAt('');
     setAutoTrackLinks(true);
@@ -782,11 +788,18 @@ export function CampaignSchedulerTab({
           onRunNow={(item) => void handleScheduleAction(item.id, 'run-now')}
           onDuplicateDay={(items, label) => void handleDuplicateDay(items, label)}
           onDelete={(item) => void handleScheduleAction(item.id, 'delete')}
-          onQuickCreate={(kind) => {
+          onQuickCreate={(kind, suggestedDateIso, suggestedPhaseTag) => {
             if (kind === 'update_meta') {
-              onOpenIdentityDrawer({ editing: null });
+              onOpenIdentityDrawer({
+                phaseTag: suggestedPhaseTag,
+                editing: null,
+              });
             } else {
-              openNewMessage({ type: kind });
+              openNewMessage({
+                type: kind,
+                scheduledFor: suggestedDateIso,
+                phaseTag: suggestedPhaseTag,
+              });
             }
           }}
         />
@@ -996,11 +1009,18 @@ export function CampaignSchedulerTab({
             onDuplicateDay={(items, label) => void handleDuplicateDay(items, label)}
             onDelete={(item) => void handleScheduleAction(item.id, 'delete')}
             onOpenFullScreen={onOpenFullScreen}
-            onQuickCreate={(kind) => {
+            onQuickCreate={(kind, suggestedDateIso, suggestedPhaseTag) => {
               if (kind === 'update_meta') {
-                onOpenIdentityDrawer({ editing: null });
+                onOpenIdentityDrawer({
+                  phaseTag: suggestedPhaseTag,
+                  editing: null,
+                });
               } else {
-                openNewMessage({ type: kind });
+                openNewMessage({
+                  type: kind,
+                  scheduledFor: suggestedDateIso,
+                  phaseTag: suggestedPhaseTag,
+                });
               }
             }}
           />

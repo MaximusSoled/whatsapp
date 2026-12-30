@@ -32,7 +32,7 @@ interface CampaignFlowCanvasProps {
   onEditTimer?: (item: ScheduleItem) => void;
   onDuplicate: (item: ScheduleItem) => void;
   onDelete: (item: ScheduleItem) => void;
-  onQuickCreate: (kind: QuickDropKind, suggestedDateIso?: string) => void;
+  onQuickCreate: (kind: QuickDropKind, suggestedDateIso?: string, suggestedPhaseTag?: string) => void;
   onRunNow?: (item: ScheduleItem) => void;
   onDuplicateDay?: (dayItems: ScheduleItem[], dayLabel: string) => void;
   onOpenGroups?: () => void;
@@ -234,9 +234,29 @@ export function CampaignFlowCanvas({
   const [railDrag, setRailDrag] = useState<{
     kind: QuickDropKind | 'timer' | 'campaign' | 'note';
     label: string;
+    startX: number;
+    startY: number;
     x: number;
     y: number;
   } | null>(null);
+  const [isOverCanvas, setIsOverCanvas] = useState(false);
+  const [dropTargetDayKey, setDropTargetDayKey] = useState<string | null>(null);
+
+  const ghostRef = useRef<HTMLDivElement | null>(null);
+  const ghostTextRef = useRef<HTMLSpanElement | null>(null);
+  const draggingNodeRef = useRef(draggingNode);
+  const panningRef = useRef(panning);
+  const connectingFromRef = useRef(connectingFrom);
+  const railDragRef = useRef(railDrag);
+  const zoomRef = useRef(zoom);
+  const panRef = useRef(pan);
+  const isOverCanvasRef = useRef(false);
+  const dropTargetDayKeyRef = useRef<string | null>(null);
+  const dayGroupsRef = useRef<DayGroup[]>([]);
+  const getPosRef = useRef<(id: string) => NodePos>(() => ({ x: 100, y: 100 }));
+  const phaseFilterRef = useRef(phaseFilter);
+  const onQuickCreateRef = useRef(onQuickCreate);
+  const onOpenSettingsRef = useRef(onOpenSettings);
 
   const [nodeMenu, setNodeMenu] = useState<{
     nodeId: string;
@@ -406,7 +426,12 @@ export function CampaignFlowCanvas({
         e.preventDefault();
         handleUndo();
       } else if (e.key === 'Escape') {
+        railDragRef.current = null;
+        isOverCanvasRef.current = false;
+        dropTargetDayKeyRef.current = null;
         setRailDrag(null);
+        setIsOverCanvas(false);
+        setDropTargetDayKey(null);
         setConnectingFrom(null);
         setNodeMenu(null);
         setEdgeMenu(null);
@@ -614,98 +639,301 @@ export function CampaignFlowCanvas({
     return () => el.removeEventListener('wheel', onWheel);
   }, []);
 
-  // Global pointer drag handlers (nodes, notes, pan, manual port wiring, rail drop)
+  // Keep latest values in refs so pointer listeners never rebind per pixel
+  draggingNodeRef.current = draggingNode;
+  panningRef.current = panning;
+  connectingFromRef.current = connectingFrom;
+  railDragRef.current = railDrag;
+  zoomRef.current = zoom;
+  panRef.current = pan;
+  dayGroupsRef.current = dayGroups;
+  getPosRef.current = getPos;
+  phaseFilterRef.current = phaseFilter;
+  onQuickCreateRef.current = onQuickCreate;
+  onOpenSettingsRef.current = onOpenSettings;
+  const pushUndoRef = useRef(pushUndo);
+  pushUndoRef.current = pushUndo;
+
+  const findTargetDay = useCallback((canvasY: number) => {
+    const days = dayGroupsRef.current;
+    if (days.length === 0) return null;
+    let best: { day: DayGroup; rowIdx: number; dist: number } | null = null;
+    for (let i = 0; i < days.length; i += 1) {
+      const day = days[i];
+      const first = day.items[0];
+      if (!first) continue;
+      const tp = getPosRef.current(`timer_${first.id}`);
+      const rowTop = tp.y - 52;
+      const rowBottom = tp.y + 148;
+      const dist = canvasY < rowTop ? rowTop - canvasY : canvasY > rowBottom ? canvasY - rowBottom : 0;
+      if (dist <= 150 && (!best || dist < best.dist)) {
+        best = { day, rowIdx: i, dist };
+      }
+    }
+    if (!best) return null;
+
+    const lastItem = best.day.items[best.day.items.length - 1];
+    const baseDate = new Date(lastItem.scheduledFor);
+    let suggestedDate = new Date(baseDate.getTime() + 60 * 60 * 1000);
+    // Keep drop on the same local calendar day as the lane
+    if (
+      suggestedDate.getFullYear() !== baseDate.getFullYear() ||
+      suggestedDate.getMonth() !== baseDate.getMonth() ||
+      suggestedDate.getDate() !== baseDate.getDate()
+    ) {
+      suggestedDate = new Date(baseDate);
+      suggestedDate.setHours(23, 30, 0, 0);
+    }
+
+    let suggestedPhaseTag = phaseFilterRef.current !== 'all' ? phaseFilterRef.current : undefined;
+    if (!suggestedPhaseTag) {
+      const counts = new Map<string, number>();
+      for (const it of best.day.items) {
+        const tag = it.payload?.phaseTag?.trim();
+        if (tag) counts.set(tag, (counts.get(tag) || 0) + 1);
+      }
+      let bestTag: string | undefined;
+      let bestCount = 0;
+      for (const [tag, c] of counts.entries()) {
+        if (c > bestCount) {
+          bestCount = c;
+          bestTag = tag;
+        }
+      }
+      suggestedPhaseTag = bestTag;
+    }
+
+    return {
+      dayKey: best.day.dayKey,
+      label: `Dia ${best.rowIdx + 1} (${best.day.label})`,
+      suggestedDateIso: suggestedDate.toISOString(),
+      suggestedPhaseTag,
+    };
+  }, []);
+
+  const startRailDrag = useCallback(
+    (
+      kind: QuickDropKind | 'timer' | 'campaign' | 'note',
+      label: string,
+      e: React.PointerEvent<HTMLButtonElement>,
+    ) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const next = {
+        kind,
+        label,
+        startX: e.clientX,
+        startY: e.clientY,
+        x: e.clientX,
+        y: e.clientY,
+      };
+      railDragRef.current = next;
+      isOverCanvasRef.current = false;
+      dropTargetDayKeyRef.current = null;
+      setRailDrag(next);
+      setIsOverCanvas(false);
+      setDropTargetDayKey(null);
+      setMobileRailOpen(false);
+    },
+    [],
+  );
+
+  const isInteracting = Boolean(draggingNode || panning || railDrag || connectingFrom);
+
+  // Stable global pointer drag handlers (never rebind mid-drag)
   useEffect(() => {
-    if (!draggingNode && !panning && !railDrag && !connectingFrom) return;
+    if (!isInteracting) return;
+
+    const clearAllInteractions = () => {
+      draggingNodeRef.current = null;
+      panningRef.current = null;
+      connectingFromRef.current = null;
+      railDragRef.current = null;
+      isOverCanvasRef.current = false;
+      dropTargetDayKeyRef.current = null;
+      setDraggingNode(null);
+      setPanning(null);
+      setConnectingFrom(null);
+      setRailDrag(null);
+      setIsOverCanvas(false);
+      setDropTargetDayKey(null);
+    };
+
     const onMove = (e: PointerEvent) => {
-      if (draggingNode) {
-        const dx = (e.clientX - draggingNode.startClientX) / zoom;
-        const dy = (e.clientY - draggingNode.startClientY) / zoom;
-        const moved = draggingNode.moved || Math.abs(dx) > 3 || Math.abs(dy) > 3;
-        if (moved) dragMovedRef.current = true;
-        setDraggingNode((cur) => (cur ? { ...cur, moved } : null));
-        if (draggingNode.isNote) {
+      const dn = draggingNodeRef.current;
+      const pn = panningRef.current;
+      const rd = railDragRef.current;
+      const cf = connectingFromRef.current;
+      const curZoom = zoomRef.current;
+      const curPan = panRef.current;
+
+      if (dn) {
+        const dx = (e.clientX - dn.startClientX) / curZoom;
+        const dy = (e.clientY - dn.startClientY) / curZoom;
+        const moved = dn.moved || Math.abs(dx) > 3 || Math.abs(dy) > 3;
+        if (moved) {
+          dragMovedRef.current = true;
+          dn.moved = true;
+        }
+        if (dn.isNote) {
           setNotes((prev) =>
             prev.map((n) =>
-              n.id === draggingNode.id
-                ? { ...n, x: draggingNode.origX + dx, y: draggingNode.origY + dy }
-                : n,
+              n.id === dn.id ? { ...n, x: dn.origX + dx, y: dn.origY + dy } : n,
             ),
           );
         } else {
           setPositions((prev) => ({
             ...prev,
-            [draggingNode.id]: {
-              x: draggingNode.origX + dx,
-              y: draggingNode.origY + dy,
-            },
+            [dn.id]: { x: dn.origX + dx, y: dn.origY + dy },
           }));
         }
-      } else if (panning) {
+      } else if (pn) {
         setPan({
-          x: panning.origX + (e.clientX - panning.startClientX),
-          y: panning.origY + (e.clientY - panning.startClientY),
+          x: pn.origX + (e.clientX - pn.startClientX),
+          y: pn.origY + (e.clientY - pn.startClientY),
         });
-      } else if (railDrag) {
-        setRailDrag((cur) => (cur ? { ...cur, x: e.clientX, y: e.clientY } : null));
-      } else if (connectingFrom) {
+      } else if (rd) {
+        rd.x = e.clientX;
+        rd.y = e.clientY;
+        if (ghostRef.current) {
+          ghostRef.current.style.transform = `translate3d(${e.clientX + 14}px, ${e.clientY + 14}px, 0)`;
+        }
+        const rect = viewportRef.current?.getBoundingClientRect();
+        const over = Boolean(
+          rect &&
+            e.clientX >= rect.left &&
+            e.clientX <= rect.right &&
+            e.clientY >= rect.top &&
+            e.clientY <= rect.bottom,
+        );
+        if (over !== isOverCanvasRef.current) {
+          isOverCanvasRef.current = over;
+          setIsOverCanvas(over);
+        }
+        let nextDayKey: string | null = null;
+        let ghostLabel = `+ ${rd.label}`;
+        if (over && rect && rd.kind !== 'note' && rd.kind !== 'campaign') {
+          const canvasY = (e.clientY - rect.top - curPan.y) / curZoom;
+          const target = findTargetDay(canvasY);
+          if (target) {
+            nextDayKey = target.dayKey;
+            ghostLabel = `+ ${rd.label} · ${target.label}`;
+          }
+        }
+        if (ghostTextRef.current) {
+          ghostTextRef.current.textContent = ghostLabel;
+        }
+        if (nextDayKey !== dropTargetDayKeyRef.current) {
+          dropTargetDayKeyRef.current = nextDayKey;
+          setDropTargetDayKey(nextDayKey);
+        }
+      } else if (cf) {
         const rect = viewportRef.current?.getBoundingClientRect();
         if (rect) {
           setMouseCanvas({
-            x: (e.clientX - rect.left - pan.x) / zoom,
-            y: (e.clientY - rect.top - pan.y) / zoom,
+            x: (e.clientX - rect.left - curPan.x) / curZoom,
+            y: (e.clientY - rect.top - curPan.y) / curZoom,
           });
         }
       }
     };
+
     const onUp = (e: PointerEvent) => {
-      if (draggingNode) {
-        if (draggingNode.moved) {
-          pushUndo(draggingNode.snapshot);
+      const dn = draggingNodeRef.current;
+      const pn = panningRef.current;
+      const rd = railDragRef.current;
+      const cf = connectingFromRef.current;
+      const curZoom = zoomRef.current;
+      const curPan = panRef.current;
+
+      if (dn) {
+        if (dn.moved) {
+          pushUndoRef.current(dn.snapshot);
           setTimeout(() => {
             dragMovedRef.current = false;
           }, 0);
         } else {
           dragMovedRef.current = false;
         }
+        draggingNodeRef.current = null;
         setDraggingNode(null);
       }
-      if (panning) setPanning(null);
-      if (connectingFrom) setConnectingFrom(null);
-      if (railDrag) {
+      if (pn) {
+        panningRef.current = null;
+        setPanning(null);
+      }
+      if (cf) {
+        connectingFromRef.current = null;
+        setConnectingFrom(null);
+      }
+      if (rd) {
         const rect = viewportRef.current?.getBoundingClientRect();
-        if (
+        const insideCanvas = Boolean(
           rect &&
-          e.clientX >= rect.left &&
-          e.clientX <= rect.right &&
-          e.clientY >= rect.top &&
-          e.clientY <= rect.bottom
-        ) {
-          if (railDrag.kind === 'note') {
-            pushUndo();
-            const nx = Math.round((e.clientX - rect.left - pan.x) / zoom) - 95;
-            const ny = Math.round((e.clientY - rect.top - pan.y) / zoom) - 24;
+            e.clientX >= rect.left &&
+            e.clientX <= rect.right &&
+            e.clientY >= rect.top &&
+            e.clientY <= rect.bottom,
+        );
+        const dist = Math.hypot(e.clientX - rd.startX, e.clientY - rd.startY);
+        const isClick = dist <= 4;
+
+        railDragRef.current = null;
+        isOverCanvasRef.current = false;
+        dropTargetDayKeyRef.current = null;
+        setRailDrag(null);
+        setIsOverCanvas(false);
+        setDropTargetDayKey(null);
+
+        if (insideCanvas || isClick) {
+          if (rd.kind === 'note') {
+            pushUndoRef.current();
+            const nx =
+              insideCanvas && rect
+                ? Math.round((e.clientX - rect.left - curPan.x) / curZoom) - 95
+                : Math.round(((rect?.width || 600) / 2 - curPan.x) / curZoom) - 95;
+            const ny =
+              insideCanvas && rect
+                ? Math.round((e.clientY - rect.top - curPan.y) / curZoom) - 24
+                : Math.round(((rect?.height || 400) / 2 - curPan.y) / curZoom) - 24;
             const newId = `note_${Date.now().toString(36)}`;
             setNotes((prev) => [...prev, { id: newId, x: nx, y: ny, text: 'Nota da equipe...' }]);
             setEditingNoteId(newId);
-          } else if (railDrag.kind === 'campaign') {
-            onOpenSettings?.();
-          } else if (railDrag.kind === 'timer') {
-            onQuickCreate('send_message', new Date(Date.now() + 3600_000).toISOString());
+          } else if (rd.kind === 'campaign') {
+            onOpenSettingsRef.current?.();
           } else {
-            onQuickCreate(railDrag.kind, new Date(Date.now() + 3600_000).toISOString());
+            const target =
+              insideCanvas && rect
+                ? findTargetDay((e.clientY - rect.top - curPan.y) / curZoom)
+                : null;
+            const fallbackDate = new Date(Date.now() + 3600_000).toISOString();
+            const fallbackPhase = phaseFilterRef.current !== 'all' ? phaseFilterRef.current : undefined;
+            const resolvedKind: QuickDropKind = rd.kind === 'timer' ? 'send_message' : rd.kind;
+            onQuickCreateRef.current(
+              resolvedKind,
+              target?.suggestedDateIso || fallbackDate,
+              target?.suggestedPhaseTag || fallbackPhase,
+            );
           }
         }
-        setRailDrag(null);
       }
     };
+
+    const onCancel = () => {
+      clearAllInteractions();
+    };
+
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('blur', onCancel);
     return () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('blur', onCancel);
     };
-  }, [draggingNode, panning, railDrag, connectingFrom, zoom, pan, pushUndo, onQuickCreate, onOpenSettings]);
+  }, [isInteracting, findTargetDay]);
 
   // Close menus on outside click
   useEffect(() => {
@@ -819,76 +1047,66 @@ export function CampaignFlowCanvas({
         </button>
       )}
 
-      {/* SLIM ICONIC LEFT RAIL (exact match to prototype image_2.png) */}
+      {/* SLIM ICONIC LEFT RAIL (compact so all 7 items fit on laptop screens) */}
       <aside
-        className={`z-20 w-[82px] shrink-0 flex-col items-center justify-between border-r border-zinc-800/80 bg-[#0c0c0e] px-1.5 py-3 sm:w-[90px] ${
+        className={`z-20 w-[82px] shrink-0 flex-col items-center justify-between gap-2 border-r border-zinc-800/80 bg-[#0c0c0e] px-1.5 py-2 sm:w-[90px] ${
           mobileRailOpen ? 'flex' : 'hidden md:flex'
         }`}
       >
-        <div className="flex w-full flex-col items-center space-y-2 overflow-y-auto">
+        <div className="flex min-h-0 w-full flex-1 flex-col items-center space-y-1 overflow-y-auto pb-1">
           <button
             type="button"
             onClick={() => setMobileRailOpen(false)}
             aria-label="Recolher barra de etapas"
-            className="mb-0.5 flex h-7 w-full items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:text-zinc-100 md:hidden"
+            className="mb-0.5 flex h-7 w-full shrink-0 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:text-zinc-100 md:hidden"
           >
             <X className="h-3.5 w-3.5" />
           </button>
-          <p className="text-center text-[9.5px] leading-tight text-zinc-500">
-            Arraste p/
-            <br />o fluxo
+          <p className="shrink-0 text-center text-[9px] leading-tight text-zinc-500">
+            Arraste ou
+            <br />
+            clique p/ criar
           </p>
 
           {/* ORIGEM */}
-          <div className="flex w-full flex-col items-center space-y-1">
-            <span className="text-[9px] uppercase tracking-wider text-zinc-600">Origem</span>
+          <div className="flex w-full shrink-0 flex-col items-center space-y-0.5">
+            <span className="text-[8.5px] uppercase tracking-wider text-zinc-600">Origem</span>
             <button
               type="button"
-              onPointerDown={(e) => {
-                if (e.button !== 0) return;
-                e.preventDefault();
-                setRailDrag({ kind: 'campaign', label: 'Campanha', x: e.clientX, y: e.clientY });
-              }}
-              title="Campanha que recebe os grupos"
-              className="flex w-full cursor-grab touch-none flex-col items-center gap-1 rounded-lg py-1.5 transition hover:bg-zinc-900 active:cursor-grabbing"
+              onPointerDown={(e) => startRailDrag('campaign', 'Campanha', e)}
+              title="Arraste ou clique para abrir configurações da campanha"
+              className="flex w-full cursor-grab touch-none flex-col items-center gap-0.5 rounded-lg py-1 transition hover:bg-zinc-900 active:cursor-grabbing"
             >
-              <Link2 className="h-[17px] w-[17px] text-zinc-200" />
-              <span className="text-center text-[9.5px] leading-tight text-zinc-400">Campanha</span>
+              <Link2 className="h-4 w-4 text-zinc-200" />
+              <span className="text-center text-[9px] leading-tight text-zinc-400">Campanha</span>
             </button>
           </div>
 
           {/* AGENDA */}
-          <div className="flex w-full flex-col items-center space-y-1 border-t border-zinc-800/70 pt-1.5">
-            <span className="text-[9px] uppercase tracking-wider text-zinc-600">Agenda</span>
+          <div className="flex w-full shrink-0 flex-col items-center space-y-0.5 border-t border-zinc-800/70 pt-1">
+            <span className="text-[8.5px] uppercase tracking-wider text-zinc-600">Agenda</span>
             <button
               type="button"
-              onPointerDown={(e) => {
-                if (e.button !== 0) return;
-                e.preventDefault();
-                setRailDrag({ kind: 'timer', label: 'Horário', x: e.clientX, y: e.clientY });
-              }}
-              title="Define quando disparar"
-              className="flex w-full cursor-grab touch-none flex-col items-center gap-1 rounded-lg py-1.5 transition hover:bg-zinc-900 active:cursor-grabbing"
+              onPointerDown={(e) => startRailDrag('timer', 'Horário', e)}
+              title="Arraste para um dia ou clique para agendar disparo"
+              className="flex w-full cursor-grab touch-none flex-col items-center gap-0.5 rounded-lg py-1 transition hover:bg-zinc-900 active:cursor-grabbing"
             >
-              <AlarmClock className="h-[18px] w-[18px] text-sky-400" />
-              <span className="text-[9.5px] font-medium text-zinc-300">Horário</span>
+              <AlarmClock className="h-4 w-4 text-sky-400" />
+              <span className="text-[9px] font-medium text-zinc-300">Horário</span>
             </button>
           </div>
 
           {/* DISPAROS */}
-          <div className="flex w-full flex-col items-center space-y-1 border-t border-zinc-800/70 pt-1.5">
-            <span className="text-[9px] uppercase tracking-wider text-zinc-600">Disparos</span>
+          <div className="flex w-full shrink-0 flex-col items-center space-y-0.5 border-t border-zinc-800/70 pt-1">
+            <span className="text-[8.5px] uppercase tracking-wider text-zinc-600">Disparos</span>
             <button
               type="button"
-              onPointerDown={(e) => {
-                if (e.button !== 0) return;
-                e.preventDefault();
-                setRailDrag({ kind: 'update_meta', label: 'Editar grupos', x: e.clientX, y: e.clientY });
-              }}
-              className="flex w-full cursor-grab touch-none flex-col items-center gap-1 rounded-lg py-1.5 transition hover:bg-zinc-900 active:cursor-grabbing"
+              onPointerDown={(e) => startRailDrag('update_meta', 'Editar grupos', e)}
+              title="Arraste ou clique para agendar troca de capa, nome e descrição"
+              className="flex w-full cursor-grab touch-none flex-col items-center gap-0.5 rounded-lg py-1 transition hover:bg-zinc-900 active:cursor-grabbing"
             >
-              <Settings className="h-[17px] w-[17px] text-zinc-300" />
-              <span className="text-center text-[9.5px] leading-tight text-zinc-400">
+              <Settings className="h-[15px] w-[15px] text-zinc-300" />
+              <span className="text-center text-[9px] leading-tight text-zinc-400">
                 Editar
                 <br />
                 grupos
@@ -897,71 +1115,59 @@ export function CampaignFlowCanvas({
 
             <button
               type="button"
-              onPointerDown={(e) => {
-                if (e.button !== 0) return;
-                e.preventDefault();
-                setRailDrag({ kind: 'send_message', label: 'WhatsApp', x: e.clientX, y: e.clientY });
-              }}
-              className="flex w-full cursor-grab touch-none flex-col items-center gap-1 rounded-lg py-1.5 transition hover:bg-zinc-900 active:cursor-grabbing"
+              onPointerDown={(e) => startRailDrag('send_message', 'WhatsApp', e)}
+              title="Arraste para um dia ou clique para criar mensagem nos grupos"
+              className="flex w-full cursor-grab touch-none flex-col items-center gap-0.5 rounded-lg py-1 transition hover:bg-zinc-900 active:cursor-grabbing"
             >
-              <MessageCircle className="h-[17px] w-[17px] text-emerald-400" />
-              <span className="text-[9.5px] text-zinc-400">WhatsApp</span>
+              <MessageCircle className="h-[15px] w-[15px] text-emerald-400" />
+              <span className="text-[9px] text-zinc-400">WhatsApp</span>
             </button>
 
             <button
               type="button"
-              onPointerDown={(e) => {
-                if (e.button !== 0) return;
-                e.preventDefault();
-                setRailDrag({ kind: 'open_group', label: 'Abrir grupo', x: e.clientX, y: e.clientY });
-              }}
+              onPointerDown={(e) => startRailDrag('open_group', 'Abrir grupo', e)}
+              title="Arraste para um dia ou clique para abrir grupos"
               className="flex w-full cursor-grab touch-none flex-col items-center gap-0.5 rounded-lg py-1 transition hover:bg-zinc-900 active:cursor-grabbing"
             >
-              <Unlock className="h-[15px] w-[15px] text-teal-400" />
-              <span className="text-[9.5px] text-zinc-400">Abrir</span>
+              <Unlock className="h-[14px] w-[14px] text-teal-400" />
+              <span className="text-[9px] text-zinc-400">Abrir</span>
             </button>
 
             <button
               type="button"
-              onPointerDown={(e) => {
-                if (e.button !== 0) return;
-                e.preventDefault();
-                setRailDrag({ kind: 'close_group', label: 'Fechar grupo', x: e.clientX, y: e.clientY });
-              }}
+              onPointerDown={(e) => startRailDrag('close_group', 'Fechar grupo', e)}
+              title="Arraste para um dia ou clique para fechar grupos"
               className="flex w-full cursor-grab touch-none flex-col items-center gap-0.5 rounded-lg py-1 transition hover:bg-zinc-900 active:cursor-grabbing"
             >
-              <Lock className="h-[15px] w-[15px] text-amber-400" />
-              <span className="text-[9.5px] text-zinc-400">Fechar</span>
+              <Lock className="h-[14px] w-[14px] text-amber-400" />
+              <span className="text-[9px] text-zinc-400">Fechar</span>
             </button>
           </div>
 
           {/* EXTRAS */}
-          <div className="flex w-full flex-col items-center space-y-1 border-t border-zinc-800/70 pt-1.5">
-            <span className="text-[9px] uppercase tracking-wider text-zinc-600">Extras</span>
+          <div className="flex w-full shrink-0 flex-col items-center space-y-0.5 border-t border-zinc-800/70 pt-1">
+            <span className="text-[8.5px] uppercase tracking-wider text-zinc-600">Extras</span>
             <button
               type="button"
-              onPointerDown={(e) => {
-                if (e.button !== 0) return;
-                e.preventDefault();
-                setRailDrag({ kind: 'note', label: 'Nota', x: e.clientX, y: e.clientY });
-              }}
+              onPointerDown={(e) => startRailDrag('note', 'Nota', e)}
+              title="Arraste para o fluxo ou clique para adicionar anotação"
               className="flex w-full cursor-grab touch-none flex-col items-center gap-0.5 rounded-lg py-1 transition hover:bg-zinc-900 active:cursor-grabbing"
             >
-              <Type className="h-4 w-4 text-zinc-300" />
-              <span className="text-[9.5px] text-zinc-400">Nota</span>
+              <Type className="h-[14px] w-[14px] text-zinc-300" />
+              <span className="text-[9px] text-zinc-400">Nota</span>
             </button>
           </div>
         </div>
 
         {/* Fixed Green GERENCIAR GRUPOS */}
-        <div className="w-full space-y-1.5 border-t border-zinc-800/70 pt-2">
+        <div className="w-full shrink-0 space-y-1 border-t border-zinc-800/70 pt-2">
           {onOpenGroups && (
             <button
               type="button"
               onClick={onOpenGroups}
-              className="flex w-full flex-col items-center gap-1 rounded-lg bg-emerald-500 px-1 py-2.5 text-zinc-950 transition hover:bg-emerald-400"
+              className="flex w-full flex-col items-center gap-1 rounded-lg bg-emerald-500 px-1 py-2 text-zinc-950 transition hover:bg-emerald-400"
             >
-              <MessageCircle className="h-[17px] w-[17px]" strokeWidth={2.2} />
+              <MessageCircle className="h-4 w-4" strokeWidth={2.2} />
               <span className="text-center text-[9px] font-bold uppercase leading-tight tracking-tight">
                 Gerenciar
                 <br />
@@ -969,7 +1175,7 @@ export function CampaignFlowCanvas({
               </span>
             </button>
           )}
-          <p className="hidden text-center text-[8.5px] leading-snug text-zinc-600 sm:block">
+          <p className="hidden text-center text-[8px] leading-snug text-zinc-600 sm:block">
             Arraste ○→○
             <br />
             Botão direito
@@ -996,13 +1202,25 @@ export function CampaignFlowCanvas({
             origY: pan.y,
           });
         }}
-        className="relative flex-1 cursor-grab overflow-hidden active:cursor-grabbing"
+        className={`relative flex-1 cursor-grab overflow-hidden active:cursor-grabbing ${
+          railDrag && isOverCanvas ? 'ring-2 ring-inset ring-emerald-500/45' : ''
+        }`}
         style={{
           backgroundColor: '#09090b',
           backgroundImage: 'radial-gradient(#1f1f24 1px, transparent 1px)',
           backgroundSize: '20px 20px',
         }}
       >
+        {/* Active drop-zone banner while dragging from left rail */}
+        {railDrag && isOverCanvas && (
+          <div className="pointer-events-none absolute inset-x-0 top-3 z-20 flex justify-center px-4">
+            <div className="rounded-full border border-emerald-500/45 bg-[#0c0c0e]/95 px-3.5 py-1 text-[11px] font-medium text-emerald-300 shadow-lg backdrop-blur-md">
+              Solte para adicionar {railDrag.label}
+              {dropTargetDayKey ? ' neste dia' : ''}
+            </div>
+          </div>
+        )}
+
         {/* Empty canvas hint */}
         {dayGroups.length === 0 && (
           <div className="pointer-events-none absolute inset-x-0 bottom-12 z-10 flex justify-center px-4">
@@ -1195,8 +1413,12 @@ export function CampaignFlowCanvas({
                   });
                 }}
                 title={onDuplicateDay ? 'Botão direito para duplicar este dia' : undefined}
-                className={`truncate rounded-md border border-zinc-800/90 bg-[#0d0d10]/90 px-3 py-1.5 text-center text-[10px] font-semibold tracking-wider text-zinc-300 transition ${
-                  onDuplicateDay ? 'cursor-pointer hover:border-zinc-600' : ''
+                className={`truncate rounded-md border px-3 py-1.5 text-center text-[10px] font-semibold tracking-wider transition ${
+                  railDrag && isOverCanvas && dropTargetDayKey === day.dayKey
+                    ? 'border-emerald-400/85 bg-emerald-500/20 text-emerald-200 shadow-lg shadow-emerald-500/10'
+                    : `border-zinc-800/90 bg-[#0d0d10]/90 text-zinc-300 ${
+                        onDuplicateDay ? 'cursor-pointer hover:border-zinc-600' : ''
+                      }`
                 }`}
               >
                 {getDayShortLabel(day, rowIdx)}
@@ -1625,13 +1847,19 @@ export function CampaignFlowCanvas({
         </div>
       </div>
 
-      {/* Drag Ghost */}
+      {/* Drag Ghost (positioned directly via ref for 60fps drag) */}
       {railDrag && (
         <div
-          style={{ position: 'fixed', left: railDrag.x + 12, top: railDrag.y + 12 }}
-          className="pointer-events-none z-[90] rounded-lg border border-emerald-500/60 bg-[#111114]/95 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-300 shadow-2xl"
+          ref={ghostRef}
+          style={{
+            position: 'fixed',
+            left: 0,
+            top: 0,
+            transform: `translate3d(${railDrag.x + 14}px, ${railDrag.y + 14}px, 0)`,
+          }}
+          className="pointer-events-none z-[90] rounded-lg border border-emerald-500/60 bg-[#111114]/95 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-300 shadow-2xl will-change-transform"
         >
-          + {railDrag.label}
+          <span ref={ghostTextRef}>+ {railDrag.label}</span>
         </div>
       )}
 
