@@ -115,6 +115,15 @@ export default function LoginPage() {
             {loading ? 'Entrando...' : 'Entrar no Painel'}
           </button>
         </form>
+
+        <div className="mt-5 border-t border-zinc-800/70 pt-4 text-center">
+          <a
+            href="/privacidade"
+            className="text-xs text-zinc-500 transition hover:text-emerald-400"
+          >
+            Política de Privacidade
+          </a>
+        </div>
       </div>
     </main>
   );
