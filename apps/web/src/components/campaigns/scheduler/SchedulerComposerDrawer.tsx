@@ -1,5 +1,6 @@
 'use client';
 
+import { useEffect, useRef } from 'react';
 import type { Dispatch, FormEvent, MutableRefObject, SetStateAction } from 'react';
 import {
   ArrowDown,
@@ -143,6 +144,24 @@ export function SchedulerComposerDrawer({
   onMoveBlock,
   onRemoveBlock,
 }: SchedulerComposerDrawerProps) {
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    if (!open && resizeCleanupRef.current) {
+      resizeCleanupRef.current();
+      resizeCleanupRef.current = null;
+    }
+  }, [open]);
+
+  useEffect(() => {
+    return () => {
+      if (resizeCleanupRef.current) {
+        resizeCleanupRef.current();
+        resizeCleanupRef.current = null;
+      }
+    };
+  }, []);
+
   if (!open) return null;
 
   return (
@@ -572,7 +591,12 @@ export function SchedulerComposerDrawer({
                                 setTextHeights((prev) => ({ ...prev, [blk.id]: next }));
                               }}
                               onPointerDown={(e) => {
+                                if (e.button !== 0) return;
                                 e.preventDefault();
+                                if (resizeCleanupRef.current) {
+                                  resizeCleanupRef.current();
+                                  resizeCleanupRef.current = null;
+                                }
                                 const startY = e.clientY;
                                 const el = textAreaRefs.current[blk.id];
                                 const startH =
@@ -584,12 +608,20 @@ export function SchedulerComposerDrawer({
                                   );
                                   setTextHeights((prev) => ({ ...prev, [blk.id]: next }));
                                 };
-                                const onUp = () => {
+                                const cleanup = () => {
                                   window.removeEventListener('pointermove', onMove);
-                                  window.removeEventListener('pointerup', onUp);
+                                  window.removeEventListener('pointerup', cleanup);
+                                  window.removeEventListener('pointercancel', cleanup);
+                                  window.removeEventListener('blur', cleanup);
+                                  if (resizeCleanupRef.current === cleanup) {
+                                    resizeCleanupRef.current = null;
+                                  }
                                 };
+                                resizeCleanupRef.current = cleanup;
                                 window.addEventListener('pointermove', onMove);
-                                window.addEventListener('pointerup', onUp);
+                                window.addEventListener('pointerup', cleanup);
+                                window.addEventListener('pointercancel', cleanup);
+                                window.addEventListener('blur', cleanup);
                               }}
                               className="inline-flex h-5 cursor-ns-resize items-center justify-center rounded-full border border-zinc-800/80 bg-zinc-950 px-3 text-zinc-500 transition hover:border-emerald-500/40 hover:text-emerald-400"
                             >

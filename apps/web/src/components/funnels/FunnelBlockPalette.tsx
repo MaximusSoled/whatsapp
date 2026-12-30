@@ -87,7 +87,7 @@ export function FunnelBlockPalette({ onSelect, onClose }: FunnelBlockPaletteProp
         </button>
       </div>
 
-      <div className="flex-1 space-y-3 overflow-y-auto px-2 py-2.5">
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-2 py-2.5">
         {BLOCK_CATEGORIES.map((cat) => {
           const items = BLOCK_CATALOG.filter((b) => b.category === cat.id);
           return (
