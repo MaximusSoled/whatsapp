@@ -386,3 +386,21 @@ export function computeDisconnectedActionIds(params: {
   return disconnected;
 }
 
+/**
+ * Guards BullMQ re-enqueueing triggered by canvas-state reconnects (NO-07/NO-09):
+ * never auto-fires disconnected, paused, expired, or already-past schedules with delay: 0.
+ */
+export function shouldEnqueueOnCanvasSync(params: {
+  shouldDisconnect: boolean;
+  targetFilter?: unknown;
+  expiresAt?: unknown;
+  scheduledFor: Date;
+  now?: number;
+}): boolean {
+  const { shouldDisconnect, targetFilter, expiresAt, scheduledFor, now = Date.now() } = params;
+  if (shouldDisconnect) return false;
+  if (targetFilter === 'paused') return false;
+  if (isScheduleExpired(expiresAt, now)) return false;
+  if (scheduledFor.getTime() <= now) return false;
+  return true;
+}

@@ -263,6 +263,7 @@ describe('MUST-18 audio -> ptt & safe group URL tracking', () => {
 
 import {
   computeDisconnectedActionIds,
+  shouldEnqueueOnCanvasSync,
   computeNextRecurrenceDate,
   isScheduleHeldByCanvasOrPause,
   resolveTargetGroupsByFilter,
@@ -397,4 +398,38 @@ describe('wouldCreateRelativeCycle & computeDisconnectedActionIds', () => {
     });
     assert.equal(linked.size, 0);
   });
+
+  it('never enqueues past, paused, disconnected, or expired schedules on canvas sync', () => {
+    const now = Date.parse('2026-12-30T07:00:00.000Z');
+    const future = new Date('2026-12-31T12:00:00.000Z');
+    const past = new Date('2026-12-27T12:00:00.000Z');
+
+    assert.equal(
+      shouldEnqueueOnCanvasSync({ shouldDisconnect: false, targetFilter: 'inherit', scheduledFor: future, now }),
+      true,
+    );
+    assert.equal(
+      shouldEnqueueOnCanvasSync({ shouldDisconnect: false, targetFilter: 'inherit', scheduledFor: past, now }),
+      false,
+    );
+    assert.equal(
+      shouldEnqueueOnCanvasSync({ shouldDisconnect: false, targetFilter: 'paused', scheduledFor: future, now }),
+      false,
+    );
+    assert.equal(
+      shouldEnqueueOnCanvasSync({ shouldDisconnect: true, targetFilter: 'inherit', scheduledFor: future, now }),
+      false,
+    );
+    assert.equal(
+      shouldEnqueueOnCanvasSync({
+        shouldDisconnect: false,
+        targetFilter: 'inherit',
+        expiresAt: '2026-12-29T00:00:00.000Z',
+        scheduledFor: future,
+        now,
+      }),
+      false,
+    );
+  });
 });
+

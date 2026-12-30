@@ -42,6 +42,7 @@ interface CampaignFlowCanvasProps {
   fullScreen?: boolean;
   phaseFilter?: string;
   onSynced?: () => void;
+  onFeedback?: (fb: { type: 'ok' | 'err'; text: string }) => void;
   resetSignal?: number;
   undoSignal?: number;
   onUndoAvailableChange?: (canUndo: boolean) => void;
@@ -175,6 +176,73 @@ function isStandaloneTimerNode(item: ScheduleItem): boolean {
   return item.payload?.standaloneTimer === true || isStandaloneTimerDraft(item);
 }
 
+/**
+ * Walks backwards through visible edges (cycle-safe) to locate the nearest node
+ * that carries a real scheduled timestamp (a timer node or an already-scheduled action).
+ * Never treats an unscheduled standalone action as a valid time source.
+ */
+function findUpstreamScheduleSource(
+  startNodeId: string,
+  edges: Array<{ from: string; to: string }>,
+  schedulesById: Map<string, ScheduleItem>,
+  includeSelf = true,
+): ScheduleItem | null {
+  const incoming = new Map<string, string[]>();
+  for (const e of edges) {
+    const arr = incoming.get(e.to) || [];
+    arr.push(e.from);
+    incoming.set(e.to, arr);
+  }
+  const visited = new Set<string>([startNodeId]);
+  const queue: string[] = includeSelf ? [startNodeId] : [...(incoming.get(startNodeId) || [])];
+  for (const q of queue) visited.add(q);
+
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (cur.startsWith('timer_')) {
+      const it = schedulesById.get(cur.slice(6));
+      if (it && Number.isFinite(new Date(it.scheduledFor).getTime())) return it;
+    } else if (cur.startsWith('action_')) {
+      const it = schedulesById.get(cur.slice(7));
+      if (it && Number.isFinite(new Date(it.scheduledFor).getTime())) {
+        const isUnscheduledStandalone =
+          isStandaloneActionDraft(it) &&
+          it.status !== 'done' &&
+          (it.payload?.targetFilter === 'paused' || it.payload?.disconnected === true);
+        if (!isUnscheduledStandalone) return it;
+      }
+    }
+    for (const prev of incoming.get(cur) || []) {
+      if (!visited.has(prev)) {
+        visited.add(prev);
+        queue.push(prev);
+      }
+    }
+  }
+  return null;
+}
+
+function computeReachableFromCampaign(edges: Array<{ from: string; to: string }>): Set<string> {
+  const adj = new Map<string, string[]>();
+  for (const e of edges) {
+    const arr = adj.get(e.from) || [];
+    arr.push(e.to);
+    adj.set(e.from, arr);
+  }
+  const visited = new Set<string>(['campaign']);
+  const stack = ['campaign'];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    for (const next of adj.get(cur) || []) {
+      if (!visited.has(next)) {
+        visited.add(next);
+        stack.push(next);
+      }
+    }
+  }
+  return visited;
+}
+
 function getDayShortLabel(day: DayGroup, rowIdx: number): string {
   const rawTitle = day.items[0]?.payload?.title?.trim() || '';
   const cleaned = rawTitle
@@ -208,6 +276,7 @@ export function CampaignFlowCanvas({
   fullScreen = false,
   phaseFilter = 'all',
   onSynced,
+  onFeedback,
   resetSignal,
   undoSignal,
   onUndoAvailableChange,
@@ -613,27 +682,17 @@ export function CampaignFlowCanvas({
     return list;
   }, [dayGroups, removedDefaultEdges, customEdges]);
 
+  const schedulesById = useMemo(() => {
+    const m = new Map<string, ScheduleItem>();
+    for (const s of schedules) m.set(s.id, s);
+    return m;
+  }, [schedules]);
+
   // Reachability check for honest dimmed state (NO-07)
-  const connectedNodeIds = useMemo(() => {
-    const adj = new Map<string, string[]>();
-    for (const e of visibleEdges) {
-      const arr = adj.get(e.from) || [];
-      arr.push(e.to);
-      adj.set(e.from, arr);
-    }
-    const visited = new Set<string>(['campaign']);
-    const stack = ['campaign'];
-    while (stack.length > 0) {
-      const cur = stack.pop()!;
-      for (const next of adj.get(cur) || []) {
-        if (!visited.has(next)) {
-          visited.add(next);
-          stack.push(next);
-        }
-      }
-    }
-    return visited;
-  }, [visibleEdges]);
+  const connectedNodeIds = useMemo(
+    () => computeReachableFromCampaign(visibleEdges),
+    [visibleEdges],
+  );
 
   const stageBounds = useMemo(() => {
     const cp = getPos('campaign');
@@ -1057,38 +1116,88 @@ export function CampaignFlowCanvas({
   const handleConnect = (fromId: string, toId: string) => {
     if (fromId === toId) return;
     if (visibleEdges.some((e) => e.from === fromId && e.to === toId)) return;
+
+    // Prevent silent dead wire: Campanha -> unscheduled standalone action has no time yet (NO-07/NO-13)
+    if (fromId === 'campaign' && toId.startsWith('action_')) {
+      const targetAction = schedulesById.get(toId.slice(7));
+      if (targetAction && isStandaloneActionDraft(targetAction)) {
+        const alreadyHasUpstream =
+          findUpstreamScheduleSource(toId, visibleEdges, schedulesById, false) !== null;
+        if (!alreadyHasUpstream) {
+          onFeedback?.({
+            type: 'err',
+            text: 'Conecte primeiro um Horário ou ligue depois de outra etapa já programada.',
+          });
+          return;
+        }
+      }
+    }
+
     pushUndo();
     const defId = `def_${fromId}__${toId}`;
+    const newEdge = { id: `ce_${Date.now().toString(36)}`, from: fromId, to: toId, isDefault: false };
     if (removedDefaultEdges.includes(defId)) {
       setRemovedDefaultEdges((prev) => prev.filter((id) => id !== defId));
     } else {
-      setCustomEdges((prev) => [
-        ...prev,
-        { id: `ce_${Date.now().toString(36)}`, from: fromId, to: toId },
-      ]);
+      setCustomEdges((prev) => [...prev, { id: newEdge.id, from: fromId, to: toId }]);
     }
-    // Honest backend sync (NO-07): connecting a Horário node to a standalone action copies real schedule & unpauses
-    if (fromId.startsWith('timer_') && toId.startsWith('action_')) {
-      const timerItem = schedules.find((s) => s.id === fromId.slice(6));
-      const actionItem = schedules.find((s) => s.id === toId.slice(7));
-      if (timerItem && actionItem && isStandaloneActionDraft(actionItem) && actionItem.status === 'pending') {
+
+    const nextEdges = [...visibleEdges, newEdge];
+
+    // Honest backend sync (NO-07/NO-09): connecting a Horário OR scheduled action to a standalone action
+    if ((fromId.startsWith('timer_') || fromId.startsWith('action_')) && toId.startsWith('action_')) {
+      const actionItem = schedulesById.get(toId.slice(7));
+      if (actionItem && isStandaloneActionDraft(actionItem) && actionItem.status === 'pending') {
+        const sourceItem = findUpstreamScheduleSource(fromId, nextEdges, schedulesById, true);
+        if (!sourceItem) {
+          onFeedback?.({
+            type: 'ok',
+            text: 'Ligado! Conecte também um Horário antes dessa etapa para programar o envio.',
+          });
+          return;
+        }
+        const sourceMs = new Date(sourceItem.scheduledFor).getTime();
+        const isPastSource = Number.isFinite(sourceMs) && sourceMs <= Date.now();
+        const isReachable = computeReachableFromCampaign(nextEdges).has(toId);
+        const formattedWhen = formatDateTimeShort(sourceItem.scheduledFor);
         const nextPayload = {
           ...actionItem.payload,
           standaloneAction: true,
           disconnected: false,
-          targetFilter: 'inherit' as const,
-          expiresAt: timerItem.payload?.expiresAt ?? null,
+          // Never auto-fire already-past timestamps with delay: 0 (NO-07/NO-09)
+          targetFilter: isPastSource ? ('paused' as const) : ('inherit' as const),
+          expiresAt: sourceItem.payload?.expiresAt ?? null,
         };
         void apiFetch(`/api/schedules/${actionItem.id}`, {
           method: 'PATCH',
           body: JSON.stringify({
-            scheduledFor: timerItem.scheduledFor,
-            recurrenceRule: timerItem.recurrenceRule || 'none',
+            scheduledFor: sourceItem.scheduledFor,
+            recurrenceRule: sourceItem.recurrenceRule || 'none',
             payload: nextPayload,
           }),
         })
-          .then(() => onSynced?.())
-          .catch(() => {});
+          .then(() => {
+            if (isPastSource) {
+              onFeedback?.({
+                type: 'ok',
+                text: `Conectado! Como ${formattedWhen} já passou, o envio ficou em espera. Ajuste a data no Horário para disparar.`,
+              });
+            } else if (!isReachable) {
+              onFeedback?.({
+                type: 'ok',
+                text: `Conectado ao horário ${formattedWhen}. Conecte também a Campanha nesse Horário para ativar o envio.`,
+              });
+            } else {
+              onFeedback?.({
+                type: 'ok',
+                text: `Conectado e programado para ${formattedWhen}.`,
+              });
+            }
+            onSynced?.();
+          })
+          .catch(() => {
+            onFeedback?.({ type: 'err', text: 'Não foi possível sincronizar o horário deste bloco.' });
+          });
       }
     }
   };
@@ -1101,14 +1210,14 @@ export function CampaignFlowCanvas({
     } else {
       setCustomEdges((prev) => prev.filter((e) => e.id !== edgeId));
     }
-    // Honest backend sync (NO-07): disconnecting Horário from a standalone action pauses it immediately
-    if (edge && edge.from.startsWith('timer_') && edge.to.startsWith('action_')) {
-      const actionItem = schedules.find((s) => s.id === edge.to.slice(7));
+    // Honest backend sync (NO-07): pause standalone action only when NO valid upstream source remains
+    if (edge && edge.to.startsWith('action_')) {
+      const actionItem = schedulesById.get(edge.to.slice(7));
       if (actionItem && isStandaloneActionDraft(actionItem) && actionItem.status === 'pending') {
-        const stillHasTimer = visibleEdges.some(
-          (e) => e.id !== edgeId && e.to === edge.to && e.from.startsWith('timer_'),
-        );
-        if (!stillHasTimer) {
+        const remainingEdges = visibleEdges.filter((e) => e.id !== edgeId);
+        const stillHasSource =
+          findUpstreamScheduleSource(edge.to, remainingEdges, schedulesById, false) !== null;
+        if (!stillHasSource) {
           void apiFetch(`/api/schedules/${actionItem.id}`, {
             method: 'PATCH',
             body: JSON.stringify({
@@ -1650,21 +1759,39 @@ export function CampaignFlowCanvas({
               const ap = getPos(actionId);
               const isPausedFilter = item.payload?.targetFilter === 'paused';
               const targetCount = getActionGroupCount(item, totalGroups);
-              const timerConnected = connectedNodeIds.has(timerId) && !isPausedFilter;
-              const actionConnected = connectedNodeIds.has(actionId) && !isPausedFilter;
+              const isTimerReachable = connectedNodeIds.has(timerId);
+              const isActionReachable = connectedNodeIds.has(actionId);
+              const timerConnected = timerOnly
+                ? isTimerReachable
+                : isTimerReachable && !isPausedFilter;
+              const upstreamSource =
+                actionOnly && isActionReachable
+                  ? findUpstreamScheduleSource(actionId, visibleEdges, schedulesById, false)
+                  : null;
+              const sourceMs = upstreamSource
+                ? new Date(upstreamSource.scheduledFor).getTime()
+                : new Date(item.scheduledFor).getTime();
+              const isPastSource = Number.isFinite(sourceMs) && sourceMs <= Date.now();
+              const isHeldPast = actionOnly && isActionReachable && isPausedFilter && isPastSource;
+              const isHeldWaiting = actionOnly && isActionReachable && isPausedFilter && !isPastSource;
+              const actionConnected = isActionReachable && !isPausedFilter;
               const timerGroups = timerConnected ? targetCount : 0;
               const actionGroups = actionConnected ? targetCount : 0;
               const timerSem = getSemaphoreCounts(item, targetCount, timerConnected);
               const actionSem = getSemaphoreCounts(item, targetCount, actionConnected);
-              const isDimTimer = timerGroups === 0;
-              const isDimAction = actionGroups === 0;
+              const isDimTimer = timerOnly ? !isTimerReachable : timerGroups === 0;
+              const isDimAction = isHeldPast || isHeldWaiting ? false : actionGroups === 0;
+              const isHeldAction = isHeldPast || isHeldWaiting;
               const mention = isMentionAll(item);
               const blockCount = getBlockCount(item);
               const isPulsed = pulsedId === item.id;
-              const gLabel = `${actionGroups} ${actionGroups === 1 ? 'grupo' : 'grupos'}`;
+              const gLabel = isHeldAction
+                ? 'em espera'
+                : `${actionGroups} ${actionGroups === 1 ? 'grupo' : 'grupos'}`;
 
-              const actionIconClass =
-                item.actionType === 'update_meta'
+              const actionIconClass = isHeldAction
+                ? 'bg-amber-500/15 text-amber-300 border border-amber-500/50'
+                : item.actionType === 'update_meta'
                   ? isDimAction
                     ? 'bg-[#17171b] text-zinc-500 border border-zinc-800'
                     : 'bg-[#1c1c21] text-zinc-100 border border-zinc-700/80'
@@ -1922,16 +2049,20 @@ export function CampaignFlowCanvas({
                     </p>
                     <p
                       className={`mt-0.5 max-w-[186px] truncate whitespace-nowrap font-mono text-[10px] leading-tight ${
-                        isDimAction ? 'text-amber-400' : 'text-zinc-400'
+                        isDimAction || isHeldAction ? 'text-amber-400' : 'text-zinc-400'
                       }`}
                     >
-                      {actionOnly && isDimAction
-                        ? 'Sem horário'
-                        : isPausedFilter
-                          ? '⏸ Pausado'
-                          : isDimAction
-                            ? '⚠ Conecte a um horário'
-                            : `◷ ${formatDateTimeShort(item.scheduledFor)}`}
+                      {isHeldPast
+                        ? `⚠ Passou (${formatDateTimeShort((upstreamSource || item).scheduledFor)})`
+                        : isHeldWaiting
+                          ? '⏸ Em espera · reconecte'
+                          : actionOnly && isDimAction
+                            ? 'Sem horário'
+                            : isPausedFilter
+                              ? '⏸ Pausado'
+                              : isDimAction
+                                ? '⚠ Conecte a um horário'
+                                : `◷ ${formatDateTimeShort(item.scheduledFor)}`}
                     </p>
                     {!isFar && (
                       <div

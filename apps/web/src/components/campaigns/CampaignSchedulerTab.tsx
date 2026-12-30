@@ -814,6 +814,7 @@ export function CampaignSchedulerTab({
           onOpenGroups={onOpenGroups}
           onOpenSettings={onOpenSettings}
           onSynced={() => void onUpdated()}
+          onFeedback={onFeedback}
           onEditTimer={(item) => setTimerItem(item)}
           onEdit={(item) => {
             setShowCanvasPreview(false);
@@ -1050,6 +1051,8 @@ export function CampaignSchedulerTab({
             onDuplicateDay={(items, label) => void handleDuplicateDay(items, label)}
             onDelete={(item) => void handleScheduleAction(item.id, 'delete')}
             onOpenFullScreen={onOpenFullScreen}
+            onSynced={() => void onUpdated()}
+            onFeedback={onFeedback}
             onQuickCreate={(kind, suggestedDateIso, suggestedPhaseTag) => {
               if (kind === 'timer') {
                 setTimerItem(null);

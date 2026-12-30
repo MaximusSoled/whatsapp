@@ -17,7 +17,7 @@ import {
 } from './auto-provision.service.js';
 import {
   computeDisconnectedActionIds,
-  isScheduleExpired,
+  shouldEnqueueOnCanvasSync,
 } from './scheduler-enhancements.js';
 import { filterInstanceIdsForProject, resolveRequestProject } from '../projects/project-context.js';
 import { startFunnelExecution } from '../funnels/funnel-engine.js';
@@ -1686,7 +1686,14 @@ export async function campaignsRoutes(app: FastifyInstance) {
       updatedCount += 1;
 
       const existingJob = await schedulerQueue.getJob(`sched_${act.id}`).catch(() => null);
-      if (shouldDisconnect || p.targetFilter === 'paused' || isScheduleExpired(p.expiresAt)) {
+      if (
+        !shouldEnqueueOnCanvasSync({
+          shouldDisconnect,
+          targetFilter: p.targetFilter,
+          expiresAt: p.expiresAt,
+          scheduledFor: act.scheduledFor,
+        })
+      ) {
         if (existingJob) await existingJob.remove().catch(() => {});
       } else {
         if (existingJob) await existingJob.remove().catch(() => {});
