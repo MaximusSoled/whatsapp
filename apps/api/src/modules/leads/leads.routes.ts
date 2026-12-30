@@ -487,4 +487,19 @@ export async function leadsRoutes(app: FastifyInstance) {
 
     return { ok: true };
   });
+
+  app.delete('/api/leads/:id', { preHandler: [authenticate] }, async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
+    const { id } = request.params as { id: string };
+    const existing = await prisma.contact.findFirst({
+      where: { id, projectId: project.id },
+      select: { id: true },
+    });
+    if (!existing) return reply.code(404).send({ error: 'Lead não encontrado' });
+
+    await prisma.contact.delete({ where: { id } });
+    return { ok: true };
+  });
 }

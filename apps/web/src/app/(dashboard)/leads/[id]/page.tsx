@@ -1,10 +1,11 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
   ArrowLeft,
+  Trash2,
   Phone,
   Mail,
   Tag,
@@ -33,6 +34,7 @@ import { apiFetch } from '@/lib/api';
 import { formatExecutionStatus, formatLeadEventType } from '@/lib/labels';
 import { KANBAN_COLUMNS, resolveLeadStage } from '@/lib/lead-stage';
 import { ObsidianSelect } from '@/components/ui/ObsidianSelect';
+import { ConfirmModal } from '@/components/ui/ConfirmModal';
 
 interface LeadEventItem {
   id: string;
@@ -133,6 +135,9 @@ function getPurchaseBadgeClass(eventType: string): string {
 
 export default function LeadProfilePage() {
   const { id } = useParams<{ id: string }>();
+  const router = useRouter();
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deletingLead, setDeletingLead] = useState(false);
   const [lead, setLead] = useState<LeadDetail | null>(null);
   const [funnels, setFunnels] = useState<FunnelOption[]>([]);
   const [selectedFunnelId, setSelectedFunnelId] = useState('');
@@ -202,7 +207,7 @@ export default function LeadProfilePage() {
       setNewTag('');
       await loadLead();
     } catch (err) {
-      setMsg(err instanceof Error ? `Erro: ${err.message}` : 'Erro ao adicionar tag.');
+      setMsg(err instanceof Error ? `Erro: ${err.message}` : 'Erro ao adicionar etiqueta.');
     }
   }
 
@@ -216,7 +221,7 @@ export default function LeadProfilePage() {
       });
       await loadLead();
     } catch (err) {
-      setMsg(err instanceof Error ? `Erro: ${err.message}` : 'Erro ao remover tag.');
+      setMsg(err instanceof Error ? `Erro: ${err.message}` : 'Erro ao remover etiqueta.');
     }
   }
 
@@ -247,6 +252,19 @@ export default function LeadProfilePage() {
       await loadLead();
     } catch (err) {
       setMsg(err instanceof Error ? `Erro: ${err.message}` : 'Erro ao disparar funil.');
+    }
+  }
+
+  async function handleDeleteLead() {
+    setDeletingLead(true);
+    try {
+      await apiFetch(`/api/leads/${id}`, { method: 'DELETE' });
+      router.push('/leads');
+    } catch (err) {
+      setMsg(err instanceof Error ? `Erro: ${err.message}` : 'Erro ao excluir lead.');
+      setConfirmDeleteOpen(false);
+    } finally {
+      setDeletingLead(false);
     }
   }
 
@@ -348,6 +366,15 @@ export default function LeadProfilePage() {
             <MessageSquare className="h-3.5 w-3.5 text-emerald-400" />
             Abrir no WhatsApp
           </a>
+          <button
+            type="button"
+            onClick={() => setConfirmDeleteOpen(true)}
+            title="Excluir lead"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-rose-400 transition hover:border-rose-500/40 hover:bg-rose-500/10"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            Excluir
+          </button>
           {funnels.length > 0 && (
             <>
               <ObsidianSelect
@@ -447,7 +474,7 @@ export default function LeadProfilePage() {
             </h2>
             <div className="flex flex-wrap gap-1.5">
               {lead.tags.length === 0 ? (
-                <span className="text-xs text-zinc-600">Sem tags</span>
+                <span className="text-xs text-zinc-600">Sem etiquetas</span>
               ) : (
                 lead.tags.map((tag) => (
                   <span
@@ -470,7 +497,7 @@ export default function LeadProfilePage() {
                 type="text"
                 value={newTag}
                 onChange={(e) => setNewTag(e.target.value)}
-                placeholder="Nova tag (ex: vip, quente)"
+                placeholder="Nova etiqueta (ex: vip, quente)"
                 className="min-w-0 flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-600"
               />
               <button
@@ -788,7 +815,7 @@ export default function LeadProfilePage() {
           <div className="rounded-xl border border-zinc-800/80 bg-[#111113] p-5">
             <div className="mb-4 flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-zinc-100">
-                Caminho &amp; Linha do Tempo ({lead.events.length} eventos)
+                Caminho &amp; Linha do Tempo ({lead.events.length} {lead.events.length === 1 ? 'evento' : 'eventos'})
               </h2>
               <span className="text-[11px] text-zinc-500">
                 Criado em {new Date(lead.createdAt).toLocaleString('pt-BR')}
@@ -879,6 +906,17 @@ export default function LeadProfilePage() {
           </div>
         </div>
       </div>
+
+      <ConfirmModal
+        open={confirmDeleteOpen}
+        title="Excluir lead?"
+        description={`"${lead.name || lead.phone}" e todo o histórico de eventos deste lead serão removidos permanentemente.`}
+        confirmLabel="Excluir lead"
+        variant="danger"
+        loading={deletingLead}
+        onConfirm={() => void handleDeleteLead()}
+        onCancel={() => setConfirmDeleteOpen(false)}
+      />
     </div>
   );
 }
