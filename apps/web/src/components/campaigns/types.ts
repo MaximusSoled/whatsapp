@@ -148,6 +148,8 @@ export interface SchedulePayload {
   targetFilter?: 'inherit' | 'only_open' | 'only_first' | 'paused';
   disconnected?: boolean;
   blocks?: ScheduleBlock[];
+  abTestEnabled?: boolean;
+  abVariantBText?: string;
   executionReport?: ExecutionReport;
 }
 
@@ -295,7 +297,32 @@ export interface CampaignAnalytics {
     leaves: number;
     activeMembers: number;
     retentionRate: number;
+    checkoutClicks?: number;
+    checkoutLeads?: number;
+    purchases?: number;
+    revenueCents?: number;
+    clickToJoinRate?: number;
+    joinToCheckoutRate?: number;
+    checkoutToPurchaseRate?: number;
   };
+  bestMessages?: Array<{
+    label: string;
+    clicks: number;
+    links: number;
+    variant: 'A' | 'B' | null;
+  }>;
+  bestHours?: Array<{
+    hour: number;
+    label: string;
+    clicks: number;
+    joins: number;
+    score: number;
+  }>;
+  abComparison?: {
+    variantA: { groups: number; clicks: number; links: number };
+    variantB: { groups: number; clicks: number; links: number };
+    winner: 'A' | 'B' | 'tie' | null;
+  } | null;
   surveyStats?: {
     totalResponses: number;
     hotCount: number;

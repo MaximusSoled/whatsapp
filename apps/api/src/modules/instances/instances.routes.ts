@@ -8,6 +8,8 @@ import { encodeMetaCredentials } from '../../providers/meta-cloud.provider.js';
 import { authenticate } from '../auth/auth.guard.js';
 import { refreshRedirectCache } from '../redirector/redirector.service.js';
 import { resolveRequestProject } from '../projects/project-context.js';
+import { getInstanceDailyCount } from '../../lib/daily-limit.js';
+import { classifyInstanceHealth } from '../campaigns/campaign-growth.js';
 
 const createInstanceSchema = z.object({
   name: z.string().min(2).max(80),
@@ -43,6 +45,150 @@ export async function instancesRoutes(app: FastifyInstance) {
       },
     });
     return { instances };
+  });
+
+  app.get('/api/instances/health', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
+    const since24h = new Date(Date.now() - 24 * 3600 * 1000);
+    const [instances, campaigns, funnels, broadcastGroups, scheduledActions24h] = await Promise.all([
+      prisma.instance.findMany({
+        where: { projectId: project.id },
+        orderBy: { createdAt: 'desc' },
+        select: {
+          id: true,
+          name: true,
+          provider: true,
+          phoneNumber: true,
+          status: true,
+          dailyLimit: true,
+          lastSeenAt: true,
+        },
+      }),
+      prisma.campaign.findMany({
+        where: { projectId: project.id, status: { not: 'finished' } },
+        select: {
+          id: true,
+          name: true,
+          status: true,
+          instanceId: true,
+          autoProvisionConfig: true,
+        },
+      }),
+      prisma.funnel.findMany({
+        where: { projectId: project.id, active: true, instanceId: { not: null } },
+        select: { id: true, instanceId: true },
+      }),
+      prisma.broadcastItem.groupBy({
+        by: ['instanceId', 'status'],
+        where: {
+          instanceId: { not: null },
+          broadcast: { projectId: project.id },
+          createdAt: { gte: since24h },
+          status: { in: ['sent', 'failed'] },
+        },
+        _count: { _all: true },
+      }),
+      prisma.scheduledAction.findMany({
+        where: {
+          campaign: { projectId: project.id },
+          executedAt: { gte: since24h },
+          status: { in: ['done', 'failed'] },
+        },
+        select: {
+          status: true,
+          campaign: { select: { instanceId: true } },
+        },
+      }),
+    ]);
+
+    const dailyCounts = await Promise.all(
+      instances.map(async (inst) => [inst.id, await getInstanceDailyCount(inst.id)] as const),
+    );
+    const dailyMap = new Map<string, number>(dailyCounts);
+
+    const bSent = new Map<string, number>();
+    const bFail = new Map<string, number>();
+    for (const row of broadcastGroups) {
+      if (!row.instanceId) continue;
+      if (row.status === 'sent') bSent.set(row.instanceId, (bSent.get(row.instanceId) || 0) + row._count._all);
+      if (row.status === 'failed') bFail.set(row.instanceId, (bFail.get(row.instanceId) || 0) + row._count._all);
+    }
+
+    const sDone = new Map<string, number>();
+    const sFail = new Map<string, number>();
+    for (const sa of scheduledActions24h) {
+      const iid = sa.campaign.instanceId;
+      if (sa.status === 'done') sDone.set(iid, (sDone.get(iid) || 0) + 1);
+      if (sa.status === 'failed') sFail.set(iid, (sFail.get(iid) || 0) + 1);
+    }
+
+    const items = instances.map((inst) => {
+      const dailyUsed = dailyMap.get(inst.id) || 0;
+      const sent24h = (bSent.get(inst.id) || 0) + (sDone.get(inst.id) || 0);
+      const failed24h = (bFail.get(inst.id) || 0) + (sFail.get(inst.id) || 0);
+      const { dailyPct, errorRate24h, healthStatus } = classifyInstanceHealth({
+        status: inst.status,
+        dailyUsed,
+        dailyLimit: inst.dailyLimit,
+        sent24h,
+        failed24h,
+      });
+
+      const dependentCampaigns = campaigns
+        .map((c) => {
+          const isPrimary = c.instanceId === inst.id;
+          const cfg =
+            c.autoProvisionConfig && typeof c.autoProvisionConfig === 'object' && !Array.isArray(c.autoProvisionConfig)
+              ? (c.autoProvisionConfig as Record<string, unknown>)
+              : {};
+          const backups = Array.isArray(cfg.backupInstanceIds)
+            ? cfg.backupInstanceIds.filter((x): x is string => typeof x === 'string')
+            : [];
+          const isBackup = !isPrimary && backups.includes(inst.id);
+          if (!isPrimary && !isBackup) return null;
+          return {
+            id: c.id,
+            name: c.name,
+            status: c.status,
+            role: isPrimary ? ('primary' as const) : ('backup' as const),
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+      const dependentFunnels = funnels.filter((f) => f.instanceId === inst.id).length;
+
+      return {
+        id: inst.id,
+        name: inst.name,
+        provider: inst.provider,
+        phoneNumber: inst.phoneNumber,
+        status: inst.status,
+        lastSeenAt: inst.lastSeenAt,
+        dailyUsed,
+        dailyLimit: inst.dailyLimit,
+        dailyPct,
+        sent24h,
+        failed24h,
+        errorRate24h,
+        healthStatus,
+        dependentCampaigns,
+        dependentFunnels,
+      };
+    });
+
+    return {
+      summary: {
+        total: items.length,
+        healthy: items.filter((i) => i.healthStatus === 'healthy').length,
+        warning: items.filter((i) => i.healthStatus === 'warning').length,
+        critical: items.filter((i) => i.healthStatus === 'critical').length,
+        totalSentToday: items.reduce((acc, i) => acc + i.dailyUsed, 0),
+        totalFailed24h: items.reduce((acc, i) => acc + i.failed24h, 0),
+      },
+      instances: items,
+    };
   });
 
   app.get('/api/instances/debug/polls', async (request, reply) => {

@@ -212,6 +212,8 @@ export async function rewriteMessageUrlsWithTrackedLinks(
     groupName: string;
     labelPrefix?: string;
     requirePhoneConfirm?: boolean;
+    abVariant?: 'A' | 'B';
+    scheduleId?: string;
     baseUrl?: string;
   },
 ): Promise<string> {
@@ -244,6 +246,8 @@ export async function rewriteMessageUrlsWithTrackedLinks(
           groupName: opts.groupName,
           isGroupLink: true,
           ...(opts.requirePhoneConfirm ? { requirePhoneConfirm: true } : {}),
+          ...(opts.abVariant ? { abVariant: opts.abVariant } : {}),
+          ...(opts.scheduleId ? { scheduleId: opts.scheduleId } : {}),
         },
       },
     );

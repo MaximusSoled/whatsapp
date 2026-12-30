@@ -20,6 +20,7 @@ import {
 import { runScheduledAzaMonitor } from '../modules/external/aza-monitor.service.js';
 import { processFollowupTasks } from '../modules/external/followup-tasks.service.js';
 import { pollAutomationGroupCommands } from '../modules/external/group-command.service.js';
+import { resolveAbVariant } from '../modules/campaigns/campaign-growth.js';
 import {
   applyIdentityPatchToGroup,
   formatGroupNameFromTemplate,
@@ -398,12 +399,23 @@ export const schedulerWorker = new Worker(
           } else if (action.actionType === 'send_message') {
             const autoTrackLinks = payload.autoTrackLinks !== false;
             const requirePhoneConfirm = Boolean(payload.requirePhoneConfirm);
+            const abEnabled =
+              Boolean(payload.abTestEnabled) &&
+              typeof payload.abVariantBText === 'string' &&
+              payload.abVariantBText.trim().length > 0;
+            const abVariant: 'A' | 'B' | undefined = abEnabled
+              ? resolveAbVariant(group.sortOrder, i)
+              : undefined;
             const { rewriteMessageUrlsWithTrackedLinks } = await import(
               '../modules/redirector/link-tracker.js'
             );
             for (let bIdx = 0; bIdx < sendBlocks.length; bIdx++) {
               const block = sendBlocks[bIdx];
-              let renderedText = renderMessageTemplate(block.text || '', groupVars);
+              const rawBlockText =
+                abEnabled && abVariant === 'B' && bIdx === 0
+                  ? String(payload.abVariantBText)
+                  : block.text || '';
+              let renderedText = renderMessageTemplate(rawBlockText, groupVars);
               if (autoTrackLinks && renderedText && block.type !== 'poll') {
                 renderedText = await rewriteMessageUrlsWithTrackedLinks(renderedText, {
                   projectId: action.campaign.projectId ?? null,
@@ -412,6 +424,8 @@ export const schedulerWorker = new Worker(
                   groupName: group.name,
                   labelPrefix: typeof payload.title === 'string' && payload.title.trim() ? payload.title.trim() : group.name,
                   requirePhoneConfirm,
+                  abVariant,
+                  scheduleId: action.id,
                 }).catch(() => renderedText);
               }
               const mentions = block.mentionAll ? 'all' : undefined;

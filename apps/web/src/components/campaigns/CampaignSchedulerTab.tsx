@@ -135,6 +135,8 @@ export function CampaignSchedulerTab({
   const [expiresAt, setExpiresAt] = useState('');
   const [autoTrackLinks, setAutoTrackLinks] = useState(true);
   const [requirePhoneConfirm, setRequirePhoneConfirm] = useState(false);
+  const [abTestEnabled, setAbTestEnabled] = useState(false);
+  const [abVariantBText, setAbVariantBText] = useState('');
   const [textHeights, setTextHeights] = useState<Record<string, number>>({});
   const [recurrenceRule, setRecurrenceRule] = useState<'none' | 'daily' | 'weekdays' | 'weekly'>('none');
   const [submitting, setSubmitting] = useState(false);
@@ -223,6 +225,8 @@ export function CampaignSchedulerTab({
     setExpiresAt('');
     setAutoTrackLinks(true);
     setRequirePhoneConfirm(false);
+    setAbTestEnabled(false);
+    setAbVariantBText('');
     setRecurrenceRule('none');
     setComposerOpen(true);
   }
@@ -315,6 +319,8 @@ export function CampaignSchedulerTab({
     }
     setAutoTrackLinks(s.payload?.autoTrackLinks !== false);
     setRequirePhoneConfirm(Boolean(s.payload?.requirePhoneConfirm));
+    setAbTestEnabled(Boolean(s.payload?.abTestEnabled));
+    setAbVariantBText(String(s.payload?.abVariantBText || ''));
     setRecurrenceRule(
       s.recurrenceRule === 'daily' ||
         s.recurrenceRule === 'weekdays' ||
@@ -432,6 +438,11 @@ export function CampaignSchedulerTab({
       }
     }
 
+    if (actionType === 'send_message' && abTestEnabled && !abVariantBText.trim()) {
+      onFeedback({ type: 'err', text: 'Informe o texto da Variante B para ativar o Teste A/B.' });
+      return;
+    }
+
     const primary = sanitizedBlocks[0];
     const payload = {
       title: title.trim() || undefined,
@@ -456,6 +467,9 @@ export function CampaignSchedulerTab({
       autoTrackLinks: actionType === 'send_message' ? autoTrackLinks : undefined,
       requirePhoneConfirm:
         actionType === 'send_message' && autoTrackLinks ? requirePhoneConfirm : undefined,
+      abTestEnabled: actionType === 'send_message' && abTestEnabled ? true : undefined,
+      abVariantBText:
+        actionType === 'send_message' && abTestEnabled ? abVariantBText.trim() : undefined,
       blocks:
         actionType === 'send_message' && sanitizedBlocks.length > 1 ? sanitizedBlocks : undefined,
     };
@@ -1564,6 +1578,10 @@ export function CampaignSchedulerTab({
         setAutoTrackLinks={setAutoTrackLinks}
         requirePhoneConfirm={requirePhoneConfirm}
         setRequirePhoneConfirm={setRequirePhoneConfirm}
+        abTestEnabled={abTestEnabled}
+        setAbTestEnabled={setAbTestEnabled}
+        abVariantBText={abVariantBText}
+        setAbVariantBText={setAbVariantBText}
         targetAll={targetAll}
         setTargetAll={setTargetAll}
         selectedGroupIds={selectedGroupIds}

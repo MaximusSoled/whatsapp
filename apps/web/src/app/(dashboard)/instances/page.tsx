@@ -1,7 +1,10 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import {
+  Activity,
+  AlertTriangle,
   Plus,
   QrCode,
   RefreshCw,
@@ -42,8 +45,37 @@ interface Instance {
   dailyLimit: number;
 }
 
+interface InstanceHealthItem {
+  id: string;
+  dailyUsed: number;
+  dailyLimit: number;
+  dailyPct: number;
+  sent24h: number;
+  failed24h: number;
+  errorRate24h: number;
+  healthStatus: 'healthy' | 'warning' | 'critical';
+  dependentCampaigns: Array<{
+    id: string;
+    name: string;
+    status: string;
+    role: 'primary' | 'backup';
+  }>;
+  dependentFunnels: number;
+}
+
+interface InstanceHealthSummary {
+  total: number;
+  healthy: number;
+  warning: number;
+  critical: number;
+  totalSentToday: number;
+  totalFailed24h: number;
+}
+
 export default function InstancesPage() {
   const [instances, setInstances] = useState<Instance[]>([]);
+  const [healthMap, setHealthMap] = useState<Record<string, InstanceHealthItem>>({});
+  const [healthSummary, setHealthSummary] = useState<InstanceHealthSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [name, setName] = useState('');
   const [provider, setProvider] = useState<'evolution' | 'uazapi' | 'meta_cloud'>('evolution');
@@ -77,8 +109,19 @@ export default function InstancesPage() {
   async function loadInstances() {
     setLoading(true);
     try {
-      const data = await apiFetch<{ instances: Instance[] }>('/api/instances');
+      const [data, healthData] = await Promise.all([
+        apiFetch<{ instances: Instance[] }>('/api/instances'),
+        apiFetch<{ summary: InstanceHealthSummary; instances: InstanceHealthItem[] }>(
+          '/api/instances/health',
+        ).catch(() => null),
+      ]);
       setInstances(data.instances);
+      if (healthData) {
+        setHealthSummary(healthData.summary);
+        const map: Record<string, InstanceHealthItem> = {};
+        for (const h of healthData.instances) map[h.id] = h;
+        setHealthMap(map);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao carregar números do WhatsApp.');
     } finally {
@@ -448,69 +491,192 @@ export default function InstancesPage() {
           </p>
         </div>
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {instances.map((inst) => (
-            <div
-              key={inst.id}
-              className="flex flex-col justify-between rounded-2xl border border-zinc-800/80 bg-[#111113] p-5"
-            >
-              <div>
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <Smartphone
-                      className={`h-4 w-4 shrink-0 ${
-                        inst.status === 'connected' ? 'text-emerald-400' : 'text-zinc-500'
-                      }`}
-                    />
-                    <h2 className="truncate text-sm font-semibold text-zinc-100">{inst.name}</h2>
-                  </div>
-                  <span
-                    className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10.5px] font-medium ${
-                      inst.status === 'connected'
-                        ? 'bg-emerald-500/15 text-emerald-400'
-                        : inst.status === 'qr_pending'
-                          ? 'bg-amber-500/15 text-amber-400'
-                          : 'bg-zinc-800 text-zinc-400'
-                    }`}
-                  >
-                    {formatInstanceStatus(inst.status)}
-                  </span>
-                </div>
-                <p className="mt-2 font-mono text-xs text-zinc-500">
-                  {inst.phoneNumber || 'Aguardando leitura do QR Code'}
+        <div className="space-y-5">
+          {healthSummary && (
+            <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="rounded-2xl border border-zinc-800/80 bg-[#111113] p-4">
+                <p className="flex items-center gap-1.5 text-[11px] text-zinc-400">
+                  <Activity className="h-3.5 w-3.5 text-emerald-400" />
+                  Saudáveis
+                </p>
+                <p className="mt-1 text-xl font-semibold tabular-nums text-emerald-400">
+                  {healthSummary.healthy}
+                  <span className="ml-1 text-xs font-normal text-zinc-500">/ {healthSummary.total}</span>
                 </p>
               </div>
-
-              <div className="mt-5 flex items-center gap-2">
-                {inst.status !== 'connected' && inst.provider !== 'meta_cloud' && (
-                  <button
-                    type="button"
-                    onClick={() => void handleConnect(inst)}
-                    className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-500/15 px-3 py-2 text-xs font-medium text-emerald-400 hover:bg-emerald-500/25"
-                  >
-                    <QrCode className="h-3.5 w-3.5" />
-                    Escanear QR Code
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void handleCheckStatus(inst.id)}
-                  title="Atualizar status da conexão"
-                  className="flex items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-300 hover:bg-zinc-800"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleDelete(inst)}
-                  title="Remover WhatsApp"
-                  className="flex items-center justify-center rounded-lg bg-rose-500/10 px-3 py-2 text-xs text-rose-400 hover:bg-rose-500/20"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+              <div className="rounded-2xl border border-zinc-800/80 bg-[#111113] p-4">
+                <p className="flex items-center gap-1.5 text-[11px] text-zinc-400">
+                  <AlertTriangle className="h-3.5 w-3.5 text-amber-400" />
+                  Atenção / Offline
+                </p>
+                <p className="mt-1 text-xl font-semibold tabular-nums text-zinc-100">
+                  <span className={healthSummary.warning > 0 ? 'text-amber-300' : 'text-zinc-300'}>
+                    {healthSummary.warning}
+                  </span>
+                  <span className="mx-1 text-xs font-normal text-zinc-600">/</span>
+                  <span className={healthSummary.critical > 0 ? 'text-rose-400' : 'text-zinc-400'}>
+                    {healthSummary.critical}
+                  </span>
+                </p>
               </div>
-            </div>
-          ))}
+              <div className="rounded-2xl border border-zinc-800/80 bg-[#111113] p-4">
+                <p className="text-[11px] text-zinc-400">Envios hoje (BRT)</p>
+                <p className="mt-1 text-xl font-semibold tabular-nums text-zinc-100">
+                  {healthSummary.totalSentToday}
+                </p>
+              </div>
+              <div className="rounded-2xl border border-zinc-800/80 bg-[#111113] p-4">
+                <p className="text-[11px] text-zinc-400">Falhas nas últimas 24h</p>
+                <p
+                  className={`mt-1 text-xl font-semibold tabular-nums ${
+                    healthSummary.totalFailed24h > 0 ? 'text-rose-400' : 'text-zinc-100'
+                  }`}
+                >
+                  {healthSummary.totalFailed24h}
+                </p>
+              </div>
+            </section>
+          )}
+
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {instances.map((inst) => {
+              const h = healthMap[inst.id];
+              const barColor =
+                h?.healthStatus === 'critical'
+                  ? 'bg-rose-500'
+                  : h?.healthStatus === 'warning'
+                    ? 'bg-amber-400'
+                    : 'bg-emerald-500';
+              return (
+                <div
+                  key={inst.id}
+                  className="flex flex-col justify-between rounded-2xl border border-zinc-800/80 bg-[#111113] p-5"
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <Smartphone
+                          className={`h-4 w-4 shrink-0 ${
+                            inst.status === 'connected' ? 'text-emerald-400' : 'text-zinc-500'
+                          }`}
+                        />
+                        <h2 className="truncate text-sm font-semibold text-zinc-100">{inst.name}</h2>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10.5px] font-medium ${
+                          inst.status === 'connected'
+                            ? h?.healthStatus === 'warning'
+                              ? 'bg-amber-500/15 text-amber-300'
+                              : 'bg-emerald-500/15 text-emerald-400'
+                            : inst.status === 'qr_pending'
+                              ? 'bg-amber-500/15 text-amber-400'
+                              : 'bg-rose-500/15 text-rose-300'
+                        }`}
+                      >
+                        {inst.status === 'connected' && h?.healthStatus === 'warning'
+                          ? 'Atenção'
+                          : formatInstanceStatus(inst.status)}
+                      </span>
+                    </div>
+                    <p className="mt-2 font-mono text-xs text-zinc-500">
+                      {inst.phoneNumber || 'Aguardando leitura do QR Code'}
+                    </p>
+
+                    {h && (
+                      <div className="mt-4 space-y-3 rounded-xl border border-zinc-800/70 bg-zinc-950/80 p-3">
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[10.5px]">
+                            <span className="text-zinc-400">Uso diário (hoje)</span>
+                            <span className="font-medium tabular-nums text-zinc-200">
+                              {h.dailyUsed} / {h.dailyLimit} ({h.dailyPct}%)
+                            </span>
+                          </div>
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-900">
+                            <div
+                              className={`h-full rounded-full transition-all ${barColor}`}
+                              style={{ width: `${h.dailyPct}%` }}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between text-[10.5px] text-zinc-400">
+                          <span>
+                            24h: <strong className="text-zinc-200">{h.sent24h}</strong> ok ·{' '}
+                            <strong className={h.failed24h > 0 ? 'text-rose-400' : 'text-zinc-300'}>
+                              {h.failed24h}
+                            </strong>{' '}
+                            falha(s)
+                          </span>
+                          <span className="tabular-nums">
+                            {h.errorRate24h}% erro
+                          </span>
+                        </div>
+
+                        {(h.dependentCampaigns.length > 0 || h.dependentFunnels > 0) && (
+                          <div className="space-y-1 border-t border-zinc-800/70 pt-2">
+                            <p className="text-[10px] font-medium uppercase tracking-wider text-zinc-500">
+                              Em uso em
+                            </p>
+                            <div className="flex flex-wrap gap-1">
+                              {h.dependentCampaigns.map((c) => (
+                                <Link
+                                  key={`${c.id}-${c.role}`}
+                                  href={`/campaigns/${c.id}`}
+                                  className="inline-flex max-w-full items-center gap-1 rounded-md border border-zinc-800 bg-[#111114] px-2 py-0.5 text-[10px] text-zinc-300 hover:border-emerald-500/40 hover:text-emerald-300"
+                                >
+                                  <span className="truncate">{c.name}</span>
+                                  <span className="shrink-0 text-[9px] text-zinc-500">
+                                    {c.role === 'primary' ? 'principal' : 'reserva'}
+                                  </span>
+                                </Link>
+                              ))}
+                              {h.dependentFunnels > 0 && (
+                                <Link
+                                  href="/funnels"
+                                  className="inline-flex items-center rounded-md border border-zinc-800 bg-[#111114] px-2 py-0.5 text-[10px] text-sky-300 hover:border-sky-500/40"
+                                >
+                                  {h.dependentFunnels} fluxo(s) X1
+                                </Link>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="mt-5 flex items-center gap-2">
+                    {inst.status !== 'connected' && inst.provider !== 'meta_cloud' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleConnect(inst)}
+                        className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-500/15 px-3 py-2 text-xs font-medium text-emerald-400 hover:bg-emerald-500/25"
+                      >
+                        <QrCode className="h-3.5 w-3.5" />
+                        Escanear QR Code
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleCheckStatus(inst.id)}
+                      title="Atualizar status da conexão"
+                      className="flex items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-300 hover:bg-zinc-800"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDelete(inst)}
+                      title="Remover WhatsApp"
+                      className="flex items-center justify-center rounded-lg bg-rose-500/10 px-3 py-2 text-xs text-rose-400 hover:bg-rose-500/20"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 

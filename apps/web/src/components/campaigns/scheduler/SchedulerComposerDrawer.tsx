@@ -53,6 +53,10 @@ interface SchedulerComposerDrawerProps {
   setAutoTrackLinks: (val: boolean) => void;
   requirePhoneConfirm: boolean;
   setRequirePhoneConfirm: (val: boolean) => void;
+  abTestEnabled: boolean;
+  setAbTestEnabled: (val: boolean) => void;
+  abVariantBText: string;
+  setAbVariantBText: (val: string) => void;
   targetAll: boolean;
   setTargetAll: (val: boolean) => void;
   selectedGroupIds: string[];
@@ -108,6 +112,10 @@ export function SchedulerComposerDrawer({
   setAutoTrackLinks,
   requirePhoneConfirm,
   setRequirePhoneConfirm,
+  abTestEnabled,
+  setAbTestEnabled,
+  abVariantBText,
+  setAbVariantBText,
   targetAll,
   setTargetAll,
   selectedGroupIds,
@@ -646,6 +654,42 @@ export function SchedulerComposerDrawer({
                                   />
                                 </label>
                               )}
+
+                              <div className="space-y-2 border-t border-zinc-800/70 pt-2.5">
+                                <label className="flex cursor-pointer items-center justify-between gap-3 text-zinc-200">
+                                  <div>
+                                    <p className="font-medium text-zinc-100">
+                                      Teste A/B entre grupos (opcional)
+                                    </p>
+                                    <p className="text-[10.5px] text-zinc-500">
+                                      Envia a mensagem acima nos grupos ímpares (A) e a variação
+                                      abaixo nos pares (B).
+                                    </p>
+                                  </div>
+                                  <input
+                                    type="checkbox"
+                                    checked={abTestEnabled}
+                                    onChange={(e) => setAbTestEnabled(e.target.checked)}
+                                    className="h-4 w-4 accent-sky-500"
+                                  />
+                                </label>
+
+                                {abTestEnabled && (
+                                  <div className="space-y-1">
+                                    <label className="block text-[10.5px] font-medium text-sky-300">
+                                      Mensagem da Variante B (grupos pares)
+                                    </label>
+                                    <textarea
+                                      rows={3}
+                                      required={abTestEnabled}
+                                      value={abVariantBText}
+                                      onChange={(e) => setAbVariantBText(e.target.value)}
+                                      placeholder="Escreva uma abordagem alternativa mantendo o mesmo link de checkout..."
+                                      className="w-full rounded-lg border border-sky-500/30 bg-[#111114] px-3 py-2 text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-600 focus:border-sky-500/60 focus:outline-none"
+                                    />
+                                  </div>
+                                )}
+                              </div>
                             </div>
                           )}
                         </div>

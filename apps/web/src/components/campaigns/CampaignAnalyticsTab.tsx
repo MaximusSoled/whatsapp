@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import {
   Check,
   ClipboardList,
+  Clock,
   Copy,
   Download,
   ExternalLink,
@@ -15,6 +16,7 @@ import {
   Plus,
   Send,
   Settings2,
+  ShoppingBag,
   Snowflake,
   Thermometer,
   TrendingUp,
@@ -22,6 +24,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, getApiBaseUrl } from '@/lib/api';
 import { copyToClipboard } from '@/lib/format';
+import { CampaignRetargetCard } from './CampaignRetargetCard';
 import type {
   CampaignAnalytics,
   CampaignDetail,
@@ -497,65 +500,226 @@ export function CampaignAnalyticsTab({
         )}
       </section>
 
-      {/* Compact Retention Funnel */}
-      <section className="grid grid-cols-1 gap-4 rounded-2xl border border-zinc-800/80 bg-[#111114] p-5 lg:grid-cols-12">
-        <div className="min-w-0 space-y-2.5 lg:col-span-8">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
-              <TrendingUp className="h-3.5 w-3.5 text-emerald-400" />
-              Funil de Captação &amp; Pesquisa
-            </h3>
+      {/* Full Conversion Funnel Report */}
+      <section className="space-y-4 rounded-2xl border border-zinc-800/80 bg-[#111114] p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-300">
+            <TrendingUp className="h-3.5 w-3.5 text-emerald-400" />
+            Conversão Completa da Campanha
+          </h3>
+          <div className="flex flex-wrap items-center gap-3 text-[11px]">
+            {(funnel.revenueCents ?? 0) > 0 && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 font-semibold tabular-nums text-emerald-300">
+                <ShoppingBag className="h-3 w-3" />
+                {((funnel.revenueCents ?? 0) / 100).toLocaleString('pt-BR', {
+                  style: 'currency',
+                  currency: 'BRL',
+                })}
+              </span>
+            )}
+            <span className="text-zinc-400">
+              Retenção:{' '}
+              <strong className="tabular-nums text-emerald-400">{funnel.retentionRate}%</strong>
+            </span>
             <button
               type="button"
               onClick={() => void handleExport('contacts')}
-              className="text-[11px] font-medium text-zinc-400 hover:text-zinc-200"
+              className="font-medium text-zinc-400 hover:text-zinc-200"
             >
-              Exportar todos os contatos CSV
+              Exportar contatos CSV
             </button>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            {[
-              { label: 'Cliques', value: funnel.clicks, color: 'bg-sky-500' },
-              { label: 'Entradas', value: funnel.joins, color: 'bg-emerald-500' },
-              { label: 'Responderam', value: stats?.surveyCompletedCount ?? 0, color: 'bg-teal-400' },
-              { label: 'Saídas', value: funnel.leaves, color: 'bg-rose-500' },
-            ].map((item) => (
-              <div key={item.label} className="rounded-xl border border-zinc-800/80 bg-zinc-950 p-3">
-                <p className="text-[10.5px] text-zinc-500">{item.label}</p>
-                <p className="mt-1 text-lg font-semibold tabular-nums text-zinc-100">{item.value}</p>
-                <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-zinc-900">
-                  <div
-                    className={`h-full rounded-full ${item.color}`}
-                    style={{ width: `${Math.min(100, Math.round((item.value / maxBar) * 100))}%` }}
-                  />
-                </div>
-              </div>
-            ))}
           </div>
         </div>
 
-        <div className="flex flex-col justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-950 p-4 lg:col-span-4">
-          <div className="flex items-center justify-between text-xs">
-            <span className="text-zinc-400">Retenção nos grupos</span>
-            <span className="font-semibold tabular-nums text-emerald-400">{funnel.retentionRate}%</span>
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {[
+            {
+              label: 'Entrada na campanha',
+              value: funnel.clicks,
+              sub: 'Cliques no convite',
+              color: 'bg-sky-500',
+            },
+            {
+              label: 'Entraram nos grupos',
+              value: funnel.joins,
+              sub:
+                funnel.clickToJoinRate !== undefined
+                  ? `${funnel.clickToJoinRate}% dos cliques · ${funnel.leaves} saídas`
+                  : `${funnel.leaves} saídas`,
+              color: 'bg-emerald-500',
+            },
+            {
+              label: 'Cliques no checkout',
+              value: funnel.checkoutClicks ?? tracked?.totalClicks ?? 0,
+              sub:
+                (funnel.checkoutLeads ?? 0) > 0
+                  ? `${funnel.checkoutLeads} identificados · ${funnel.joinToCheckoutRate ?? 0}%`
+                  : `${stats?.surveyCompletedCount ?? 0} responderam pesquisa`,
+              color: 'bg-teal-400',
+            },
+            {
+              label: 'Compras',
+              value: funnel.purchases ?? 0,
+              sub:
+                (funnel.checkoutToPurchaseRate ?? 0) > 0
+                  ? `${funnel.checkoutToPurchaseRate}% dos cliques no checkout`
+                  : 'Conecte o pagamento p/ rastrear',
+              color: 'bg-amber-400',
+            },
+          ].map((item) => (
+            <div key={item.label} className="rounded-xl border border-zinc-800/80 bg-zinc-950 p-3.5">
+              <p className="text-[10.5px] font-medium text-zinc-400">{item.label}</p>
+              <p className="mt-1 text-xl font-semibold tabular-nums text-zinc-100">{item.value}</p>
+              <p className="mt-0.5 truncate text-[10px] text-zinc-500">{item.sub}</p>
+              <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-zinc-900">
+                <div
+                  className={`h-full rounded-full ${item.color}`}
+                  style={{ width: `${Math.min(100, Math.round((item.value / maxBar) * 100))}%` }}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
+          <div className="rounded-xl border border-zinc-800 bg-zinc-950 p-4 lg:col-span-5">
+            <p className="mb-2.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+              Mensagens com mais cliques
+            </p>
+            {analytics?.bestMessages && analytics.bestMessages.length > 0 ? (
+              <div className="space-y-2">
+                {analytics.bestMessages.map((m, idx) => (
+                  <div
+                    key={`${m.label}-${m.variant || idx}`}
+                    className="flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate text-zinc-200">{m.label}</span>
+                      {m.variant && (
+                        <span
+                          className={`shrink-0 rounded px-1.5 py-0.5 text-[9.5px] font-semibold ${
+                            m.variant === 'A'
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : 'bg-sky-500/15 text-sky-300'
+                          }`}
+                        >
+                          {m.variant}
+                        </span>
+                      )}
+                    </div>
+                    <span className="shrink-0 font-semibold tabular-nums text-emerald-400">
+                      {m.clicks} clique(s)
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-[11px] text-zinc-500">
+                Assim que os links rastreados receberem cliques, o ranking aparece aqui.
+              </p>
+            )}
           </div>
-          <div className="grid grid-cols-3 gap-2 pt-1 text-center text-[11px]">
-            <div className="rounded-lg border border-emerald-500/20 bg-emerald-500/10 py-1.5">
-              <p className="font-semibold tabular-nums text-emerald-300">{stats?.hotCount ?? 0}</p>
-              <p className="text-[10px] text-zinc-400">Quentes</p>
-            </div>
-            <div className="rounded-lg border border-amber-500/20 bg-amber-500/10 py-1.5">
-              <p className="font-semibold tabular-nums text-amber-300">{stats?.warmCount ?? 0}</p>
-              <p className="text-[10px] text-zinc-400">Mornos</p>
-            </div>
-            <div className="rounded-lg border border-zinc-800 bg-zinc-900 py-1.5">
-              <p className="font-semibold tabular-nums text-zinc-300">{stats?.coldCount ?? 0}</p>
-              <p className="text-[10px] text-zinc-400">Frios</p>
-            </div>
+
+          <div className="rounded-xl border border-zinc-800 bg-zinc-950 p-4 lg:col-span-4">
+            <p className="mb-2.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+              <Clock className="h-3.5 w-3.5 text-sky-400" />
+              Melhores horários (Brasília)
+            </p>
+            {analytics?.bestHours && analytics.bestHours.length > 0 ? (
+              <div className="space-y-2">
+                {analytics.bestHours.map((h) => (
+                  <div key={h.hour} className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-mono text-zinc-200">{h.label}</span>
+                    <span className="tabular-nums text-[11px] text-zinc-400">
+                      <strong className="text-sky-300">{h.clicks}</strong> clique(s) ·{' '}
+                      <strong className="text-emerald-300">{h.joins}</strong> entrada(s)
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-[11px] text-zinc-500">
+                Sem atividade suficiente para ranquear horários ainda.
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-col justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950 p-4 lg:col-span-3">
+            {analytics?.abComparison ? (
+              <div className="space-y-2">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                  Teste A × B
+                </p>
+                <div className="grid grid-cols-2 gap-2 text-center">
+                  <div
+                    className={`rounded-lg border p-2 ${
+                      analytics.abComparison.winner === 'A'
+                        ? 'border-emerald-500/40 bg-emerald-500/10'
+                        : 'border-zinc-800 bg-[#111114]'
+                    }`}
+                  >
+                    <p className="text-[10px] font-semibold text-zinc-400">Variante A</p>
+                    <p className="text-base font-semibold tabular-nums text-zinc-100">
+                      {analytics.abComparison.variantA.clicks}
+                    </p>
+                    <p className="text-[9.5px] text-zinc-500">
+                      {analytics.abComparison.variantA.groups} grupo(s)
+                    </p>
+                  </div>
+                  <div
+                    className={`rounded-lg border p-2 ${
+                      analytics.abComparison.winner === 'B'
+                        ? 'border-emerald-500/40 bg-emerald-500/10'
+                        : 'border-zinc-800 bg-[#111114]'
+                    }`}
+                  >
+                    <p className="text-[10px] font-semibold text-zinc-400">Variante B</p>
+                    <p className="text-base font-semibold tabular-nums text-zinc-100">
+                      {analytics.abComparison.variantB.clicks}
+                    </p>
+                    <p className="text-[9.5px] text-zinc-500">
+                      {analytics.abComparison.variantB.groups} grupo(s)
+                    </p>
+                  </div>
+                </div>
+                <p className="text-center text-[10.5px] text-emerald-400">
+                  {analytics.abComparison.winner === 'tie'
+                    ? 'Empate técnico até agora'
+                    : `Vencendo: Variante ${analytics.abComparison.winner}`}
+                </p>
+              </div>
+            ) : (
+              <div>
+                <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                  Temperatura (Pesquisa)
+                </p>
+                <div className="grid grid-cols-3 gap-1.5 text-center text-[11px]">
+                  <div className="rounded-lg border border-emerald-500/20 bg-emerald-500/10 py-2">
+                    <p className="font-semibold tabular-nums text-emerald-300">
+                      {stats?.hotCount ?? 0}
+                    </p>
+                    <p className="text-[9.5px] text-zinc-400">Quentes</p>
+                  </div>
+                  <div className="rounded-lg border border-amber-500/20 bg-amber-500/10 py-2">
+                    <p className="font-semibold tabular-nums text-amber-300">
+                      {stats?.warmCount ?? 0}
+                    </p>
+                    <p className="text-[9.5px] text-zinc-400">Mornos</p>
+                  </div>
+                  <div className="rounded-lg border border-zinc-800 bg-zinc-900 py-2">
+                    <p className="font-semibold tabular-nums text-zinc-300">
+                      {stats?.coldCount ?? 0}
+                    </p>
+                    <p className="text-[9.5px] text-zinc-400">Frios</p>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </section>
+
+      <CampaignRetargetCard campaignId={campaign.id} onFeedback={onFeedback} />
 
       {/* Filterable Leads & Score Table */}
       <section className="space-y-4 rounded-2xl border border-zinc-800/80 bg-[#111114] p-5">

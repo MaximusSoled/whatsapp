@@ -20,6 +20,13 @@ import {
   isScheduleExpired,
 } from './scheduler-enhancements.js';
 import { filterInstanceIdsForProject, resolveRequestProject } from '../projects/project-context.js';
+import { startFunnelExecution } from '../funnels/funnel-engine.js';
+import {
+  RETARGET_MAX_BATCH,
+  computeConversionInsights,
+  selectRetargetCandidates,
+  type RetargetSegment,
+} from './campaign-growth.js';
 
 const httpUrlSchema = z.string().url().refine(isValidHttpUrl, 'Apenas URLs http:// ou https:// são permitidas');
 const mediaRefSchema = z
@@ -249,21 +256,40 @@ export async function campaignsRoutes(app: FastifyInstance) {
     const totalClicks = Math.max(totalLinkClicks, totalGroupClicks);
     const activeMembers = campaign.groups.reduce((acc, g) => acc + g.memberCount, 0);
 
-    const campaignEvents = await prisma.leadEvent.findMany({
-      where: {
-        eventType: {
-          in: ['group_join', 'group_leave', 'message_received', 'funnel_completed', 'purchase', 'purchase_approved', 'survey_completed'],
+    const [campaignEvents, shortLinks] = await Promise.all([
+      prisma.leadEvent.findMany({
+        where: {
+          eventType: {
+            in: [
+              'group_join',
+              'group_leave',
+              'link_click',
+              'message_received',
+              'funnel_completed',
+              'purchase',
+              'purchase_approved',
+              'survey_completed',
+            ],
+          },
+          metadata: { path: ['campaignId'], equals: id },
         },
-        metadata: { path: ['campaignId'], equals: id },
-      },
-      orderBy: { createdAt: 'desc' },
-      take: 5000,
-      include: {
-        contact: {
-          select: { id: true, phone: true, name: true, tags: true, ltvCents: true, leadScore: true, customFields: true },
+        orderBy: { createdAt: 'desc' },
+        take: 5000,
+        include: {
+          contact: {
+            select: { id: true, phone: true, name: true, tags: true, ltvCents: true, leadScore: true, customFields: true },
+          },
         },
-      },
-    });
+      }),
+      prisma.shortLink.findMany({
+        where: {
+          projectId: project.id,
+          metadata: { path: ['campaignId'], equals: id },
+        },
+        select: { code: true, label: true, clickCount: true, metadata: true },
+        take: 500,
+      }),
+    ]);
 
     const joins = campaignEvents.filter((e) => e.eventType === 'group_join');
     const leaves = campaignEvents.filter((e) => e.eventType === 'group_leave');
@@ -271,6 +297,29 @@ export async function campaignsRoutes(app: FastifyInstance) {
       joins.length > 0
         ? Math.max(0, Math.min(100, Math.round(((joins.length - leaves.length) / joins.length) * 100)))
         : 100;
+
+    const conversion = computeConversionInsights({
+      entryClicks: totalClicks,
+      joins: joins.length,
+      shortLinks: shortLinks.map((l) => ({
+        code: l.code,
+        label: l.label,
+        clickCount: l.clickCount,
+        metadata:
+          l.metadata && typeof l.metadata === 'object' && !Array.isArray(l.metadata)
+            ? (l.metadata as Record<string, unknown>)
+            : null,
+      })),
+      events: campaignEvents.map((ev) => ({
+        eventType: ev.eventType,
+        contactId: ev.contactId,
+        createdAt: ev.createdAt,
+        metadata:
+          ev.metadata && typeof ev.metadata === 'object' && !Array.isArray(ev.metadata)
+            ? (ev.metadata as Record<string, unknown>)
+            : null,
+      })),
+    });
 
     const scoreMap = new Map<
       string,
@@ -348,7 +397,17 @@ export async function campaignsRoutes(app: FastifyInstance) {
         leaves: leaves.length,
         activeMembers,
         retentionRate,
+        checkoutClicks: conversion.checkoutClicks,
+        checkoutLeads: conversion.checkoutLeads,
+        purchases: conversion.purchases,
+        revenueCents: conversion.revenueCents,
+        clickToJoinRate: conversion.clickToJoinRate,
+        joinToCheckoutRate: conversion.joinToCheckoutRate,
+        checkoutToPurchaseRate: conversion.checkoutToPurchaseRate,
       },
+      bestMessages: conversion.bestMessages,
+      bestHours: conversion.bestHours,
+      abComparison: conversion.abComparison,
       surveyStats,
       joinPhones: Array.from(new Set(joins.map((e) => e.contact?.phone).filter(Boolean) as string[])),
       leavePhones: Array.from(new Set(leaves.map((e) => e.contact?.phone).filter(Boolean) as string[])),
@@ -361,6 +420,229 @@ export async function campaignsRoutes(app: FastifyInstance) {
         createdAt: e.createdAt,
       })),
       topLeads,
+    };
+  });
+
+  const retargetSegmentSchema = z.enum([
+    'not_surveyed',
+    'no_checkout_click',
+    'clicked_not_bought',
+    'hot_not_bought',
+    'left_group',
+  ]);
+
+  async function loadRetargetPool(
+    projectId: string,
+    campaignId: string,
+    segment: RetargetSegment,
+    excludeBuyers: boolean,
+    funnelId?: string,
+  ) {
+    const events = await prisma.leadEvent.findMany({
+      where: {
+        contactId: { not: null },
+        contact: { projectId },
+        eventType: {
+          in: ['group_join', 'group_leave', 'survey_completed', 'link_click', 'purchase', 'purchase_approved'],
+        },
+        metadata: { path: ['campaignId'], equals: campaignId },
+      },
+      select: { contactId: true, eventType: true },
+      take: 5000,
+    });
+
+    const joinedContactIds = new Set<string>();
+    const leftContactIds = new Set<string>();
+    const surveyedContactIds = new Set<string>();
+    const clickedCheckoutContactIds = new Set<string>();
+    const purchasedContactIds = new Set<string>();
+    const allContactIds = new Set<string>();
+
+    for (const ev of events) {
+      if (!ev.contactId) continue;
+      allContactIds.add(ev.contactId);
+      if (ev.eventType === 'group_join') joinedContactIds.add(ev.contactId);
+      else if (ev.eventType === 'group_leave') leftContactIds.add(ev.contactId);
+      else if (ev.eventType === 'survey_completed') surveyedContactIds.add(ev.contactId);
+      else if (ev.eventType === 'link_click') clickedCheckoutContactIds.add(ev.contactId);
+      else if (ev.eventType === 'purchase' || ev.eventType === 'purchase_approved') {
+        purchasedContactIds.add(ev.contactId);
+      }
+    }
+
+    const ids = Array.from(allContactIds);
+    const [contacts, activeExecs] = ids.length
+      ? await Promise.all([
+          prisma.contact.findMany({
+            where: { id: { in: ids }, projectId },
+            select: { id: true, phone: true, name: true, tags: true, ltvCents: true, customFields: true },
+          }),
+          funnelId
+            ? prisma.funnelExecution.findMany({
+                where: {
+                  funnelId,
+                  contactId: { in: ids },
+                  status: { in: ['running', 'waiting_reply', 'waiting_delay', 'paused'] },
+                },
+                select: { contactId: true },
+              })
+            : Promise.resolve([]),
+        ])
+      : [[], []];
+
+    const activeInFunnelContactIds = new Set(activeExecs.map((e) => e.contactId));
+
+    return selectRetargetCandidates({
+      segment,
+      excludeBuyers,
+      joinedContactIds,
+      leftContactIds,
+      surveyedContactIds,
+      clickedCheckoutContactIds,
+      purchasedContactIds,
+      activeInFunnelContactIds,
+      contacts: contacts.map((c) => ({
+        id: c.id,
+        phone: c.phone,
+        name: c.name,
+        tags: c.tags,
+        ltvCents: c.ltvCents,
+        customFields:
+          c.customFields && typeof c.customFields === 'object' && !Array.isArray(c.customFields)
+            ? (c.customFields as Record<string, unknown>)
+            : null,
+      })),
+      limit: RETARGET_MAX_BATCH,
+    });
+  }
+
+  app.get('/api/campaigns/:id/retarget-preview', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
+    const { id } = request.params as { id: string };
+    const campaign = await prisma.campaign.findFirst({
+      where: { id, projectId: project.id },
+      select: { id: true },
+    });
+    if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
+
+    const querySchema = z.object({
+      segment: retargetSegmentSchema.default('no_checkout_click'),
+      excludeBuyers: z
+        .enum(['true', 'false'])
+        .optional()
+        .transform((v) => v !== 'false'),
+      funnelId: z.string().uuid().optional(),
+    });
+    const parsed = querySchema.safeParse(request.query);
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+
+    let funnelInfo: { id: string; name: string; active: boolean } | null = null;
+    if (parsed.data.funnelId) {
+      const f = await prisma.funnel.findFirst({
+        where: { id: parsed.data.funnelId, projectId: project.id },
+        select: { id: true, name: true, active: true },
+      });
+      if (!f) return reply.code(404).send({ error: 'Fluxo não encontrado neste projeto.' });
+      funnelInfo = f;
+    }
+
+    const pool = await loadRetargetPool(
+      project.id,
+      id,
+      parsed.data.segment,
+      parsed.data.excludeBuyers,
+      funnelInfo?.id,
+    );
+
+    return {
+      segment: parsed.data.segment,
+      eligibleCount: pool.eligible.length,
+      skippedBuyers: pool.skippedBuyers,
+      skippedAlreadyActive: pool.skippedAlreadyActive,
+      cappedCount: pool.cappedCount,
+      maxBatch: RETARGET_MAX_BATCH,
+      funnel: funnelInfo,
+    };
+  });
+
+  app.post('/api/campaigns/:id/retarget-funnel', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
+    const { id } = request.params as { id: string };
+    const campaign = await prisma.campaign.findFirst({
+      where: { id, projectId: project.id },
+      select: { id: true, name: true },
+    });
+    if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
+
+    const bodySchema = z.object({
+      funnelId: z.string().uuid(),
+      segment: retargetSegmentSchema,
+      excludeBuyers: z.boolean().default(true),
+      instanceId: z.string().uuid().optional(),
+    });
+    const parsed = bodySchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+
+    const funnel = await prisma.funnel.findFirst({
+      where: { id: parsed.data.funnelId, projectId: project.id },
+      select: { id: true, name: true, active: true, instanceId: true },
+    });
+    if (!funnel) return reply.code(404).send({ error: 'Fluxo não encontrado neste projeto.' });
+    if (!funnel.active) {
+      return reply.code(409).send({
+        error: `O fluxo "${funnel.name}" está pausado. Ative-o antes de disparar para os leads do grupo.`,
+      });
+    }
+
+    let resolvedInstanceId = parsed.data.instanceId;
+    if (resolvedInstanceId) {
+      const validInst = await prisma.instance.findFirst({
+        where: { id: resolvedInstanceId, projectId: project.id },
+        select: { id: true, status: true, provider: true },
+      });
+      if (!validInst) {
+        return reply.code(400).send({ error: 'Chip selecionado não pertence a este projeto.' });
+      }
+    } else if (funnel.instanceId) {
+      // Strictly respect configured instance (including meta_cloud Option A — NO-07 / MUST-24)
+      resolvedInstanceId = funnel.instanceId;
+    }
+
+    const pool = await loadRetargetPool(
+      project.id,
+      id,
+      parsed.data.segment,
+      parsed.data.excludeBuyers,
+      funnel.id,
+    );
+
+    if (pool.eligible.length === 0) {
+      return reply.code(400).send({
+        error: 'Nenhum lead elegível encontrado para este público no momento.',
+      });
+    }
+
+    let started = 0;
+    let skipped = 0;
+    for (const contact of pool.eligible) {
+      const exec = await startFunnelExecution(funnel.id, contact.id, resolvedInstanceId);
+      if (exec) started += 1;
+      else skipped += 1;
+    }
+
+    return {
+      funnelId: funnel.id,
+      funnelName: funnel.name,
+      segment: parsed.data.segment,
+      started,
+      skipped,
+      skippedBuyers: pool.skippedBuyers,
+      skippedAlreadyActive: pool.skippedAlreadyActive,
+      cappedCount: pool.cappedCount,
     };
   });
 

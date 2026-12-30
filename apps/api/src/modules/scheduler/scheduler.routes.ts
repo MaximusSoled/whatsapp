@@ -79,23 +79,53 @@ const schedulePayloadSchema = z.object({
   weekdays: z.array(z.number().int().min(0).max(6)).max(7).optional(),
   targetFilter: z.enum(['inherit', 'only_open', 'only_first', 'paused']).optional(),
   disconnected: z.boolean().optional(),
+  abTestEnabled: z.boolean().optional(),
+  abVariantBText: z.string().max(4000).optional(),
 });
 
-const createScheduleSchema = z.object({
-  campaignId: z.string().uuid(),
-  actionType: z.enum(['send_message', 'open_group', 'close_group', 'update_meta']),
-  scheduledFor: z.string().datetime().optional(),
-  sendNow: z.boolean().optional(),
-  recurrenceRule: z.enum(['none', 'daily', 'weekdays', 'weekly']).optional(),
-  payload: schedulePayloadSchema,
-});
+const createScheduleSchema = z
+  .object({
+    campaignId: z.string().uuid(),
+    actionType: z.enum(['send_message', 'open_group', 'close_group', 'update_meta']),
+    scheduledFor: z.string().datetime().optional(),
+    sendNow: z.boolean().optional(),
+    recurrenceRule: z.enum(['none', 'daily', 'weekdays', 'weekly']).optional(),
+    payload: schedulePayloadSchema,
+  })
+  .superRefine((val, ctx) => {
+    if (
+      val.actionType === 'send_message' &&
+      val.payload.abTestEnabled &&
+      !String(val.payload.abVariantBText || '').trim()
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['payload', 'abVariantBText'],
+        message: 'Informe o texto da Variante B para ativar o Teste A/B.',
+      });
+    }
+  });
 
-const updateScheduleSchema = z.object({
-  actionType: z.enum(['send_message', 'open_group', 'close_group', 'update_meta']).optional(),
-  scheduledFor: z.string().datetime().optional(),
-  recurrenceRule: z.enum(['none', 'daily', 'weekdays', 'weekly']).optional(),
-  payload: schedulePayloadSchema.optional(),
-});
+const updateScheduleSchema = z
+  .object({
+    actionType: z.enum(['send_message', 'open_group', 'close_group', 'update_meta']).optional(),
+    scheduledFor: z.string().datetime().optional(),
+    recurrenceRule: z.enum(['none', 'daily', 'weekdays', 'weekly']).optional(),
+    payload: schedulePayloadSchema.optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (
+      (val.actionType === undefined || val.actionType === 'send_message') &&
+      val.payload?.abTestEnabled &&
+      !String(val.payload?.abVariantBText || '').trim()
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['payload', 'abVariantBText'],
+        message: 'Informe o texto da Variante B para ativar o Teste A/B.',
+      });
+    }
+  });
 
 async function removeScheduleJob(scheduleId: string) {
   const existingJob = await schedulerQueue.getJob(`sched_${scheduleId}`).catch(() => null);
