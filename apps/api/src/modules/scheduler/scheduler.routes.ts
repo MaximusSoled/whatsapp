@@ -80,6 +80,7 @@ const schedulePayloadSchema = z.object({
   targetFilter: z.enum(['inherit', 'only_open', 'only_first', 'paused']).optional(),
   disconnected: z.boolean().optional(),
   standaloneAction: z.boolean().optional(),
+  standaloneTimer: z.boolean().optional(),
   abTestEnabled: z.boolean().optional(),
   abVariantBText: z.string().max(4000).optional(),
 });

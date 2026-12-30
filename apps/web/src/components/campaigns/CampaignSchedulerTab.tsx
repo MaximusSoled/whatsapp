@@ -544,7 +544,7 @@ export function CampaignSchedulerTab({
             !canvasOnly && sendMode === 'now'
               ? 'Disparo iniciado agora! Acompanhe o status na Linha do Tempo.'
               : canvasOnly
-                ? 'Mensagem salva! Ajuste data, hora e repetição no ícone Horário ao lado.'
+                ? 'Bloco salvo! Arraste um ícone Horário e conecte para agendar.'
                 : 'Ação agendada na Linha do Tempo!',
         });
       }

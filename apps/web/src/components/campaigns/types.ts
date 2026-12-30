@@ -148,6 +148,7 @@ export interface SchedulePayload {
   targetFilter?: 'inherit' | 'only_open' | 'only_first' | 'paused';
   disconnected?: boolean;
   standaloneAction?: boolean;
+  standaloneTimer?: boolean;
   blocks?: ScheduleBlock[];
   abTestEnabled?: boolean;
   abVariantBText?: string;

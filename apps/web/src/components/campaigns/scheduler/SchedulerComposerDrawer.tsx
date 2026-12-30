@@ -855,7 +855,7 @@ export function SchedulerComposerDrawer({
                   <strong className="text-sky-300">Horário separado:</strong>{' '}
                   {editingId
                     ? 'data, hora, repetição e limite ficam no ícone Horário ao lado.'
-                    : 'salve a mensagem aqui e ajuste data, hora e repetição no ícone Horário ao lado.'}
+                    : 'salve a mensagem aqui; depois arraste um ícone Horário e conecte para agendar.'}
                 </p>
                 <div className="w-full shrink-0 sm:w-44">
                   <label className="mb-1 block text-[10px] text-zinc-400">Ritmo de envio</label>

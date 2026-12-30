@@ -1660,6 +1660,7 @@ export async function campaignsRoutes(app: FastifyInstance) {
           id: a.id,
           scheduledFor: a.scheduledFor,
           standaloneAction: p.standaloneAction === true,
+          standaloneTimer: p.standaloneTimer === true,
         };
       }),
       removedDefaultEdges: parsed.data.removedDefaultEdges,

@@ -380,4 +380,21 @@ describe('wouldCreateRelativeCycle & computeDisconnectedActionIds', () => {
     });
     assert.equal(linked.size, 0);
   });
+
+  it('excludes standaloneTimer from auto-chaining without breaking legacy items', () => {
+    const actions = [
+      { id: 'leg1', scheduledFor: new Date('2027-01-05T12:00:00.000Z') },
+      { id: 't_solo', scheduledFor: new Date('2027-01-05T13:00:00.000Z'), standaloneTimer: true },
+      { id: 'leg2', scheduledFor: new Date('2027-01-05T15:00:00.000Z') },
+    ];
+    const disc = computeDisconnectedActionIds({ actions, removedDefaultEdges: [], customEdges: [] });
+    assert.deepEqual(Array.from(disc), ['t_solo']);
+
+    const linked = computeDisconnectedActionIds({
+      actions,
+      removedDefaultEdges: [],
+      customEdges: [{ from: 'campaign', to: 'timer_t_solo' }, { from: 'timer_t_solo', to: 'action_t_solo' }],
+    });
+    assert.equal(linked.size, 0);
+  });
 });

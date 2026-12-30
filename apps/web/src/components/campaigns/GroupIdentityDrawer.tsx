@@ -904,7 +904,7 @@ export function GroupIdentityDrawer({
                     <strong className="text-sky-300">Horário separado:</strong>{' '}
                     {editingSchedule
                       ? 'data, hora, repetição e limite ficam no ícone Horário ao lado.'
-                      : 'salve a edição de grupos aqui e ajuste data e hora no ícone Horário ao lado.'}
+                      : 'salve a edição de grupos aqui; depois arraste um ícone Horário e conecte para agendar.'}
                   </p>
                   <div className="w-full shrink-0 sm:w-44">
                     <label className="mb-1 block text-[10px] text-zinc-400">Ritmo de envio</label>

@@ -199,13 +199,14 @@ export function ScheduleTimerModal({
               weekdays: weekdays.length > 0 ? weekdays : ALL_DAYS,
               targetFilter: 'paused',
               disconnected: true,
+              standaloneTimer: true,
               expiresAt: nextExpiresAt,
             },
           }),
         });
         onFeedback({
           type: 'ok',
-          text: 'Horário criado! Clique com o botão direito nele → Editar para adicionar a mensagem.',
+          text: 'Horário criado! Arraste a bolinha para conectar a uma mensagem ou ação do WhatsApp.',
         });
       } else if (item) {
         await apiFetch(`/api/schedules/${item.id}`, {

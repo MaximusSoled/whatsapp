@@ -470,7 +470,7 @@ function CampaignCanvasInner() {
                   <>
                     <span>Todos</span>
                     <span className="font-mono text-[10px] opacity-80">
-                      {stats.days} dias · {stats.total}
+                      {stats.days} {stats.days === 1 ? 'dia' : 'dias'} · {stats.total}
                     </span>
                   </>
                 ) : (
@@ -544,7 +544,7 @@ function CampaignCanvasInner() {
           </button>
 
           <span className="hidden text-zinc-600 sm:inline">
-            · {stats.pending} envios na fila
+            · {stats.pending} {stats.pending === 1 ? 'envio na fila' : 'envios na fila'}
             {stats.failed > 0 ? ` · ${stats.failed} ${stats.failed === 1 ? 'falha' : 'falhas'}` : ''}
           </span>
         </div>

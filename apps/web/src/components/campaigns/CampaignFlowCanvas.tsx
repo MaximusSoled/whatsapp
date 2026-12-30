@@ -171,6 +171,10 @@ function isStandaloneActionDraft(item: ScheduleItem): boolean {
   return item.payload?.standaloneAction === true;
 }
 
+function isStandaloneTimerNode(item: ScheduleItem): boolean {
+  return item.payload?.standaloneTimer === true || isStandaloneTimerDraft(item);
+}
+
 function getDayShortLabel(day: DayGroup, rowIdx: number): string {
   const rawTitle = day.items[0]?.payload?.title?.trim() || '';
   const cleaned = rawTitle
@@ -553,7 +557,7 @@ export function CampaignFlowCanvas({
     const list: Array<{ id: string; from: string; to: string; isDefault: boolean }> = [];
 
     for (const day of dayGroups) {
-      const chainableItems = day.items.filter((it) => !isStandaloneActionDraft(it));
+      const chainableItems = day.items.filter((it) => !isStandaloneActionDraft(it) && !isStandaloneTimerNode(it));
       const first = chainableItems[0];
       if (first) {
         const edgeId = `def_camp__timer_${first.id}`;
