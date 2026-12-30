@@ -1,8 +1,10 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { fetchWithTimeout } from '../../lib/http.js';
 import { prisma } from '../../lib/prisma.js';
 import { getProvider } from '../../providers/provider.factory.js';
 import { EvolutionProvider } from '../../providers/evolution.provider.js';
+import { encodeMetaCredentials } from '../../providers/meta-cloud.provider.js';
 import { authenticate } from '../auth/auth.guard.js';
 import { refreshRedirectCache } from '../redirector/redirector.service.js';
 import { resolveRequestProject } from '../projects/project-context.js';
@@ -131,6 +133,203 @@ export async function instancesRoutes(app: FastifyInstance) {
     return reply.code(201).send({ instance });
   });
 
+  app.get('/api/instances/meta/config', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
+    const appId = (process.env.META_APP_ID || '1212423138010150').trim();
+    const configId = (process.env.META_CONFIG_ID || '2206147639997727').trim();
+    const configured = Boolean((process.env.META_APP_SECRET || '').trim());
+
+    return { appId, configId, configured };
+  });
+
+  app.post('/api/instances/meta/embedded-signup', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
+    const schema = z.object({
+      code: z.string().min(4),
+      wabaId: z.string().optional(),
+      phoneNumberId: z.string().optional(),
+      name: z.string().min(2).max(80).optional(),
+      dailyLimit: z.number().int().min(1).max(10000).default(300),
+    });
+
+    const parsed = schema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error.flatten() });
+    }
+
+    const appId = (process.env.META_APP_ID || '1212423138010150').trim();
+    const appSecret = (process.env.META_APP_SECRET || '').trim();
+    const apiVersion = (process.env.META_API_VERSION || 'v21.0').trim();
+
+    if (!appSecret) {
+      return reply.code(400).send({
+        error: 'Chave secreta do app da Meta (META_APP_SECRET) ainda não configurada no servidor.',
+      });
+    }
+
+    const { code, dailyLimit } = parsed.data;
+    let wabaId = (parsed.data.wabaId || '').trim();
+    let phoneNumberId = (parsed.data.phoneNumberId || '').trim();
+
+    // 1. Exchange OAuth code for permanent System User Access Token
+    const tokenParams = new URLSearchParams({
+      client_id: appId,
+      client_secret: appSecret,
+      code,
+    });
+    const tokenRes = await fetchWithTimeout(
+      `https://graph.facebook.com/${apiVersion}/oauth/access_token?${tokenParams.toString()}`,
+      {},
+      20_000,
+    );
+    const tokenData = (await tokenRes.json().catch(() => ({}))) as {
+      access_token?: string;
+      error?: { message?: string };
+    };
+
+    if (!tokenRes.ok || !tokenData.access_token) {
+      return reply.code(502).send({
+        error:
+          tokenData.error?.message ||
+          'Não foi possível concluir a autorização com a Meta. Tente novamente.',
+      });
+    }
+
+    const accessToken = tokenData.access_token.trim();
+
+    // 2. Discover WABA ID from debug_token if not provided by session info listener
+    if (!wabaId) {
+      const debugParams = new URLSearchParams({
+        input_token: accessToken,
+        access_token: `${appId}|${appSecret}`,
+      });
+      const debugRes = await fetchWithTimeout(
+        `https://graph.facebook.com/${apiVersion}/debug_token?${debugParams.toString()}`,
+        {},
+        15_000,
+      );
+      const debugData = (await debugRes.json().catch(() => ({}))) as {
+        data?: {
+          granular_scopes?: Array<{ scope?: string; target_ids?: string[] }>;
+        };
+      };
+      const wabaScope = debugData.data?.granular_scopes?.find(
+        (s) =>
+          s.scope === 'whatsapp_business_management' || s.scope === 'whatsapp_business_messaging',
+      );
+      wabaId = wabaScope?.target_ids?.[0]?.trim() || '';
+    }
+
+    if (!wabaId) {
+      return reply.code(400).send({
+        error: 'Nenhuma conta do WhatsApp Business foi selecionada na autorização da Meta.',
+      });
+    }
+
+    // 3. Subscribe app to WABA webhooks
+    await fetchWithTimeout(
+      `https://graph.facebook.com/${apiVersion}/${wabaId}/subscribed_apps`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}` },
+      },
+      15_000,
+    ).catch((err) => {
+      request.log.warn({ err, wabaId }, 'Failed to auto-subscribe Meta WABA webhooks');
+    });
+
+    // 4. Fetch phone numbers in the WABA to resolve display_phone_number & verified_name
+    const phonesRes = await fetchWithTimeout(
+      `https://graph.facebook.com/${apiVersion}/${wabaId}/phone_numbers?fields=id,display_phone_number,verified_name`,
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      },
+      15_000,
+    );
+    const phonesData = (await phonesRes.json().catch(() => ({}))) as {
+      data?: Array<{ id?: string; display_phone_number?: string; verified_name?: string }>;
+    };
+
+    const matchedPhone =
+      phonesData.data?.find((p) => p.id === phoneNumberId) || phonesData.data?.[0];
+
+    if (!phoneNumberId && matchedPhone?.id) {
+      phoneNumberId = matchedPhone.id;
+    }
+
+    if (!phoneNumberId) {
+      return reply.code(400).send({
+        error: 'Nenhum número de telefone encontrado na conta do WhatsApp selecionada.',
+      });
+    }
+
+    const cleanPhone = matchedPhone?.display_phone_number
+      ? matchedPhone.display_phone_number.replace(/\D/g, '')
+      : undefined;
+    const resolvedName =
+      parsed.data.name?.trim() ||
+      matchedPhone?.verified_name?.trim() ||
+      (cleanPhone ? `WhatsApp Oficial ${cleanPhone.slice(-4)}` : 'WhatsApp Oficial');
+
+    const encodedToken = encodeMetaCredentials({
+      accessToken,
+      phoneNumberId,
+      wabaId,
+    });
+
+    const existing = await prisma.instance.findFirst({
+      where: {
+        projectId: project.id,
+        provider: 'meta_cloud',
+        externalId: phoneNumberId,
+      },
+    });
+
+    const selectFields = {
+      id: true,
+      name: true,
+      provider: true,
+      externalId: true,
+      phoneNumber: true,
+      status: true,
+      dailyLimit: true,
+      createdAt: true,
+    };
+
+    const instance = existing
+      ? await prisma.instance.update({
+          where: { id: existing.id },
+          data: {
+            name: resolvedName,
+            phoneNumber: cleanPhone ?? existing.phoneNumber,
+            apiToken: encodedToken,
+            status: 'connected',
+            lastSeenAt: new Date(),
+          },
+          select: selectFields,
+        })
+      : await prisma.instance.create({
+          data: {
+            projectId: project.id,
+            name: resolvedName,
+            provider: 'meta_cloud',
+            externalId: phoneNumberId,
+            phoneNumber: cleanPhone,
+            apiToken: encodedToken,
+            dailyLimit,
+            status: 'connected',
+            lastSeenAt: new Date(),
+          },
+          select: selectFields,
+        });
+
+    return reply.code(existing ? 200 : 201).send({ instance });
+  });
+
   app.post('/api/instances/:id/connect', async (request, reply) => {
     const project = await resolveRequestProject(request, reply);
     if (!project) return;
@@ -200,7 +399,7 @@ export async function instancesRoutes(app: FastifyInstance) {
       return reply.code(404).send({ error: 'Instância não encontrada' });
     }
 
-    if (instance.provider === 'meta_cloud') {
+    if (instance.provider === 'meta_cloud' && !instance.externalId) {
       return { status: instance.status, phoneNumber: instance.phoneNumber };
     }
 

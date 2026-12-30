@@ -1,7 +1,6 @@
 import { fetchWithTimeout } from '../lib/http.js';
 import type {
   ConnectResult,
-  CreateGroupInput,
   CreateGroupResult,
   GroupInfoResult,
   InstanceStatusResult,
@@ -10,6 +9,49 @@ import type {
   SendTextInput,
   WhatsAppProvider,
 } from './whatsapp-provider.interface.js';
+
+export interface MetaCloudCredentials {
+  accessToken: string;
+  phoneNumberId: string;
+  wabaId?: string;
+}
+
+export function encodeMetaCredentials(creds: MetaCloudCredentials): string {
+  return JSON.stringify({
+    v: 1,
+    accessToken: creds.accessToken,
+    phoneNumberId: creds.phoneNumberId,
+    ...(creds.wabaId ? { wabaId: creds.wabaId } : {}),
+  });
+}
+
+export function decodeMetaCredentials(
+  rawToken: string,
+  fallbackPhoneNumberId = '',
+): MetaCloudCredentials {
+  const trimmed = (rawToken || '').trim();
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as Partial<MetaCloudCredentials>;
+      if (typeof parsed.accessToken === 'string' && parsed.accessToken.trim()) {
+        return {
+          accessToken: parsed.accessToken.trim(),
+          phoneNumberId:
+            (typeof parsed.phoneNumberId === 'string' && parsed.phoneNumberId.trim()) ||
+            fallbackPhoneNumberId,
+          wabaId: typeof parsed.wabaId === 'string' ? parsed.wabaId.trim() : undefined,
+        };
+      }
+    } catch {
+      // Fallback to raw token string below
+    }
+  }
+
+  return {
+    accessToken: trimmed,
+    phoneNumberId: fallbackPhoneNumberId,
+  };
+}
 
 /**
  * Meta Cloud API (Official WhatsApp Business Platform) adapter for 1x1 messaging.
@@ -24,8 +66,20 @@ export class MetaCloudProvider implements WhatsAppProvider {
     this.phoneNumberId = phoneNumberId || process.env.META_PHONE_NUMBER_ID || '';
   }
 
-  private async request<T>(accessToken: string, body: unknown): Promise<T> {
-    const url = `https://graph.facebook.com/${this.apiVersion}/${this.phoneNumberId}/messages`;
+  private resolveCreds(rawToken: string): MetaCloudCredentials {
+    const creds = decodeMetaCredentials(rawToken, this.phoneNumberId);
+    if (!creds.phoneNumberId) {
+      throw new Error('Phone Number ID da Meta não configurado para esta instância.');
+    }
+    if (!creds.accessToken) {
+      throw new Error('Access Token da Meta não configurado para esta instância.');
+    }
+    return creds;
+  }
+
+  private async request<T>(rawToken: string, body: unknown): Promise<T> {
+    const { accessToken, phoneNumberId } = this.resolveCreds(rawToken);
+    const url = `https://graph.facebook.com/${this.apiVersion}/${phoneNumberId}/messages`;
     const response = await fetchWithTimeout(
       url,
       {
@@ -47,15 +101,37 @@ export class MetaCloudProvider implements WhatsAppProvider {
   }
 
   async createInstance(): Promise<{ externalId?: string; token: string }> {
-    throw new Error('Instâncias da API Oficial devem ser cadastradas com o Access Token da Meta.');
+    throw new Error('Use o botão "Conectar WhatsApp Oficial" ou informe o Token da Meta.');
   }
 
   async connect(): Promise<ConnectResult> {
     return { status: 'connected' };
   }
 
-  async getStatus(): Promise<InstanceStatusResult> {
-    return { status: 'connected', phoneNumber: this.phoneNumberId };
+  async getStatus(rawToken: string): Promise<InstanceStatusResult> {
+    const { accessToken, phoneNumberId } = this.resolveCreds(rawToken);
+    const url = `https://graph.facebook.com/${this.apiVersion}/${phoneNumberId}?fields=display_phone_number,verified_name,code_verification_status`;
+    const response = await fetchWithTimeout(
+      url,
+      {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+      },
+      15_000,
+    );
+
+    if (!response.ok) {
+      return { status: 'disconnected', phoneNumber: phoneNumberId };
+    }
+
+    const data = (await response.json().catch(() => ({}))) as {
+      display_phone_number?: string;
+    };
+    const cleanPhone = data.display_phone_number
+      ? data.display_phone_number.replace(/\D/g, '')
+      : phoneNumberId;
+    return { status: 'connected', phoneNumber: cleanPhone };
   }
 
   async disconnect(): Promise<void> {

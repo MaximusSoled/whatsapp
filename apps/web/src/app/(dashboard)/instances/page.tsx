@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Plus,
   QrCode,
@@ -10,12 +10,28 @@ import {
   ChevronDown,
   ChevronUp,
   CheckCircle2,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import { formatInstanceStatus } from '@/lib/labels';
 import { ObsidianSelect } from '@/components/ui/ObsidianSelect';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
+
+interface MetaSdk {
+  init: (params: Record<string, unknown>) => void;
+  login: (
+    callback: (response: { authResponse?: { code?: string } }) => void,
+    options: Record<string, unknown>,
+  ) => void;
+}
+
+declare global {
+  interface Window {
+    FB?: MetaSdk;
+    fbAsyncInit?: () => void;
+  }
+}
 
 interface Instance {
   id: string;
@@ -34,8 +50,10 @@ export default function InstancesPage() {
   const [apiToken, setApiToken] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [connectingMeta, setConnectingMeta] = useState(false);
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+  const metaSessionRef = useRef<{ wabaId?: string; phoneNumberId?: string }>({});
 
   const [refreshingQr, setRefreshingQr] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Instance | null>(null);
@@ -121,6 +139,117 @@ export default function InstancesPage() {
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao gerar QR Code.');
+    }
+  }
+
+  useEffect(() => {
+    function onMetaMessage(event: MessageEvent) {
+      if (!event.origin.endsWith('facebook.com')) return;
+      try {
+        const payload =
+          typeof event.data === 'string' ? JSON.parse(event.data) : (event.data as Record<string, unknown>);
+        if (payload?.type === 'WA_EMBEDDED_SIGNUP' && payload?.event === 'FINISH') {
+          const data = (payload.data || {}) as { waba_id?: string; phone_number_id?: string };
+          metaSessionRef.current = {
+            wabaId: data.waba_id,
+            phoneNumberId: data.phone_number_id,
+          };
+        }
+      } catch {
+        // Ignore unrelated postMessage events
+      }
+    }
+    window.addEventListener('message', onMetaMessage);
+    return () => window.removeEventListener('message', onMetaMessage);
+  }, []);
+
+  async function loadMetaSdk(appId: string): Promise<MetaSdk> {
+    if (window.FB) {
+      window.FB.init({ appId, autoLogAppEvents: true, xfbml: true, version: 'v21.0' });
+      return window.FB;
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      window.fbAsyncInit = () => {
+        if (!window.FB) {
+          reject(new Error('Não foi possível inicializar a conexão com a Meta.'));
+          return;
+        }
+        window.FB.init({ appId, autoLogAppEvents: true, xfbml: true, version: 'v21.0' });
+        resolve();
+      };
+      const existingScript = document.getElementById('meta-jssdk');
+      if (existingScript) return;
+      const script = document.createElement('script');
+      script.id = 'meta-jssdk';
+      script.src = 'https://connect.facebook.net/pt_BR/sdk.js';
+      script.async = true;
+      script.defer = true;
+      script.onerror = () => reject(new Error('Falha ao carregar o conector da Meta.'));
+      document.body.appendChild(script);
+    });
+
+    if (!window.FB) {
+      throw new Error('Conector da Meta indisponível no momento.');
+    }
+    return window.FB;
+  }
+
+  async function handleMetaEmbeddedSignup() {
+    setError('');
+    setSuccessMsg('');
+    setConnectingMeta(true);
+    metaSessionRef.current = {};
+
+    try {
+      const cfg = await apiFetch<{ appId: string; configId: string; configured: boolean }>(
+        '/api/instances/meta/config',
+      );
+      if (!cfg.configured) {
+        throw new Error(
+          'A conexão automática com a Meta ainda precisa da chave secreta configurada no servidor.',
+        );
+      }
+
+      const fb = await loadMetaSdk(cfg.appId);
+
+      const code = await new Promise<string>((resolve, reject) => {
+        fb.login(
+          (response) => {
+            const authCode = response?.authResponse?.code;
+            if (!authCode) {
+              reject(new Error('Conexão com a Meta cancelada ou não autorizada.'));
+              return;
+            }
+            resolve(authCode);
+          },
+          {
+            config_id: cfg.configId,
+            response_type: 'code',
+            override_default_response_type: true,
+            extras: { setup: {}, featureType: '', sessionInfoVersion: '2' },
+          },
+        );
+      });
+
+      const res = await apiFetch<{ instance: Instance }>('/api/instances/meta/embedded-signup', {
+        method: 'POST',
+        body: JSON.stringify({
+          code,
+          wabaId: metaSessionRef.current.wabaId,
+          phoneNumberId: metaSessionRef.current.phoneNumberId,
+          name: name.trim() || undefined,
+        }),
+      });
+
+      setName('');
+      await loadInstances();
+      setSuccessMsg(`WhatsApp Oficial "${res.instance.name}" conectado com sucesso!`);
+      setTimeout(() => setSuccessMsg(''), 4500);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao conectar WhatsApp Oficial.');
+    } finally {
+      setConnectingMeta(false);
     }
   }
 
@@ -228,6 +357,15 @@ export default function InstancesPage() {
               : provider === 'evolution'
                 ? 'Conectar WhatsApp'
                 : 'Adicionar WhatsApp'}
+          </button>
+          <button
+            type="button"
+            onClick={handleMetaEmbeddedSignup}
+            disabled={connectingMeta}
+            className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500/20 disabled:opacity-50"
+          >
+            <ShieldCheck className="h-4 w-4" />
+            {connectingMeta ? 'Conectando...' : 'Conectar WhatsApp Oficial'}
           </button>
         </div>
 
