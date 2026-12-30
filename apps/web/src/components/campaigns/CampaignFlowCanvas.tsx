@@ -1779,9 +1779,12 @@ export function CampaignFlowCanvas({
               const actionGroups = actionConnected ? targetCount : 0;
               const timerSem = getSemaphoreCounts(item, targetCount, timerConnected);
               const actionSem = getSemaphoreCounts(item, targetCount, actionConnected);
-              const isDimTimer = timerOnly ? !isTimerReachable : timerGroups === 0;
-              const isDimAction = isHeldPast || isHeldWaiting ? false : actionGroups === 0;
+              const isDimTimer = timerOnly ? !isTimerReachable : !timerConnected;
+              const isDimAction = isHeldPast || isHeldWaiting ? false : !actionConnected;
               const isHeldAction = isHeldPast || isHeldWaiting;
+              const timerHasLinkedAction =
+                timerOnly &&
+                visibleEdges.some((e) => e.from === timerId && e.to.startsWith('action_'));
               const mention = isMentionAll(item);
               const blockCount = getBlockCount(item);
               const isPulsed = pulsedId === item.id;
@@ -1917,9 +1920,11 @@ export function CampaignFlowCanvas({
                       {formatRecurrenceLabel(item.recurrenceRule)}
                     </p>
                     {timerOnly ? (
-                      <p className="mt-0.5 text-[9.5px] font-medium text-sky-400">
-                        Sem mensagem ainda
-                      </p>
+                      timerHasLinkedAction ? null : (
+                        <p className="mt-0.5 text-[9.5px] font-medium text-sky-400">
+                          Sem mensagem ainda
+                        </p>
+                      )
                     ) : item.status === 'done' ? (
                       <p className="mt-0.5 text-[9px] text-zinc-500">Já enviado</p>
                     ) : null}
