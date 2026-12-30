@@ -200,10 +200,16 @@ export default function CampaignDetailPage() {
                 </span>
               </div>
               <p className="truncate text-[11px] text-zinc-400">
-                {campaign.instance.name} ·{' '}
-                <span className={campaign.instance.status === 'connected' ? 'text-emerald-400' : 'text-amber-400'}>
-                  {campaign.instance.status === 'connected' ? 'WhatsApp online' : 'WhatsApp offline'}
-                </span>
+                {campaign.instance ? (
+                  <>
+                    {campaign.instance.name} ·{' '}
+                    <span className={campaign.instance.status === 'connected' ? 'text-emerald-400' : 'text-amber-400'}>
+                      {campaign.instance.status === 'connected' ? 'WhatsApp online' : 'WhatsApp offline'}
+                    </span>
+                  </>
+                ) : (
+                  <span className="text-amber-400">Sem WhatsApp conectado (rascunho)</span>
+                )}
               </p>
             </div>
           </div>

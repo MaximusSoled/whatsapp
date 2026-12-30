@@ -395,7 +395,7 @@ export default function CampaignsPage() {
       if (!q) return true;
       return (
         c.name.toLowerCase().includes(q) ||
-        c.instance.name.toLowerCase().includes(q) ||
+        (c.instance?.name || '').toLowerCase().includes(q) ||
         (c.redirectLinks[0]?.slug || '').toLowerCase().includes(q)
       );
     });
@@ -790,7 +790,7 @@ export default function CampaignsPage() {
                                 />
                               </div>
                               <p className="truncate text-[10.5px] text-zinc-500">
-                                {c.instance.name}
+                                {c.instance?.name || 'Sem WhatsApp'}
                               </p>
                             </div>
                           </td>

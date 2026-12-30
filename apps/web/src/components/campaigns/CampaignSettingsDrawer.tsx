@@ -151,7 +151,7 @@ export function CampaignSettingsDrawer({
   const [utmContent, setUtmContent] = useState('');
 
   // Auto-Escala & Admins Reserva
-  const [primaryInstanceId, setPrimaryInstanceId] = useState(campaign.instance.id);
+  const [primaryInstanceId, setPrimaryInstanceId] = useState(campaign.instance?.id || '');
   const [autoEnabled, setAutoEnabled] = useState(campaign.autoProvisionConfig?.enabled ?? true);
   const [bufferPct, setBufferPct] = useState(campaign.autoProvisionConfig?.bufferThresholdPct ?? 80);
   const [maxAutoGroups, setMaxAutoGroups] = useState(campaign.autoProvisionConfig?.maxAutoGroups ?? 50);
@@ -201,7 +201,7 @@ export function CampaignSettingsDrawer({
     setMaxMembers(campaign.maxMembersPerGroup);
     setMaxClicks(campaign.maxClicksPerGroup);
     setUtmCampaign(link?.slug || '');
-    setPrimaryInstanceId(campaign.instance.id);
+    setPrimaryInstanceId(campaign.instance?.id || '');
     setAutoEnabled(campaign.autoProvisionConfig?.enabled ?? true);
     setBufferPct(campaign.autoProvisionConfig?.bufferThresholdPct ?? 80);
     setMaxAutoGroups(campaign.autoProvisionConfig?.maxAutoGroups ?? 50);
@@ -671,7 +671,7 @@ export function CampaignSettingsDrawer({
                   }}
                   options={
                     instances.length === 0
-                      ? [{ value: campaign.instance.id, label: campaign.instance.name }]
+                      ? (campaign.instance ? [{ value: campaign.instance.id, label: campaign.instance.name }] : [])
                       : instances.map((inst) => ({
                           value: inst.id,
                           label: `${inst.name} (${inst.status === 'connected' ? 'Online' : 'Offline'})`,

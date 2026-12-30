@@ -766,7 +766,7 @@ export function CampaignSchedulerTab({
   );
   const health = campaign.health ?? {
     connectedChips:
-      campaign.instance.status === 'connected' || campaign.instance.status === 'open' ? 1 : 0,
+      campaign.instance && (campaign.instance.status === 'connected' || campaign.instance.status === 'open') ? 1 : 0,
     totalChips: 1,
     sendsLastMinute: 0,
   };
@@ -1459,7 +1459,7 @@ export function CampaignSchedulerTab({
                                       {report.delivered}/{report.total} entregues
                                       {report.failed > 0 ? ` · ${report.failed} falha(s)` : ''}
                                       {report.usedInstanceName &&
-                                      report.usedInstanceName !== campaign.instance.name
+                                      report.usedInstanceName !== (campaign.instance?.name || '')
                                         ? ` · enviado via reserva ${report.usedInstanceName}`
                                         : ''}{' '}
                                       · ver relatório

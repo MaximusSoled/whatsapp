@@ -239,7 +239,7 @@ export interface CampaignSummary {
   antiSpamEnabled: boolean;
   surveySlug?: string | null;
   autoProvisionConfig?: AutoProvisionConfig | null;
-  instance: InstanceOption;
+  instance: InstanceOption | null;
   redirectLinks: RedirectLinkItem[];
   groups: Array<{
     id: string;
@@ -275,7 +275,7 @@ export interface CampaignDetail {
   autoProvisionConfig?: AutoProvisionConfig | null;
   surveySlug?: string | null;
   surveyConfig?: SurveyConfig | null;
-  instance: InstanceOption;
+  instance: InstanceOption | null;
   redirectLinks: RedirectLinkItem[];
   groups: GroupItem[];
   scheduledActions: ScheduleItem[];

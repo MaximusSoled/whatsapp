@@ -315,7 +315,7 @@ function CampaignCanvasInner() {
         id: inst.id,
         name: inst.name,
         status: inst.status,
-        role: inst.id === campaign.instance.id ? 'Principal' : `${backupIdx + 1}º reserva`,
+        role: inst.id === campaign.instance?.id ? 'Principal' : `${backupIdx + 1}º reserva`,
       };
     });
   }, [campaign, instances]);

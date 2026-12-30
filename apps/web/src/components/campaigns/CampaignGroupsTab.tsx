@@ -64,7 +64,7 @@ export function CampaignGroupsTab({
   const [count, setCount] = useState(5);
   const [description, setDescription] = useState(campaign.description || '');
   const [photoUrl, setPhotoUrl] = useState('');
-  const [initialAdminPhone, setInitialAdminPhone] = useState(campaign.instance.phoneNumber || '');
+  const [initialAdminPhone, setInitialAdminPhone] = useState(campaign.instance?.phoneNumber || '');
   const [onlyAdmins, setOnlyAdmins] = useState(true);
   const [creatingBatch, setCreatingBatch] = useState(false);
 
@@ -195,7 +195,7 @@ export function CampaignGroupsTab({
     setRemoteSearch('');
     try {
       const res = await apiFetch<{ groups: RemoteGroup[] }>(
-        `/api/instances/${campaign.instance.id}/groups`,
+        `/api/instances/${campaign.instance?.id || ''}/groups`,
       );
       const existing = new Set(campaign.groups.map((g) => g.groupJid));
       setRemoteGroups(res.groups.filter((g) => !existing.has(g.groupJid)));
@@ -312,7 +312,7 @@ export function CampaignGroupsTab({
         body: JSON.stringify({
           autoProvisionConfig: {
             ...prevCfg,
-            backupInstanceIds: nextBackupIds.filter((id) => id !== campaign.instance.id),
+            backupInstanceIds: nextBackupIds.filter((id) => id !== campaign.instance?.id),
           },
         }),
       });
@@ -336,15 +336,15 @@ export function CampaignGroupsTab({
         const autoEnabled = autoCfg ? autoCfg.enabled !== false : true;
         const thresholdPct = autoCfg?.bufferThresholdPct ?? 80;
         const backupIds = (autoCfg?.backupInstanceIds || []).filter(
-          (id) => id !== campaign.instance.id,
+          (id) => id !== campaign.instance?.id,
         );
         const byId = new Map(instances.map((i) => [i.id, i]));
         const isOnline = (st?: string) => st === 'connected' || st === 'open';
         const chain = [
           {
-            id: campaign.instance.id,
-            name: campaign.instance.name,
-            online: isOnline(campaign.instance.status),
+            id: campaign.instance?.id || '',
+            name: campaign.instance?.name || 'Sem WhatsApp',
+            online: campaign.instance ? isOnline(campaign.instance.status) : false,
             isPrimary: true,
           },
           ...backupIds.map((bid) => {
@@ -595,7 +595,7 @@ export function CampaignGroupsTab({
               setCount(5);
               setDescription(campaign.description || '');
               setPhotoUrl('');
-              setInitialAdminPhone(campaign.instance.phoneNumber || '');
+              setInitialAdminPhone(campaign.instance?.phoneNumber || '');
               setOnlyAdmins(true);
               setCreateOpen(true);
             }}
@@ -930,7 +930,7 @@ export function CampaignGroupsTab({
                 </label>
                 <input
                   type="text"
-                  required={!campaign.instance.phoneNumber}
+                  required={!campaign.instance?.phoneNumber}
                   value={initialAdminPhone}
                   onChange={(e) => setInitialAdminPhone(e.target.value)}
                   placeholder="5511999999999"
