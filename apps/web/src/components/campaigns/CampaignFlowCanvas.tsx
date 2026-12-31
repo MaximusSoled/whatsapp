@@ -676,6 +676,58 @@ export function CampaignFlowCanvas({
     return map;
   }, [dayGroups]);
 
+  // Avoid spawning brand-new nodes directly on top of already-positioned/organized cards
+  useEffect(() => {
+    if (!hydratedRef.current || Object.keys(positions).length === 0) return;
+    const missing: Array<{ id: string; preferred: NodePos }> = [];
+    for (const day of dayGroups) {
+      for (const item of day.items) {
+        const ids = isStandaloneActionDraft(item)
+          ? [`action_${item.id}`]
+          : isStandaloneTimerDraft(item)
+            ? [`timer_${item.id}`]
+            : [`timer_${item.id}`, `action_${item.id}`];
+        for (const nid of ids) {
+          if (!positions[nid] && defaultPositions[nid]) {
+            missing.push({ id: nid, preferred: defaultPositions[nid] });
+          }
+        }
+      }
+    }
+    if (missing.length === 0) return;
+
+    const occupied: NodePos[] = Object.values(positions);
+    const collides = (x: number, y: number) =>
+      occupied.some((p) => Math.abs(p.x - x) < 210 && Math.abs(p.y - y) < 165);
+    const updates: Record<string, NodePos> = {};
+
+    for (const m of missing) {
+      let x = m.preferred.x;
+      let y = m.preferred.y;
+      if (collides(x, y)) {
+        let placed = false;
+        for (let step = 0; step < 5; step++) {
+          x += 235;
+          if (!collides(x, y)) {
+            placed = true;
+            break;
+          }
+        }
+        if (!placed) {
+          const maxY = occupied.reduce((acc, p) => Math.max(acc, p.y), 76);
+          x = 295;
+          y = maxY + 205;
+        }
+      }
+      updates[m.id] = { x, y };
+      occupied.push({ x, y });
+    }
+
+    if (Object.keys(updates).length > 0) {
+      setPositions((prev) => ({ ...updates, ...prev }));
+    }
+  }, [dayGroups, defaultPositions, positions]);
+
   const phaseOffsetY = useMemo(() => {
     if (phaseFilter === 'all' || dayGroups.length === 0) return 0;
     let minY = Number.POSITIVE_INFINITY;
