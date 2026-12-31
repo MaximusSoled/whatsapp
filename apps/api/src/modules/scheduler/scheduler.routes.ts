@@ -6,6 +6,7 @@ import { authenticate } from '../auth/auth.guard.js';
 import { resolveRequestProject } from '../projects/project-context.js';
 import { schedulerQueue } from '../../queues/queues.js';
 import {
+  collectDownstreamStandaloneActionIds,
   isScheduleExpired,
   isScheduleHeldByCanvasOrPause,
   wouldCreateRelativeCycle,
@@ -359,6 +360,73 @@ export async function schedulerRoutes(app: FastifyInstance) {
     if (nextScheduledFor.getTime() !== existing.scheduledFor.getTime()) {
       await recalcRelativeChildren(existing.campaignId, schedule.id);
     }
+
+    // Propagate Horário edits to connected pending standaloneAction nodes (NO-07/NO-09)
+    const timeChanged = nextScheduledFor.getTime() !== existing.scheduledFor.getTime();
+    const recChanged = nextRec !== existing.recurrenceRule;
+    const expChanged = (nextPayload.expiresAt ?? null) !== (prevPayload.expiresAt ?? null);
+    if ((timeChanged || recChanged || expChanged) && nextPayload.standaloneAction !== true) {
+      const campaignRow = await prisma.campaign.findUnique({
+        where: { id: existing.campaignId },
+        select: {
+          autoProvisionConfig: true,
+          scheduledActions: {
+            select: { id: true, status: true, payload: true },
+          },
+        },
+      });
+      const cfg =
+        campaignRow?.autoProvisionConfig && typeof campaignRow.autoProvisionConfig === 'object'
+          ? (campaignRow.autoProvisionConfig as Record<string, unknown>)
+          : {};
+      const canvasState =
+        cfg.canvasState && typeof cfg.canvasState === 'object'
+          ? (cfg.canvasState as Record<string, unknown>)
+          : {};
+      const customEdges = Array.isArray(canvasState.customEdges)
+        ? (canvasState.customEdges as Array<{ from: string; to: string }>)
+        : [];
+      if (customEdges.length > 0 && campaignRow) {
+        const downstreamIds = collectDownstreamStandaloneActionIds({
+          sourceNodeId: `timer_${schedule.id}`,
+          customEdges,
+          actions: campaignRow.scheduledActions.map((a) => {
+            const p = a.payload && typeof a.payload === 'object' ? (a.payload as Record<string, unknown>) : {};
+            return {
+              id: a.id,
+              status: a.status,
+              standaloneAction: p.standaloneAction === true,
+            };
+          }),
+        });
+        const isPast = nextScheduledFor.getTime() <= Date.now();
+        for (const childId of downstreamIds) {
+          const child = campaignRow.scheduledActions.find((a) => a.id === childId);
+          if (!child || child.status !== 'pending') continue;
+          const cp =
+            child.payload && typeof child.payload === 'object'
+              ? (child.payload as Record<string, unknown>)
+              : {};
+          const nextChildPayload = {
+            ...cp,
+            standaloneAction: true,
+            disconnected: false,
+            targetFilter: isPast ? 'paused' : 'inherit',
+            expiresAt: nextPayload.expiresAt ?? null,
+          };
+          await prisma.scheduledAction.update({
+            where: { id: childId },
+            data: {
+              scheduledFor: nextScheduledFor,
+              recurrenceRule: nextRec,
+              payload: nextChildPayload as object,
+            },
+          });
+          await syncPendingJobForPayload(childId, nextScheduledFor, nextChildPayload);
+        }
+      }
+    }
+
     return { schedule };
   });
 

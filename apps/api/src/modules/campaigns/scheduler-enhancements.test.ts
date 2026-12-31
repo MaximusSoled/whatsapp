@@ -263,6 +263,7 @@ describe('MUST-18 audio -> ptt & safe group URL tracking', () => {
 
 import {
   computeDisconnectedActionIds,
+  collectDownstreamStandaloneActionIds,
   shouldEnqueueOnCanvasSync,
   computeNextRecurrenceDate,
   isScheduleHeldByCanvasOrPause,
@@ -431,5 +432,32 @@ describe('wouldCreateRelativeCycle & computeDisconnectedActionIds', () => {
       false,
     );
   });
+
+  it('collects only downstream pending standaloneAction nodes and handles cycles', () => {
+    const actions = [
+      { id: 'wa', status: 'pending', standaloneAction: true },
+      { id: 'abrir', status: 'pending', standaloneAction: true },
+      { id: 'fechar', status: 'pending', standaloneAction: true },
+      { id: 'legacy', status: 'pending', standaloneAction: false },
+      { id: 'sent', status: 'done', standaloneAction: true },
+    ];
+    const customEdges = [
+      { from: 'timer_t1', to: 'action_wa' },
+      { from: 'action_wa', to: 'action_abrir' },
+      { from: 'action_abrir', to: 'action_fechar' },
+      { from: 'action_fechar', to: 'action_wa' }, // cycle
+      { from: 'timer_t1', to: 'action_legacy' },
+      { from: 'timer_t1', to: 'action_sent' },
+    ];
+    assert.deepEqual(
+      collectDownstreamStandaloneActionIds({
+        sourceNodeId: 'timer_t1',
+        customEdges,
+        actions,
+      }),
+      ['wa', 'abrir', 'fechar'],
+    );
+  });
 });
+
 

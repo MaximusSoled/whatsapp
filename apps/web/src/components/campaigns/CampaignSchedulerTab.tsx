@@ -1172,7 +1172,9 @@ export function CampaignSchedulerTab({
                                         ? 'bg-rose-400'
                                         : item.status === 'processing'
                                           ? 'bg-sky-400'
-                                          : 'bg-amber-400'
+                                          : item.payload?.disconnected || item.payload?.targetFilter === 'paused'
+                                            ? 'bg-zinc-500'
+                                            : 'bg-emerald-400/70'
                                   }`}
                                   title={
                                     item.status === 'done'
@@ -1181,7 +1183,11 @@ export function CampaignSchedulerTab({
                                         ? 'Falhou'
                                         : item.status === 'processing'
                                           ? 'Executando'
-                                          : 'Agendado'
+                                          : item.payload?.standaloneAction && item.payload?.disconnected
+                                            ? 'Sem horário'
+                                            : item.payload?.disconnected || item.payload?.targetFilter === 'paused'
+                                              ? 'Em espera'
+                                              : 'Agendado'
                                   }
                                 />
                               </div>
@@ -1333,14 +1339,16 @@ export function CampaignSchedulerTab({
                                   {getActionLabel(item)}
                                 </h3>
                                 <span
-                                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                                  className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
                                     item.status === 'done'
                                       ? 'bg-emerald-500/15 text-emerald-400'
                                       : item.status === 'failed'
                                         ? 'bg-rose-500/15 text-rose-400'
                                         : item.status === 'processing'
                                           ? 'bg-sky-500/15 text-sky-400'
-                                          : 'bg-amber-500/15 text-amber-400'
+                                          : item.payload?.disconnected || item.payload?.targetFilter === 'paused'
+                                            ? 'bg-zinc-800 text-zinc-400'
+                                            : 'bg-emerald-500/15 text-emerald-400'
                                   }`}
                                 >
                                   {item.status === 'done' && <CheckCircle2 className="h-3 w-3" />}
@@ -1353,7 +1361,11 @@ export function CampaignSchedulerTab({
                                       ? 'Falhou'
                                       : item.status === 'processing'
                                         ? 'Executando'
-                                        : 'Agendado'}
+                                        : item.payload?.standaloneAction && item.payload?.disconnected
+                                          ? 'Sem horário'
+                                          : item.payload?.disconnected || item.payload?.targetFilter === 'paused'
+                                            ? 'Em espera'
+                                            : 'Agendado'}
                                 </span>
 
                                 {/* Semáforo compacto [fila | ok | erro] */}

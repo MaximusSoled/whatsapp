@@ -404,3 +404,46 @@ export function shouldEnqueueOnCanvasSync(params: {
   if (scheduledFor.getTime() <= now) return false;
   return true;
 }
+
+/**
+ * Walks forward through canvas `customEdges` (cycle-safe) from a `timer_<id>` node
+ * and returns IDs of downstream `pending` `standaloneAction` schedules only (NO-09).
+ * Never mutates legacy, done, or failed actions.
+ */
+export function collectDownstreamStandaloneActionIds(params: {
+  sourceNodeId: string;
+  customEdges: Array<{ from: string; to: string }>;
+  actions: Array<{ id: string; status: string; standaloneAction: boolean }>;
+}): string[] {
+  const { sourceNodeId, customEdges, actions } = params;
+  const byId = new Map(actions.map((a) => [a.id, a]));
+  const adj = new Map<string, string[]>();
+  for (const e of customEdges) {
+    if (!e || typeof e.from !== 'string' || typeof e.to !== 'string') continue;
+    const list = adj.get(e.from) || [];
+    list.push(e.to);
+    adj.set(e.from, list);
+  }
+
+  const visited = new Set<string>([sourceNodeId]);
+  const queue = [sourceNodeId];
+  const result: string[] = [];
+
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    for (const next of adj.get(cur) || []) {
+      if (visited.has(next)) continue;
+      visited.add(next);
+      if (next.startsWith('action_')) {
+        const act = byId.get(next.slice(7));
+        if (act && act.status === 'pending' && act.standaloneAction) {
+          result.push(act.id);
+          queue.push(next);
+        }
+      }
+    }
+  }
+
+  return result;
+}
+

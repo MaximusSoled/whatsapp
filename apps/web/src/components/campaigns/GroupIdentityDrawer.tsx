@@ -503,6 +503,8 @@ export function GroupIdentityDrawer({
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
       className="fixed inset-0 z-50 flex justify-end bg-black/75 backdrop-blur-xs"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
