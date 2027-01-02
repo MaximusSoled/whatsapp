@@ -167,10 +167,10 @@ export function CampaignSchedulerTab({
     setBlocks((prev) => prev.map((b, i) => (i === idx ? { ...b, ...patch } : b)));
   }
 
-  function addBlock() {
+  function addBlock(type: MsgType = 'text') {
     setBlocks((prev) => {
       if (prev.length >= MAX_SCHEDULE_BLOCKS) return prev;
-      const next = [...prev, createEmptyBlock({ type: 'text', delaySec: 2, mentionAll: false })];
+      const next = [...prev, createEmptyBlock({ type, delaySec: 2, mentionAll: false })];
       setFocusedBlockIdx(next.length - 1);
       return next;
     });
@@ -557,19 +557,56 @@ export function CampaignSchedulerTab({
     }
   }
 
+  async function duplicateAdjacentInCanvas(item: ScheduleItem): Promise<ScheduleItem | null> {
+    try {
+      const res = await apiFetch<{ schedule: ScheduleItem }>(
+        `/api/schedules/${item.id}/duplicate`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ offsetDays: 0, keepPaused: true }),
+        },
+      );
+      onFeedback({
+        type: 'ok',
+        text: item.payload?.standaloneTimer
+          ? 'Horário duplicado ao lado!'
+          : 'Bloco duplicado ao lado! Conecte a um Horário para agendar.',
+      });
+      await onUpdated();
+      return res.schedule || null;
+    } catch (err) {
+      onFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao duplicar bloco.',
+      });
+      return null;
+    }
+  }
+
   async function handleComposerQuickAction(op: 'duplicate' | 'retry') {
     if (!editingId) return;
     setHeaderBusy(op);
     try {
       if (op === 'duplicate') {
-        await apiFetch(`/api/schedules/${editingId}/duplicate`, {
-          method: 'POST',
-          body: JSON.stringify({ offsetDays: 1 }),
-        });
-        onFeedback({
-          type: 'ok',
-          text: 'Cópia agendada para +1 dia (sem disparar agora).',
-        });
+        if (canvasOnly) {
+          await apiFetch(`/api/schedules/${editingId}/duplicate`, {
+            method: 'POST',
+            body: JSON.stringify({ offsetDays: 0, keepPaused: true }),
+          });
+          onFeedback({
+            type: 'ok',
+            text: 'Bloco duplicado ao lado! Conecte a um Horário para agendar.',
+          });
+        } else {
+          await apiFetch(`/api/schedules/${editingId}/duplicate`, {
+            method: 'POST',
+            body: JSON.stringify({ offsetDays: 1 }),
+          });
+          onFeedback({
+            type: 'ok',
+            text: 'Cópia agendada para +1 dia (sem disparar agora).',
+          });
+        }
       } else {
         await apiFetch(`/api/schedules/${editingId}/retry`, {
           method: 'POST',
@@ -820,7 +857,7 @@ export function CampaignSchedulerTab({
             setShowCanvasPreview(false);
             loadScheduleForEdit(item);
           }}
-          onDuplicate={(item) => void handleScheduleAction(item.id, 'duplicate_day')}
+          onDuplicate={(item) => duplicateAdjacentInCanvas(item)}
           onRunNow={(item) => void handleScheduleAction(item.id, 'run-now')}
           onDuplicateDay={(items, label) => void handleDuplicateDay(items, label)}
           onDelete={(item) => void handleScheduleAction(item.id, 'delete')}
@@ -1046,7 +1083,7 @@ export function CampaignSchedulerTab({
             campaign={campaign}
             schedules={filteredFlowSchedules}
             onEdit={(item) => loadScheduleForEdit(item)}
-            onDuplicate={(item) => void handleScheduleAction(item.id, 'duplicate_day')}
+            onDuplicate={(item) => duplicateAdjacentInCanvas(item)}
             onRunNow={(item) => void handleScheduleAction(item.id, 'run-now')}
             onDuplicateDay={(items, label) => void handleDuplicateDay(items, label)}
             onDelete={(item) => void handleScheduleAction(item.id, 'delete')}
@@ -1713,7 +1750,11 @@ export function CampaignSchedulerTab({
         }}
         onSaved={onUpdated}
         onFeedback={onFeedback}
-        onDuplicate={(item) => void handleScheduleAction(item.id, 'duplicate_day')}
+        onDuplicate={(item) =>
+          canvasOnly
+            ? void duplicateAdjacentInCanvas(item)
+            : void handleScheduleAction(item.id, 'duplicate_day')
+        }
         onDelete={(item) => void handleScheduleAction(item.id, 'delete')}
       />
 

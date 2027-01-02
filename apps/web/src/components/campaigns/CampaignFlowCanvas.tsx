@@ -31,7 +31,7 @@ interface CampaignFlowCanvasProps {
   schedules: ScheduleItem[];
   onEdit: (item: ScheduleItem) => void;
   onEditTimer?: (item: ScheduleItem) => void;
-  onDuplicate: (item: ScheduleItem) => void;
+  onDuplicate: (item: ScheduleItem) => void | Promise<ScheduleItem | null | void>;
   onDelete: (item: ScheduleItem) => void;
   onQuickCreate: (kind: QuickDropKind, suggestedDateIso?: string, suggestedPhaseTag?: string) => void;
   onRunNow?: (item: ScheduleItem) => void;
@@ -274,9 +274,10 @@ function getDayShortLabel(day: DayGroup, rowIdx: number): string {
   const cleaned = rawTitle
     .replace(/^dia\s*\d+\s*[-—:·]?\s*/i, '')
     .trim()
-    .slice(0, 26);
+    .slice(0, 22);
+  const isGeneric = /^(hor[aá]rio programado|nova mensagem|mensagem|em espera)$/i.test(cleaned);
   const base = `DIA ${rowIdx + 1} · ${day.label.toUpperCase()}`;
-  return cleaned ? `${base} · ${cleaned.toUpperCase()}` : base;
+  return cleaned && !isGeneric ? `${base} · ${cleaned.toUpperCase()}` : base;
 }
 
 function cubicWire(x1: number, y1: number, x2: number, y2: number, isCampEdge: boolean): string {
@@ -2296,7 +2297,7 @@ export function CampaignFlowCanvas({
                         {mention && item.actionType === 'send_message' && (
                           <span
                             title="Marca @todos"
-                            className="absolute -right-1.5 -top-1.5 rounded-full border border-emerald-500/70 bg-[#09090b] px-1 text-[9px] font-bold text-emerald-400"
+                            className="absolute -right-1 -top-1 rounded-full border border-zinc-700/90 bg-[#09090b]/95 px-1 text-[8px] font-semibold text-zinc-300"
                           >
                             @
                           </span>
@@ -2328,8 +2329,11 @@ export function CampaignFlowCanvas({
                     <p className="mt-2 whitespace-nowrap text-[10.5px] font-medium leading-tight text-zinc-100">
                       {actionTitle}
                     </p>
-                    <p className="mt-0.5 max-w-[186px] truncate whitespace-nowrap font-mono text-[10px] leading-tight text-zinc-400">
-                      {isHeldPast
+                    {(() => {
+                      const directlyFromTimer = visibleEdges.some(
+                        (e) => e.to === actionId && e.from.startsWith('timer_'),
+                      );
+                      const subtitleText = isHeldPast
                         ? `Em espera · ${formatDateTimeShort((upstreamSource || item).scheduledFor)}`
                         : isHeldWaiting
                           ? 'Em espera · reconecte'
@@ -2339,8 +2343,16 @@ export function CampaignFlowCanvas({
                               ? 'Pausado'
                               : isDimAction
                                 ? 'Conecte a um horário'
-                                : `◷ ${formatDateTimeShort(item.scheduledFor)}`}
-                    </p>
+                                : directlyFromTimer
+                                  ? null
+                                  : `◷ ${formatDateTimeShort(item.scheduledFor)}`;
+                      if (!subtitleText) return null;
+                      return (
+                        <p className="mt-0.5 max-w-[186px] truncate whitespace-nowrap font-mono text-[10px] leading-tight text-zinc-400">
+                          {subtitleText}
+                        </p>
+                      );
+                    })()}
                     {!isFar && (
                       <div
                         className="mt-1.5 inline-flex items-center overflow-hidden rounded font-mono text-[10px] font-semibold"
@@ -2487,13 +2499,37 @@ export function CampaignFlowCanvas({
                 <button
                   type="button"
                   onClick={() => {
-                    onDuplicate(nodeMenu.item!);
+                    const sourceItem = nodeMenu.item!;
+                    const sourceNodeId = nodeMenu.nodeId;
+                    const origPos = getPos(sourceNodeId);
+                    const frozen = { ...defaultPositions, ...positions };
+                    setPositions(frozen);
                     setNodeMenu(null);
+                    void Promise.resolve(onDuplicate(sourceItem)).then((created) => {
+                      if (!created || typeof created !== 'object' || !('id' in created)) return;
+                      const createdIsTimer = created.payload?.standaloneTimer === true;
+                      const newNodeId = createdIsTimer
+                        ? `timer_${created.id}`
+                        : `action_${created.id}`;
+                      const occupied = Object.values(frozen);
+                      let x = origPos.x + 235;
+                      const y = origPos.y;
+                      while (
+                        occupied.some((p) => Math.abs(p.x - x) < 210 && Math.abs(p.y - y) < 165)
+                      ) {
+                        x += 235;
+                      }
+                      setPositions((prev) => ({
+                        ...frozen,
+                        ...prev,
+                        [newNodeId]: { x, y },
+                      }));
+                    });
                   }}
                   className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-zinc-100 hover:bg-zinc-800/90"
                 >
                   <Copy className="h-3.5 w-3.5 text-zinc-400" />
-                  Duplicar (+1 dia)
+                  Duplicar
                 </button>
                 {onRunNow &&
                   (nodeMenu.item.status === 'pending' || nodeMenu.item.status === 'failed') && (

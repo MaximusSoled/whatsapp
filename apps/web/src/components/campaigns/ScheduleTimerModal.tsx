@@ -272,7 +272,7 @@ export function ScheduleTimerModal({
                   onDuplicate(item);
                   onClose();
                 }}
-                title="Duplicar (+1 dia)"
+                title="Duplicar este horário"
                 className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
               >
                 <Copy className="h-3.5 w-3.5" />

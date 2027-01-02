@@ -1,10 +1,11 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Dispatch, FormEvent, MutableRefObject, SetStateAction } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  ChevronDown,
   ChevronsUpDown,
   Clock,
   Copy,
@@ -25,6 +26,7 @@ import {
   PHASE_TAG_OPTIONS,
   toLocalDatetimeInput,
   type ComposerBlock,
+  type MsgType,
 } from './scheduler-utils';
 
 interface SchedulerComposerDrawerProps {
@@ -81,7 +83,7 @@ interface SchedulerComposerDrawerProps {
   onInsertToken: (token: string, blockIdx: number) => void;
   onWrapSelection: (marker: string, blockIdx: number) => void;
   onUpdateBlock: (idx: number, patch: Partial<ComposerBlock>) => void;
-  onAddBlock: () => void;
+  onAddBlock: (type?: MsgType) => void;
   onMoveBlock: (idx: number, dir: -1 | 1) => void;
   onRemoveBlock: (idx: number) => void;
 }
@@ -145,13 +147,35 @@ export function SchedulerComposerDrawer({
   onRemoveBlock,
 }: SchedulerComposerDrawerProps) {
   const resizeCleanupRef = useRef<(() => void) | null>(null);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [insertMenuIdx, setInsertMenuIdx] = useState<number | null>(null);
+  const [addMenuOpen, setAddMenuOpen] = useState(false);
 
   useEffect(() => {
-    if (!open && resizeCleanupRef.current) {
-      resizeCleanupRef.current();
-      resizeCleanupRef.current = null;
+    if (!open) {
+      if (resizeCleanupRef.current) {
+        resizeCleanupRef.current();
+        resizeCleanupRef.current = null;
+      }
+      setAdvancedOpen(false);
+      setInsertMenuIdx(null);
+      setAddMenuOpen(false);
     }
   }, [open]);
+
+  // 2-level Escape: close local popovers (+ Inserir / + Adicionar bloco) before closing the modal
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && (insertMenuIdx !== null || addMenuOpen)) {
+        e.stopPropagation();
+        setInsertMenuIdx(null);
+        setAddMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [open, insertMenuIdx, addMenuOpen]);
 
   useEffect(() => {
     return () => {
@@ -163,6 +187,20 @@ export function SchedulerComposerDrawer({
   }, []);
 
   if (!open) return null;
+
+  const canvasTitle =
+    actionType === 'open_group'
+      ? 'Abrir Grupos'
+      : actionType === 'close_group'
+        ? 'Fechar Grupos'
+        : 'Configurar WhatsApp';
+
+  const activeAdvancedBadges: string[] = [];
+  if (blocks.some((b) => b.mentionAll)) activeAdvancedBadges.push('@todos');
+  if (autoTrackLinks) activeAdvancedBadges.push('Rastreio');
+  if (abTestEnabled) activeAdvancedBadges.push('A/B');
+  if (phaseTag) activeAdvancedBadges.push('Fase');
+  if (!targetAll) activeAdvancedBadges.push(`${selectedGroupIds.length}g`);
 
   return (
     <div
@@ -178,30 +216,36 @@ export function SchedulerComposerDrawer({
       <div
         className={`flex flex-col overflow-hidden border-zinc-800 shadow-2xl ${
           canvasOnly
-            ? 'max-h-[90vh] w-full max-w-[620px] rounded-2xl border bg-[#141417]'
+            ? 'max-h-[90vh] w-full max-w-[540px] rounded-2xl border bg-[#141417]'
             : 'h-full w-full max-w-5xl border-l bg-[#0d0d10]'
         }`}
+        onClick={() => {
+          if (insertMenuIdx !== null) setInsertMenuIdx(null);
+          if (addMenuOpen) setAddMenuOpen(false);
+        }}
       >
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-zinc-800/80 bg-[#111114] px-5 py-4">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-zinc-800/80 bg-[#111114] px-5 py-3.5">
           <div className="min-w-0">
             <h2 className="text-sm font-semibold text-zinc-100">
-              {editingId
-                ? canvasOnly
-                  ? 'Editar Mensagem / Ação'
-                  : 'Editar Ação na Linha do Tempo'
-                : 'Nova Mensagem / Controle de Grupos'}
-            </h2>
-            <p className="truncate text-[11px] text-zinc-400">
               {canvasOnly
-                ? 'A agenda fica no ícone Horário separado no fluxo.'
-                : 'Veja a prévia real no WhatsApp antes de enviar ou agendar.'}
-            </p>
+                ? canvasTitle
+                : editingId
+                  ? 'Editar Ação na Linha do Tempo'
+                  : 'Nova Mensagem / Controle de Grupos'}
+            </h2>
+            {!canvasOnly && (
+              <p className="truncate text-[11px] text-zinc-400">
+                Veja a prévia real no WhatsApp antes de enviar ou agendar.
+              </p>
+            )}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             {canvasOnly && (
               <button
                 type="button"
                 onClick={() => setShowCanvasPreview((v) => !v)}
+                title={showCanvasPreview ? 'Voltar para edição' : 'Ver prévia no WhatsApp'}
+                aria-label={showCanvasPreview ? 'Editar' : 'Prévia'}
                 className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition ${
                   showCanvasPreview
                     ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
@@ -218,13 +262,20 @@ export function SchedulerComposerDrawer({
                   type="button"
                   disabled={headerBusy !== null}
                   onClick={() => onQuickAction('duplicate')}
-                  title="Duplicar para +1 dia (sem disparar agora)"
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-50"
+                  title={
+                    canvasOnly
+                      ? 'Duplicar este bloco ao lado'
+                      : 'Duplicar para +1 dia (sem disparar agora)'
+                  }
+                  aria-label="Duplicar"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 text-[11px] font-medium text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-50 sm:px-2.5"
                 >
                   <Copy className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">
-                    {headerBusy === 'duplicate' ? 'Duplicando...' : 'Duplicar'}
-                  </span>
+                  {!canvasOnly && (
+                    <span className="hidden sm:inline">
+                      {headerBusy === 'duplicate' ? 'Duplicando...' : 'Duplicar'}
+                    </span>
+                  )}
                 </button>
                 {canRetryEditing && (
                   <button
@@ -232,12 +283,15 @@ export function SchedulerComposerDrawer({
                     disabled={headerBusy !== null}
                     onClick={() => onQuickAction('retry')}
                     title="Reexecutar apenas os grupos que falharam"
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-300 transition hover:bg-amber-500/20 disabled:opacity-50"
+                    aria-label="Reexecutar falhos"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 p-1.5 text-[11px] font-medium text-amber-300 transition hover:bg-amber-500/20 disabled:opacity-50 sm:px-2.5"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
-                    <span className="hidden sm:inline">
-                      {headerBusy === 'retry' ? 'Reexecutando...' : 'Reexecutar falhos'}
-                    </span>
+                    {!canvasOnly && (
+                      <span className="hidden sm:inline">
+                        {headerBusy === 'retry' ? 'Reexecutando...' : 'Reexecutar falhos'}
+                      </span>
+                    )}
                   </button>
                 )}
               </>
@@ -269,53 +323,57 @@ export function SchedulerComposerDrawer({
                 : 'lg:col-span-7 lg:overflow-y-auto'
             }`}
           >
-            <div className="grid grid-cols-3 gap-2">
-              {(
-                [
-                  { id: 'send_message', label: 'Mensagem' },
-                  { id: 'open_group', label: 'Abrir Grupos' },
-                  { id: 'close_group', label: 'Fechar Grupos' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setActionType(opt.id)}
-                  className={`rounded-xl border px-3 py-2 text-xs font-medium transition ${
-                    actionType === opt.id
-                      ? 'border-emerald-500/60 bg-emerald-500/10 text-zinc-100'
-                      : 'border-zinc-800 bg-[#111114] text-zinc-400 hover:text-zinc-200'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+            {!canvasOnly && (
+              <>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: 'send_message', label: 'Mensagem' },
+                      { id: 'open_group', label: 'Abrir Grupos' },
+                      { id: 'close_group', label: 'Fechar Grupos' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setActionType(opt.id)}
+                      className={`rounded-xl border px-3 py-2 text-xs font-medium transition ${
+                        actionType === opt.id
+                          ? 'border-emerald-500/60 bg-emerald-500/10 text-zinc-100'
+                          : 'border-zinc-800 bg-[#111114] text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div className="sm:col-span-2">
-                <label className="mb-1 block text-[11px] text-zinc-400">
-                  Título interno (opcional)
-                </label>
-                <input
-                  type="text"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="Ex: Lembrete Aula 1 · 19h"
-                  className="w-full rounded-xl border border-zinc-800 bg-[#111114] px-3 py-2 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[11px] text-zinc-400">Fase</label>
-                <ObsidianSelect
-                  compact
-                  ariaLabel="Fase da ação"
-                  value={phaseTag}
-                  onChange={setPhaseTag}
-                  options={PHASE_TAG_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
-                />
-              </div>
-            </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="sm:col-span-2">
+                    <label className="mb-1 block text-[11px] text-zinc-400">
+                      Título interno (opcional)
+                    </label>
+                    <input
+                      type="text"
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                      placeholder="Ex: Lembrete Aula 1 · 19h"
+                      className="w-full rounded-xl border border-zinc-800 bg-[#111114] px-3 py-2 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-zinc-400">Fase</label>
+                    <ObsidianSelect
+                      compact
+                      ariaLabel="Fase da ação"
+                      value={phaseTag}
+                      onChange={setPhaseTag}
+                      options={PHASE_TAG_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+                    />
+                  </div>
+                </div>
+              </>
+            )}
 
             {(actionType === 'open_group' || actionType === 'close_group') && blocks[0] && (
               <div className="space-y-1.5 rounded-xl border border-zinc-800/80 bg-[#111114] p-3.5">
@@ -457,32 +515,34 @@ export function SchedulerComposerDrawer({
                         </div>
                       )}
 
-                      <div className="flex flex-wrap gap-1.5">
-                        {MEDIA_TYPES.map((mt) => {
-                          const Icon = mt.icon;
-                          return (
-                            <button
-                              key={mt.id}
-                              type="button"
-                              onClick={() =>
-                                onUpdateBlock(bIdx, {
-                                  type: mt.id,
-                                  fileUrl: mt.id === blk.type ? blk.fileUrl : '',
-                                  fileName: mt.id === blk.type ? blk.fileName : '',
-                                })
-                              }
-                              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
-                                blk.type === mt.id
-                                  ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
-                                  : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
-                              }`}
-                            >
-                              <Icon className="h-3.5 w-3.5" />
-                              {mt.label}
-                            </button>
-                          );
-                        })}
-                      </div>
+                      {(!canvasOnly || blk.type !== 'text' || blocks.length > 1) && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {MEDIA_TYPES.map((mt) => {
+                            const Icon = mt.icon;
+                            return (
+                              <button
+                                key={mt.id}
+                                type="button"
+                                onClick={() =>
+                                  onUpdateBlock(bIdx, {
+                                    type: mt.id,
+                                    fileUrl: mt.id === blk.type ? blk.fileUrl : '',
+                                    fileName: mt.id === blk.type ? blk.fileName : '',
+                                  })
+                                }
+                                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                                  blk.type === mt.id
+                                    ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                                    : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
+                                }`}
+                              >
+                                <Icon className="h-3.5 w-3.5" />
+                                {mt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
 
                       {blk.type !== 'text' && blk.type !== 'poll' && (
                         <MediaUploadField
@@ -500,71 +560,136 @@ export function SchedulerComposerDrawer({
 
                       <div className="space-y-1.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <label className="text-[11px] text-zinc-400">
+                          <label className="text-[11px] font-medium text-zinc-400">
                             {blk.type === 'poll'
                               ? 'Pergunta da enquete'
                               : blk.type === 'text'
                                 ? 'Mensagem'
                                 : 'Legenda (opcional)'}
                           </label>
-                          <div className="flex flex-wrap gap-1">
-                            <button
-                              type="button"
-                              onClick={() => onWrapSelection('*', bIdx)}
-                              className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] font-bold text-zinc-300"
+                          {canvasOnly ? (
+                            <div
+                              className="relative"
+                              onClick={(e) => e.stopPropagation()}
                             >
-                              B
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onWrapSelection('_', bIdx)}
-                              className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] italic text-zinc-300"
-                            >
-                              I
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onInsertToken('{{grupo}}', bIdx)}
-                              className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-sky-400"
-                            >
-                              + Grupo
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onInsertToken('{{campanha}}', bIdx)}
-                              className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-sky-400"
-                            >
-                              + Campanha
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onInsertToken('{{numero}}', bIdx)}
-                              className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-zinc-300"
-                            >
-                              + Nº
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onInsertToken('{{link_pesquisa}}', bIdx)}
-                              className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-emerald-400"
-                            >
-                              + Pesquisa
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onInsertToken('{{data}}', bIdx)}
-                              className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-zinc-300"
-                            >
-                              + Data
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onInsertToken('{Oi|Olá|Fala}', bIdx)}
-                              className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-emerald-400"
-                            >
-                              + Variação
-                            </button>
-                          </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setInsertMenuIdx((cur) => (cur === bIdx ? null : bIdx))
+                                }
+                                className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-950 px-2 py-0.5 text-[10.5px] font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100"
+                              >
+                                <Plus className="h-3 w-3" />
+                                Inserir
+                              </button>
+                              {insertMenuIdx === bIdx && (
+                                <div className="absolute right-0 top-7 z-30 w-44 rounded-xl border border-zinc-700/90 bg-[#141418] p-1.5 shadow-2xl">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onWrapSelection('*', bIdx);
+                                      setInsertMenuIdx(null);
+                                    }}
+                                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11px] text-zinc-200 hover:bg-zinc-800"
+                                  >
+                                    <span className="font-bold">Negrito</span>
+                                    <span className="font-mono text-[10px] text-zinc-500">*texto*</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onWrapSelection('_', bIdx);
+                                      setInsertMenuIdx(null);
+                                    }}
+                                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11px] text-zinc-200 hover:bg-zinc-800"
+                                  >
+                                    <span className="italic">Itálico</span>
+                                    <span className="font-mono text-[10px] text-zinc-500">_texto_</span>
+                                  </button>
+                                  <div className="my-1 border-t border-zinc-800" />
+                                  {[
+                                    { label: 'Nome do grupo', token: '{{grupo}}' },
+                                    { label: 'Nome da campanha', token: '{{campanha}}' },
+                                    { label: 'Número do grupo', token: '{{numero}}' },
+                                    { label: 'Link da pesquisa', token: '{{link_pesquisa}}' },
+                                    { label: 'Data de hoje', token: '{{data}}' },
+                                    { label: 'Variação de saudação', token: '{Oi|Olá|Fala}' },
+                                  ].map((opt) => (
+                                    <button
+                                      key={opt.token}
+                                      type="button"
+                                      onClick={() => {
+                                        onInsertToken(opt.token, bIdx);
+                                        setInsertMenuIdx(null);
+                                      }}
+                                      className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-[11px] text-zinc-200 hover:bg-zinc-800"
+                                    >
+                                      {opt.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="flex flex-wrap gap-1">
+                              <button
+                                type="button"
+                                onClick={() => onWrapSelection('*', bIdx)}
+                                className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] font-bold text-zinc-300"
+                              >
+                                B
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onWrapSelection('_', bIdx)}
+                                className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] italic text-zinc-300"
+                              >
+                                I
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onInsertToken('{{grupo}}', bIdx)}
+                                className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-sky-400"
+                              >
+                                + Grupo
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onInsertToken('{{campanha}}', bIdx)}
+                                className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-sky-400"
+                              >
+                                + Campanha
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onInsertToken('{{numero}}', bIdx)}
+                                className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-zinc-300"
+                              >
+                                + Nº
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onInsertToken('{{link_pesquisa}}', bIdx)}
+                                className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-emerald-400"
+                              >
+                                + Pesquisa
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onInsertToken('{{data}}', bIdx)}
+                                className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-zinc-300"
+                              >
+                                + Data
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onInsertToken('{Oi|Olá|Fala}', bIdx)}
+                                className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-emerald-400"
+                              >
+                                + Variação
+                              </button>
+                            </div>
+                          )}
                         </div>
                         <div className="space-y-1">
                           <textarea
@@ -633,7 +758,7 @@ export function SchedulerComposerDrawer({
                         </div>
                       </div>
 
-                      {blk.type !== 'poll' && (
+                      {!canvasOnly && blk.type !== 'poll' && (
                         <div className="space-y-2">
                           <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-200 transition hover:border-emerald-500/30">
                             <div>
@@ -780,16 +905,50 @@ export function SchedulerComposerDrawer({
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   {blocks.length < MAX_SCHEDULE_BLOCKS ? (
-                    <button
-                      type="button"
-                      onClick={onAddBlock}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-zinc-700 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-200 transition hover:border-emerald-500/50 hover:text-emerald-300"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      Adicionar bloco
-                    </button>
+                    canvasOnly ? (
+                      <div className="relative" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={() => setAddMenuOpen((v) => !v)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700/90 bg-zinc-950 px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:border-emerald-500/50 hover:text-emerald-300"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          Adicionar bloco
+                        </button>
+                        {addMenuOpen && (
+                          <div className="absolute left-0 top-10 z-30 grid w-64 grid-cols-2 gap-1 rounded-xl border border-zinc-700/90 bg-[#141418] p-1.5 shadow-2xl">
+                            {MEDIA_TYPES.map((mt) => {
+                              const Icon = mt.icon;
+                              return (
+                                <button
+                                  key={mt.id}
+                                  type="button"
+                                  onClick={() => {
+                                    onAddBlock(mt.id);
+                                    setAddMenuOpen(false);
+                                  }}
+                                  className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-zinc-200 transition hover:bg-zinc-800 hover:text-emerald-300"
+                                >
+                                  <Icon className="h-3.5 w-3.5 text-zinc-400" />
+                                  {mt.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onAddBlock('text')}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-zinc-700 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-200 transition hover:border-emerald-500/50 hover:text-emerald-300"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Adicionar bloco
+                      </button>
+                    )
                   ) : (
-                    <span className="text-[11px] text-amber-400">
+                    <span className="text-[11px] text-zinc-400">
                       Limite máximo de {MAX_SCHEDULE_BLOCKS} blocos atingido.
                     </span>
                   )}
@@ -802,80 +961,249 @@ export function SchedulerComposerDrawer({
               </div>
             )}
 
-            {/* Target groups */}
-            <div className="space-y-2 border-t border-zinc-800/80 pt-4">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-semibold text-zinc-300">Grupos alvo</label>
-                <div className="flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => setTargetAll(true)}
-                    className={`rounded-md px-2.5 py-1 ${targetAll ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400'}`}
-                  >
-                    Todos ({campaign.groups.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTargetAll(false)}
-                    className={`rounded-md px-2.5 py-1 ${!targetAll ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400'}`}
-                  >
-                    Escolher
-                  </button>
-                </div>
-              </div>
-              {!targetAll && (
-                <div className="grid max-h-32 grid-cols-1 gap-1.5 overflow-y-auto rounded-xl border border-zinc-800 bg-[#111114] p-2.5 sm:grid-cols-2">
-                  {campaign.groups.map((g) => {
-                    const checked = selectedGroupIds.includes(g.id);
-                    return (
-                      <label
-                        key={g.id}
-                        className="flex cursor-pointer items-center gap-2 text-xs text-zinc-200"
-                      >
+            {/* Timing & Secondary Options: in canvasOnly EVERYTHING secondary lives inside ONE collapsed accordion */}
+            {canvasOnly ? (
+              <div className="overflow-hidden rounded-xl border border-zinc-800/90 bg-[#111114]">
+                <button
+                  type="button"
+                  onClick={() => setAdvancedOpen((v) => !v)}
+                  className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs font-medium text-zinc-200 transition hover:bg-zinc-900/70"
+                >
+                  <span className="inline-flex min-w-0 items-center gap-2">
+                    <span>Configurações avançadas</span>
+                    {!advancedOpen && activeAdvancedBadges.length > 0 && (
+                      <span className="truncate rounded-full border border-zinc-700/80 bg-zinc-950 px-2 py-0.5 text-[10px] font-normal text-zinc-400">
+                        {activeAdvancedBadges.join(' · ')}
+                      </span>
+                    )}
+                  </span>
+                  <ChevronDown
+                    className={`h-4 w-4 shrink-0 text-zinc-400 transition-transform ${
+                      advancedOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+                {advancedOpen && (
+                  <div className="space-y-3.5 border-t border-zinc-800/80 p-3.5">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <div className="sm:col-span-2">
+                        <label className="mb-1 block text-[11px] text-zinc-400">
+                          Título interno (opcional)
+                        </label>
+                        <input
+                          type="text"
+                          value={title}
+                          onChange={(e) => setTitle(e.target.value)}
+                          placeholder="Ex: Lembrete Aula 1 · 19h"
+                          className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] text-zinc-400">Fase</label>
+                        <ObsidianSelect
+                          compact
+                          ariaLabel="Fase da ação"
+                          value={phaseTag}
+                          onChange={setPhaseTag}
+                          options={PHASE_TAG_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+                        />
+                      </div>
+                    </div>
+
+                    {actionType === 'send_message' && blocks.some((b) => b.type !== 'poll') && (
+                      <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-200">
+                        <div>
+                          <p className="font-medium text-zinc-100">
+                            Marcar todos do grupo (<span className="text-emerald-400">@todos</span>)
+                          </p>
+                          <p className="text-[10.5px] text-zinc-500">
+                            Notificação nativa compatível com celular e WhatsApp Web.
+                          </p>
+                        </div>
                         <input
                           type="checkbox"
-                          checked={checked}
-                          onChange={() =>
-                            setSelectedGroupIds((prev) =>
-                              checked ? prev.filter((x) => x !== g.id) : [...prev, g.id],
-                            )
-                          }
-                          className="h-3.5 w-3.5 accent-emerald-500"
+                          checked={blocks.some((b) => b.type !== 'poll' && b.mentionAll)}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            blocks.forEach((b, i) => {
+                              if (b.type !== 'poll') onUpdateBlock(i, { mentionAll: checked });
+                            });
+                          }}
+                          className="h-4 w-4 accent-emerald-500"
                         />
-                        <span className="truncate">{g.name}</span>
                       </label>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+                    )}
 
-            {/* Timing: in canvasOnly scheduling is ALWAYS separated into the Horário card */}
-            {canvasOnly ? (
-              <div className="flex flex-col gap-3 rounded-xl border border-sky-500/25 bg-sky-500/5 p-3 sm:flex-row sm:items-center sm:justify-between">
-                <p className="text-[11px] leading-relaxed text-zinc-300">
-                  <strong className="text-sky-300">Horário separado:</strong>{' '}
-                  {editingId
-                    ? 'data, hora, repetição e limite ficam no ícone Horário ao lado.'
-                    : 'salve a mensagem aqui; depois arraste um ícone Horário e conecte para agendar.'}
-                </p>
-                <div className="w-full shrink-0 sm:w-44">
-                  <label className="mb-1 block text-[10px] text-zinc-400">Ritmo de envio</label>
-                  <ObsidianSelect
-                    compact
-                    ariaLabel="Ritmo de envio"
-                    value={speed}
-                    onChange={(v) => setSpeed(v as 'safe' | 'normal' | 'fast')}
-                    options={[
-                      { value: 'safe', label: 'Segura (4s–6,5s)' },
-                      { value: 'normal', label: 'Equilibrada (2s–3,5s)' },
-                      { value: 'fast', label: 'Rápida (1s–1,8s)' },
-                    ]}
-                  />
-                </div>
+                    {actionType === 'send_message' && (
+                      <div className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-xs">
+                        <label className="flex cursor-pointer items-center justify-between gap-3 text-zinc-200">
+                          <div>
+                            <p className="font-medium text-zinc-100">Rastrear links de checkout</p>
+                            <p className="text-[10.5px] text-zinc-500">
+                              Conta cliques por grupo antes de abrir o destino.
+                            </p>
+                          </div>
+                          <input
+                            type="checkbox"
+                            checked={autoTrackLinks}
+                            onChange={(e) => setAutoTrackLinks(e.target.checked)}
+                            className="h-4 w-4 accent-emerald-500"
+                          />
+                        </label>
+                        {autoTrackLinks && (
+                          <label className="flex cursor-pointer items-center justify-between gap-3 border-t border-zinc-800/70 pt-2 text-[11px] text-zinc-300">
+                            <span>Pedir WhatsApp antes de abrir o checkout</span>
+                            <input
+                              type="checkbox"
+                              checked={requirePhoneConfirm}
+                              onChange={(e) => setRequirePhoneConfirm(e.target.checked)}
+                              className="h-3.5 w-3.5 accent-emerald-500"
+                            />
+                          </label>
+                        )}
+                        <div className="space-y-2 border-t border-zinc-800/70 pt-2">
+                          <label className="flex cursor-pointer items-center justify-between gap-3 text-zinc-200">
+                            <div>
+                              <p className="font-medium text-zinc-100">Teste A/B entre grupos</p>
+                              <p className="text-[10.5px] text-zinc-500">
+                                Ímpares recebem A e pares recebem a variante B.
+                              </p>
+                            </div>
+                            <input
+                              type="checkbox"
+                              checked={abTestEnabled}
+                              onChange={(e) => setAbTestEnabled(e.target.checked)}
+                              className="h-4 w-4 accent-sky-500"
+                            />
+                          </label>
+                          {abTestEnabled && (
+                            <textarea
+                              rows={3}
+                              required={abTestEnabled}
+                              value={abVariantBText}
+                              onChange={(e) => setAbVariantBText(e.target.value)}
+                              placeholder="Texto da Variante B (grupos pares)..."
+                              className="w-full rounded-lg border border-sky-500/30 bg-[#111114] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-sky-500/60 focus:outline-none"
+                            />
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <label className="text-[11px] font-medium text-zinc-400">Grupos alvo</label>
+                        <div className="flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => setTargetAll(true)}
+                            className={`rounded-md px-2.5 py-1 ${targetAll ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400'}`}
+                          >
+                            Todos ({campaign.groups.length})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setTargetAll(false)}
+                            className={`rounded-md px-2.5 py-1 ${!targetAll ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400'}`}
+                          >
+                            Escolher
+                          </button>
+                        </div>
+                      </div>
+                      {!targetAll && (
+                        <div className="grid max-h-28 grid-cols-1 gap-1.5 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950 p-2 sm:grid-cols-2">
+                          {campaign.groups.map((g) => {
+                            const checked = selectedGroupIds.includes(g.id);
+                            return (
+                              <label
+                                key={g.id}
+                                className="flex cursor-pointer items-center gap-2 text-xs text-zinc-200"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() =>
+                                    setSelectedGroupIds((prev) =>
+                                      checked ? prev.filter((x) => x !== g.id) : [...prev, g.id],
+                                    )
+                                  }
+                                  className="h-3.5 w-3.5 accent-emerald-500"
+                                />
+                                <span className="truncate">{g.name}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-[11px] text-zinc-400">Ritmo de envio</span>
+                      <div className="w-48">
+                        <ObsidianSelect
+                          compact
+                          ariaLabel="Ritmo de envio"
+                          value={speed}
+                          onChange={(v) => setSpeed(v as 'safe' | 'normal' | 'fast')}
+                          options={[
+                            { value: 'safe', label: 'Segura (4s–6,5s)' },
+                            { value: 'normal', label: 'Equilibrada (2s–3,5s)' },
+                            { value: 'fast', label: 'Rápida (1s–1,8s)' },
+                          ]}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               <>
+                <div className="space-y-2 border-t border-zinc-800/80 pt-4">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold text-zinc-300">Grupos alvo</label>
+                    <div className="flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setTargetAll(true)}
+                        className={`rounded-md px-2.5 py-1 ${targetAll ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400'}`}
+                      >
+                        Todos ({campaign.groups.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTargetAll(false)}
+                        className={`rounded-md px-2.5 py-1 ${!targetAll ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400'}`}
+                      >
+                        Escolher
+                      </button>
+                    </div>
+                  </div>
+                  {!targetAll && (
+                    <div className="grid max-h-32 grid-cols-1 gap-1.5 overflow-y-auto rounded-xl border border-zinc-800 bg-[#111114] p-2.5 sm:grid-cols-2">
+                      {campaign.groups.map((g) => {
+                        const checked = selectedGroupIds.includes(g.id);
+                        return (
+                          <label
+                            key={g.id}
+                            className="flex cursor-pointer items-center gap-2 text-xs text-zinc-200"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setSelectedGroupIds((prev) =>
+                                  checked ? prev.filter((x) => x !== g.id) : [...prev, g.id],
+                                )
+                              }
+                              className="h-3.5 w-3.5 accent-emerald-500"
+                            />
+                            <span className="truncate">{g.name}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <div>
                     <label className="mb-1 block text-[11px] text-zinc-400">Quando</label>

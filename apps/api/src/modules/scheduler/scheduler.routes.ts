@@ -469,6 +469,7 @@ export async function schedulerRoutes(app: FastifyInstance) {
     const body = (request.body && typeof request.body === 'object' ? request.body : {}) as {
       offsetHours?: number;
       offsetDays?: number;
+      keepPaused?: boolean;
     };
     const existing = await prisma.scheduledAction.findFirst({
       where: { id, campaign: { projectId: project.id } },
@@ -487,16 +488,38 @@ export async function schedulerRoutes(app: FastifyInstance) {
     if (isScheduleExpired(cleanPayload.expiresAt)) {
       delete cleanPayload.expiresAt;
     }
-    const baseTitle = typeof cleanPayload.title === 'string' && cleanPayload.title ? `${cleanPayload.title} (Cópia)` : undefined;
+    const baseTitle =
+      typeof cleanPayload.title === 'string' && cleanPayload.title
+        ? `${cleanPayload.title} (Cópia)`
+        : undefined;
+    const keepPaused = body.keepPaused === true;
     const deltaHours =
       typeof body.offsetDays === 'number' && Number.isFinite(body.offsetDays)
         ? body.offsetDays * 24
         : typeof body.offsetHours === 'number' && Number.isFinite(body.offsetHours)
           ? body.offsetHours
-          : 1;
-    const nextDate = new Date(
-      Math.max(Date.now() + 60_000, existing.scheduledFor.getTime() + deltaHours * 3600 * 1000),
-    );
+          : keepPaused
+            ? 0
+            : 1;
+    const nextDate =
+      keepPaused && deltaHours === 0
+        ? new Date(existing.scheduledFor.getTime())
+        : new Date(
+            Math.max(Date.now() + 60_000, existing.scheduledFor.getTime() + deltaHours * 3600 * 1000),
+          );
+
+    const isTimerOnly = cleanPayload.standaloneTimer === true;
+    const nextPayload: Record<string, unknown> = {
+      ...cleanPayload,
+      ...(baseTitle ? { title: baseTitle } : {}),
+      ...(keepPaused
+        ? {
+            disconnected: true,
+            targetFilter: 'paused',
+            ...(isTimerOnly ? { standaloneTimer: true } : { standaloneAction: true }),
+          }
+        : {}),
+    };
 
     const schedule = await prisma.scheduledAction.create({
       data: {
@@ -504,15 +527,14 @@ export async function schedulerRoutes(app: FastifyInstance) {
         actionType: existing.actionType,
         scheduledFor: nextDate,
         recurrenceRule: existing.recurrenceRule,
-        payload: {
-          ...cleanPayload,
-          ...(baseTitle ? { title: baseTitle } : {}),
-        } as object,
+        payload: nextPayload as object,
         status: 'pending',
       },
     });
 
-    await replaceScheduleJob(schedule.id, Math.max(0, nextDate.getTime() - Date.now()));
+    if (!isScheduleHeldByCanvasOrPause(nextPayload)) {
+      await replaceScheduleJob(schedule.id, Math.max(0, nextDate.getTime() - Date.now()));
+    }
     return reply.code(201).send({ schedule });
   });
 
