@@ -314,9 +314,10 @@ export function wouldCreateRelativeCycle(
 }
 
 /**
- * Computes which scheduled action IDs are disconnected from the `campaign` origin node
- * given ordered action IDs (same grouping logic as the canvas default chain),
- * `removedDefaultEdges`, and `customEdges`.
+ * Computes which scheduled action IDs have no connected path from any `timer_<id>` root node.
+ * Every `timer_<id>` node (legacy paired schedule or `standaloneTimer`) is a natural time root —
+ * there is no redundant `'campaign'` origin node in the canvas.
+ * Legacy `'campaign'` entries in `removedDefaultEdges` / `customEdges` are safely ignored (`NO-09`).
  */
 export function computeDisconnectedActionIds(params: {
   actions: Array<{ id: string; scheduledFor: Date; standaloneAction?: boolean; standaloneTimer?: boolean }>;
@@ -339,17 +340,13 @@ export function computeDisconnectedActionIds(params: {
 
   const adj = new Map<string, string[]>();
   const addEdge = (from: string, to: string) => {
+    if (from === 'campaign' || to === 'campaign') return;
     const list = adj.get(from) || [];
     list.push(to);
     adj.set(from, list);
   };
 
   for (const dayItems of byDay.values()) {
-    const first = dayItems[0];
-    if (first) {
-      const edgeId = `def_camp__timer_${first.id}`;
-      if (!removed.has(edgeId)) addEdge('campaign', `timer_${first.id}`);
-    }
     dayItems.forEach((item, idx) => {
       const pairId = `def_timer_${item.id}__action_${item.id}`;
       if (!removed.has(pairId)) addEdge(`timer_${item.id}`, `action_${item.id}`);
@@ -362,11 +359,22 @@ export function computeDisconnectedActionIds(params: {
   }
 
   for (const ce of customEdges) {
-    addEdge(ce.from, ce.to);
+    if (ce && typeof ce.from === 'string' && typeof ce.to === 'string') {
+      addEdge(ce.from, ce.to);
+    }
   }
 
-  const reachable = new Set<string>(['campaign']);
-  const stack = ['campaign'];
+  // Every timer node (legacy schedule timer or standaloneTimer) is a natural time root
+  const reachable = new Set<string>();
+  const stack: string[] = [];
+  for (const act of actions) {
+    if (!act.standaloneAction) {
+      const timerNodeId = `timer_${act.id}`;
+      reachable.add(timerNodeId);
+      stack.push(timerNodeId);
+    }
+  }
+
   while (stack.length > 0) {
     const cur = stack.pop()!;
     for (const next of adj.get(cur) || []) {
@@ -446,4 +454,215 @@ export function collectDownstreamStandaloneActionIds(params: {
 
   return result;
 }
+
+export interface DuplicableScheduleInput<TActionType extends string = string> {
+  id: string;
+  actionType: TActionType;
+  scheduledFor: Date;
+  recurrenceRule: string | null;
+  payload: Record<string, unknown>;
+}
+
+export interface DuplicatedScheduleOutput<TActionType extends string = string> {
+  id: string;
+  oldId: string;
+  actionType: TActionType;
+  scheduledFor: Date;
+  recurrenceRule: string | null;
+  payload: Record<string, unknown>;
+  standaloneAction: boolean;
+  standaloneTimer: boolean;
+}
+
+export interface PreparedDuplicatedFlow<TActionType extends string = string> {
+  deltaMs: number;
+  actions: Array<DuplicatedScheduleOutput<TActionType>>;
+  canvasState: {
+    positions: Record<string, { x: number; y: number }>;
+    removedDefaultEdges: string[];
+    customEdges: Array<{ id: string; from: string; to: string }>;
+    notes: Array<{ id: string; x: number; y: number; text: string }>;
+    updatedAt: string;
+  } | null;
+}
+
+/**
+ * Pure helper to clone a campaign's scheduled actions + visual canvasState into a new campaign:
+ * - Shifts dates by exact BRT (`UTC-3`) calendar days so every node preserves its exact `HH:mm`;
+ * - Strips old `executionReport`, `retryGroupIds`, and `targetGroupIds` (no cross-campaign group leakage);
+ * - Remaps `oldId -> newId` in `payload.relativeToId`, `positions`, `customEdges`, and `removedDefaultEdges`;
+ * - Strips legacy `'campaign'` node/wires cleanly;
+ * - Forces `targetFilter: 'paused'` when `startPaused` is true (default safe mode, `NO-09`).
+ */
+export function prepareDuplicatedCampaignFlow<TActionType extends string = string>(params: {
+  sourceActions: Array<DuplicableScheduleInput<TActionType>>;
+  idMap: Map<string, string>;
+  newStartDateBrt?: string | null;
+  startPaused?: boolean;
+  sourceCanvasState?: unknown;
+  nowIso?: string;
+}): PreparedDuplicatedFlow<TActionType> {
+  const {
+    sourceActions,
+    idMap,
+    newStartDateBrt,
+    startPaused = true,
+    sourceCanvasState,
+    nowIso = new Date().toISOString(),
+  } = params;
+
+  let deltaMs = 0;
+  if (
+    typeof newStartDateBrt === 'string' &&
+    /^\d{4}-\d{2}-\d{2}$/.test(newStartDateBrt.trim()) &&
+    sourceActions.length > 0
+  ) {
+    const [yStr, mStr, dStr] = newStartDateBrt.trim().split('-');
+    const dstMid = Date.UTC(Number(yStr), Number(mStr) - 1, Number(dStr));
+    if (Number.isFinite(dstMid)) {
+      let earliestMs = Number.POSITIVE_INFINITY;
+      for (const a of sourceActions) {
+        const ms = a.scheduledFor.getTime();
+        if (Number.isFinite(ms) && ms < earliestMs) earliestMs = ms;
+      }
+      if (Number.isFinite(earliestMs)) {
+        const brt = new Date(earliestMs - 3 * 60 * 60 * 1000);
+        const srcMid = Date.UTC(brt.getUTCFullYear(), brt.getUTCMonth(), brt.getUTCDate());
+        deltaMs = dstMid - srcMid;
+      }
+    }
+  }
+
+  const actions: Array<DuplicatedScheduleOutput<TActionType>> = [];
+  for (const src of sourceActions) {
+    const newId = idMap.get(src.id);
+    if (!newId) continue;
+
+    const nextPayload: Record<string, unknown> = { ...(src.payload || {}) };
+    delete nextPayload.executionReport;
+    delete nextPayload.retryGroupIds;
+    delete nextPayload.targetGroupIds;
+
+    if (typeof nextPayload.relativeToId === 'string') {
+      const mappedRel = idMap.get(nextPayload.relativeToId);
+      if (mappedRel) nextPayload.relativeToId = mappedRel;
+      else delete nextPayload.relativeToId;
+    }
+
+    if (typeof nextPayload.expiresAt === 'string' && nextPayload.expiresAt.trim()) {
+      const expMs = Date.parse(nextPayload.expiresAt);
+      if (Number.isFinite(expMs)) {
+        nextPayload.expiresAt = new Date(expMs + deltaMs).toISOString();
+      }
+    }
+
+    const standaloneAction = nextPayload.standaloneAction === true;
+    const standaloneTimer = nextPayload.standaloneTimer === true;
+
+    if (startPaused || standaloneTimer || nextPayload.disconnected === true) {
+      nextPayload.targetFilter = 'paused';
+    }
+
+    actions.push({
+      id: newId,
+      oldId: src.id,
+      actionType: src.actionType,
+      scheduledFor: new Date(src.scheduledFor.getTime() + deltaMs),
+      recurrenceRule: src.recurrenceRule,
+      payload: nextPayload,
+      standaloneAction,
+      standaloneTimer,
+    });
+  }
+
+  const remapNodeToken = (token: string): string | null => {
+    if (!token || token === 'campaign') return null;
+    if (token.startsWith('timer_')) {
+      const mapped = idMap.get(token.slice(6));
+      return mapped ? `timer_${mapped}` : null;
+    }
+    if (token.startsWith('action_')) {
+      const mapped = idMap.get(token.slice(7));
+      return mapped ? `action_${mapped}` : null;
+    }
+    return null;
+  };
+
+  let canvasState: PreparedDuplicatedFlow['canvasState'] = null;
+  if (sourceCanvasState && typeof sourceCanvasState === 'object' && !Array.isArray(sourceCanvasState)) {
+    const raw = sourceCanvasState as Record<string, unknown>;
+    const positions: Record<string, { x: number; y: number }> = {};
+    if (raw.positions && typeof raw.positions === 'object' && !Array.isArray(raw.positions)) {
+      for (const [key, val] of Object.entries(raw.positions as Record<string, unknown>)) {
+        const mappedKey = remapNodeToken(key);
+        if (!mappedKey || !val || typeof val !== 'object') continue;
+        const p = val as { x?: unknown; y?: unknown };
+        if (typeof p.x === 'number' && Number.isFinite(p.x) && typeof p.y === 'number' && Number.isFinite(p.y)) {
+          positions[mappedKey] = { x: p.x, y: p.y };
+        }
+      }
+    }
+
+    const customEdges: Array<{ id: string; from: string; to: string }> = [];
+    if (Array.isArray(raw.customEdges)) {
+      raw.customEdges.forEach((entry, idx) => {
+        if (!entry || typeof entry !== 'object') return;
+        const e = entry as { from?: unknown; to?: unknown };
+        if (typeof e.from !== 'string' || typeof e.to !== 'string') return;
+        const from = remapNodeToken(e.from);
+        const to = remapNodeToken(e.to);
+        if (from && to && from !== to) {
+          customEdges.push({ id: `ce_dup_${idx + 1}`, from, to });
+        }
+      });
+    }
+
+    const removedDefaultEdges: string[] = [];
+    if (Array.isArray(raw.removedDefaultEdges)) {
+      for (const entry of raw.removedDefaultEdges) {
+        if (typeof entry !== 'string' || entry.startsWith('def_camp__')) continue;
+        const match = entry.match(/^def_((?:timer|action)_.+)__((?:timer|action)_.+)$/);
+        if (!match) continue;
+        const left = remapNodeToken(match[1]);
+        const right = remapNodeToken(match[2]);
+        if (left && right) {
+          removedDefaultEdges.push(`def_${left}__${right}`);
+        }
+      }
+    }
+
+    const notes: Array<{ id: string; x: number; y: number; text: string }> = [];
+    if (Array.isArray(raw.notes)) {
+      raw.notes.forEach((entry, idx) => {
+        if (!entry || typeof entry !== 'object') return;
+        const n = entry as { id?: unknown; x?: unknown; y?: unknown; text?: unknown };
+        if (
+          typeof n.x === 'number' &&
+          Number.isFinite(n.x) &&
+          typeof n.y === 'number' &&
+          Number.isFinite(n.y) &&
+          typeof n.text === 'string'
+        ) {
+          notes.push({
+            id: typeof n.id === 'string' && n.id ? n.id : `note_${idx + 1}`,
+            x: n.x,
+            y: n.y,
+            text: n.text.slice(0, 2000),
+          });
+        }
+      });
+    }
+
+    canvasState = {
+      positions,
+      removedDefaultEdges,
+      customEdges,
+      notes,
+      updatedAt: nowIso,
+    };
+  }
+
+  return { deltaMs, actions, canvasState };
+}
+
 

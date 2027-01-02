@@ -168,6 +168,7 @@ export function SchedulerComposerDrawer({
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && (insertMenuIdx !== null || addMenuOpen)) {
+        e.preventDefault();
         e.stopPropagation();
         setInsertMenuIdx(null);
         setAddMenuOpen(false);
@@ -196,9 +197,9 @@ export function SchedulerComposerDrawer({
         : 'Configurar WhatsApp';
 
   const activeAdvancedBadges: string[] = [];
-  if (blocks.some((b) => b.mentionAll)) activeAdvancedBadges.push('@todos');
   if (autoTrackLinks) activeAdvancedBadges.push('Rastreio');
   if (abTestEnabled) activeAdvancedBadges.push('A/B');
+  if (title.trim()) activeAdvancedBadges.push('Título');
   if (phaseTag) activeAdvancedBadges.push('Fase');
   if (!targetAll) activeAdvancedBadges.push(`${selectedGroupIds.length}g`);
 
@@ -515,7 +516,35 @@ export function SchedulerComposerDrawer({
                         </div>
                       )}
 
-                      {(!canvasOnly || blk.type !== 'text' || blocks.length > 1) && (
+                      {canvasOnly ? (
+                        <div className="grid grid-cols-3 gap-1 rounded-xl border border-zinc-800/90 bg-[#0e0e11] p-1 sm:grid-cols-6">
+                          {MEDIA_TYPES.map((mt) => {
+                            const Icon = mt.icon;
+                            const active = blk.type === mt.id;
+                            return (
+                              <button
+                                key={mt.id}
+                                type="button"
+                                onClick={() =>
+                                  onUpdateBlock(bIdx, {
+                                    type: mt.id,
+                                    fileUrl: mt.id === blk.type ? blk.fileUrl : '',
+                                    fileName: mt.id === blk.type ? blk.fileName : '',
+                                  })
+                                }
+                                className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium transition ${
+                                  active
+                                    ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/40'
+                                    : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'
+                                }`}
+                              >
+                                <Icon className="h-3.5 w-3.5 shrink-0" />
+                                <span className="truncate">{mt.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : (
                         <div className="flex flex-wrap gap-1.5">
                           {MEDIA_TYPES.map((mt) => {
                             const Icon = mt.icon;
@@ -558,79 +587,174 @@ export function SchedulerComposerDrawer({
                         />
                       )}
 
-                      <div className="space-y-1.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <label className="text-[11px] font-medium text-zinc-400">
+                      {canvasOnly ? (
+                        <div className="space-y-1.5">
+                          <label className="block text-[11px] font-medium text-zinc-400">
                             {blk.type === 'poll'
                               ? 'Pergunta da enquete'
                               : blk.type === 'text'
                                 ? 'Mensagem'
                                 : 'Legenda (opcional)'}
                           </label>
-                          {canvasOnly ? (
-                            <div
-                              className="relative"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setInsertMenuIdx((cur) => (cur === bIdx ? null : bIdx))
-                                }
-                                className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-950 px-2 py-0.5 text-[10.5px] font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100"
+                          <div className="rounded-xl border border-zinc-800 bg-zinc-950 transition focus-within:border-emerald-500/60">
+                            <textarea
+                              ref={(el) => {
+                                textAreaRefs.current[blk.id] = el;
+                              }}
+                              style={{
+                                height: textHeights[blk.id] ? `${textHeights[blk.id]}px` : undefined,
+                              }}
+                              rows={blk.type === 'text' ? (showFrame ? 3 : 5) : 3}
+                              value={blk.text}
+                              onFocus={() => setFocusedBlockIdx(bIdx)}
+                              onChange={(e) => onUpdateBlock(bIdx, { text: e.target.value })}
+                              placeholder={
+                                blk.type === 'poll'
+                                  ? 'Ex: Qual horário fica melhor para a aula ao vivo?'
+                                  : '{Oi|Olá}, pessoal! Hoje às 20h liberamos o link...'
+                              }
+                              className="min-h-[88px] max-h-[520px] w-full resize-none rounded-t-xl bg-transparent px-3.5 py-2.5 text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-600 focus:outline-none"
+                            />
+                            <div className="grid grid-cols-3 items-center gap-2 rounded-b-xl border-t border-zinc-800/80 bg-[#0e0e11] px-2.5 py-1.5">
+                              <div className="flex flex-wrap items-center gap-1">
+                                <button
+                                  type="button"
+                                  title="Negrito (*texto*)"
+                                  onClick={() => onWrapSelection('*', bIdx)}
+                                  className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-zinc-800 bg-zinc-950 text-[11px] font-bold text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100"
+                                >
+                                  B
+                                </button>
+                                <button
+                                  type="button"
+                                  title="Itálico (_texto_)"
+                                  onClick={() => onWrapSelection('_', bIdx)}
+                                  className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-zinc-800 bg-zinc-950 text-[11px] italic text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100"
+                                >
+                                  I
+                                </button>
+                                {blk.type !== 'poll' && (
+                                  <button
+                                    type="button"
+                                    title="Marcar todos os participantes do grupo"
+                                    aria-pressed={blk.mentionAll}
+                                    onClick={() =>
+                                      onUpdateBlock(bIdx, { mentionAll: !blk.mentionAll })
+                                    }
+                                    className={`inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[10.5px] font-medium transition ${
+                                      blk.mentionAll
+                                        ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
+                                        : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                                    }`}
+                                  >
+                                    @todos
+                                  </button>
+                                )}
+                              </div>
+
+                              <div className="flex justify-center">
+                                <button
+                                  type="button"
+                                  title="Arraste para aumentar ou diminuir (duplo clique ajusta ao texto)"
+                                  aria-label="Redimensionar área de texto"
+                                  onDoubleClick={() => {
+                                    const el = textAreaRefs.current[blk.id];
+                                    if (!el) return;
+                                    const next = Math.max(88, Math.min(520, el.scrollHeight + 8));
+                                    setTextHeights((prev) => ({ ...prev, [blk.id]: next }));
+                                  }}
+                                  onPointerDown={(e) => {
+                                    if (e.button !== 0) return;
+                                    e.preventDefault();
+                                    if (resizeCleanupRef.current) {
+                                      resizeCleanupRef.current();
+                                      resizeCleanupRef.current = null;
+                                    }
+                                    const startY = e.clientY;
+                                    const el = textAreaRefs.current[blk.id];
+                                    const startH =
+                                      textHeights[blk.id] || el?.getBoundingClientRect().height || 120;
+                                    const onMove = (ev: PointerEvent) => {
+                                      const next = Math.max(
+                                        88,
+                                        Math.min(520, Math.round(startH + (ev.clientY - startY))),
+                                      );
+                                      setTextHeights((prev) => ({ ...prev, [blk.id]: next }));
+                                    };
+                                    const cleanup = () => {
+                                      window.removeEventListener('pointermove', onMove);
+                                      window.removeEventListener('pointerup', cleanup);
+                                      window.removeEventListener('pointercancel', cleanup);
+                                      window.removeEventListener('blur', cleanup);
+                                      if (resizeCleanupRef.current === cleanup) {
+                                        resizeCleanupRef.current = null;
+                                      }
+                                    };
+                                    resizeCleanupRef.current = cleanup;
+                                    window.addEventListener('pointermove', onMove);
+                                    window.addEventListener('pointerup', cleanup);
+                                    window.addEventListener('pointercancel', cleanup);
+                                    window.addEventListener('blur', cleanup);
+                                  }}
+                                  className="inline-flex h-5 cursor-ns-resize items-center justify-center rounded-full border border-zinc-800/80 bg-zinc-950 px-3 text-zinc-500 transition hover:border-emerald-500/40 hover:text-emerald-400"
+                                >
+                                  <ChevronsUpDown className="h-3 w-3" />
+                                </button>
+                              </div>
+
+                              <div
+                                className="relative flex justify-end"
+                                onClick={(e) => e.stopPropagation()}
                               >
-                                <Plus className="h-3 w-3" />
-                                Inserir
-                              </button>
-                              {insertMenuIdx === bIdx && (
-                                <div className="absolute right-0 top-7 z-30 w-44 rounded-xl border border-zinc-700/90 bg-[#141418] p-1.5 shadow-2xl">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      onWrapSelection('*', bIdx);
-                                      setInsertMenuIdx(null);
-                                    }}
-                                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11px] text-zinc-200 hover:bg-zinc-800"
-                                  >
-                                    <span className="font-bold">Negrito</span>
-                                    <span className="font-mono text-[10px] text-zinc-500">*texto*</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      onWrapSelection('_', bIdx);
-                                      setInsertMenuIdx(null);
-                                    }}
-                                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11px] text-zinc-200 hover:bg-zinc-800"
-                                  >
-                                    <span className="italic">Itálico</span>
-                                    <span className="font-mono text-[10px] text-zinc-500">_texto_</span>
-                                  </button>
-                                  <div className="my-1 border-t border-zinc-800" />
-                                  {[
-                                    { label: 'Nome do grupo', token: '{{grupo}}' },
-                                    { label: 'Nome da campanha', token: '{{campanha}}' },
-                                    { label: 'Número do grupo', token: '{{numero}}' },
-                                    { label: 'Link da pesquisa', token: '{{link_pesquisa}}' },
-                                    { label: 'Data de hoje', token: '{{data}}' },
-                                    { label: 'Variação de saudação', token: '{Oi|Olá|Fala}' },
-                                  ].map((opt) => (
-                                    <button
-                                      key={opt.token}
-                                      type="button"
-                                      onClick={() => {
-                                        onInsertToken(opt.token, bIdx);
-                                        setInsertMenuIdx(null);
-                                      }}
-                                      className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-[11px] text-zinc-200 hover:bg-zinc-800"
-                                    >
-                                      {opt.label}
-                                    </button>
-                                  ))}
-                                </div>
-                              )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setInsertMenuIdx((cur) => (cur === bIdx ? null : bIdx))
+                                  }
+                                  className="inline-flex h-6 items-center gap-1 rounded-md border border-zinc-800 bg-zinc-950 px-2 text-[10.5px] font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100"
+                                >
+                                  <Plus className="h-3 w-3" />
+                                  Variável
+                                  <ChevronDown className="h-3 w-3 text-zinc-500" />
+                                </button>
+                                {insertMenuIdx === bIdx && (
+                                  <div className="absolute bottom-8 right-0 z-30 w-48 rounded-xl border border-zinc-700/90 bg-[#141418] p-1.5 shadow-2xl">
+                                    {[
+                                      { label: 'Nome do grupo', token: '{{grupo}}' },
+                                      { label: 'Nome da campanha', token: '{{campanha}}' },
+                                      { label: 'Número do grupo', token: '{{numero}}' },
+                                      { label: 'Link da pesquisa', token: '{{link_pesquisa}}' },
+                                      { label: 'Data de hoje', token: '{{data}}' },
+                                      { label: 'Variação de saudação', token: '{Oi|Olá|Fala}' },
+                                    ].map((opt) => (
+                                      <button
+                                        key={opt.token}
+                                        type="button"
+                                        onClick={() => {
+                                          onInsertToken(opt.token, bIdx);
+                                          setInsertMenuIdx(null);
+                                        }}
+                                        className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-[11px] text-zinc-200 hover:bg-zinc-800"
+                                      >
+                                        {opt.label}
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
                             </div>
-                          ) : (
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <label className="text-[11px] font-medium text-zinc-400">
+                              {blk.type === 'poll'
+                                ? 'Pergunta da enquete'
+                                : blk.type === 'text'
+                                  ? 'Mensagem'
+                                  : 'Legenda (opcional)'}
+                            </label>
                             <div className="flex flex-wrap gap-1">
                               <button
                                 type="button"
@@ -689,74 +813,74 @@ export function SchedulerComposerDrawer({
                                 + Variação
                               </button>
                             </div>
-                          )}
-                        </div>
-                        <div className="space-y-1">
-                          <textarea
-                            ref={(el) => {
-                              textAreaRefs.current[blk.id] = el;
-                            }}
-                            style={{
-                              height: textHeights[blk.id] ? `${textHeights[blk.id]}px` : undefined,
-                            }}
-                            rows={blk.type === 'text' ? (showFrame ? 3 : 5) : 3}
-                            value={blk.text}
-                            onFocus={() => setFocusedBlockIdx(bIdx)}
-                            onChange={(e) => onUpdateBlock(bIdx, { text: e.target.value })}
-                            placeholder="{Oi|Olá}, pessoal! Hoje às 20h liberamos o link..."
-                            className="min-h-[84px] max-h-[520px] w-full resize-none rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
-                          />
-                          <div className="flex justify-center">
-                            <button
-                              type="button"
-                              title="Arraste para aumentar ou diminuir (duplo clique ajusta ao texto)"
-                              aria-label="Redimensionar área de texto"
-                              onDoubleClick={() => {
-                                const el = textAreaRefs.current[blk.id];
-                                if (!el) return;
-                                const next = Math.max(84, Math.min(520, el.scrollHeight + 8));
-                                setTextHeights((prev) => ({ ...prev, [blk.id]: next }));
+                          </div>
+                          <div className="space-y-1">
+                            <textarea
+                              ref={(el) => {
+                                textAreaRefs.current[blk.id] = el;
                               }}
-                              onPointerDown={(e) => {
-                                if (e.button !== 0) return;
-                                e.preventDefault();
-                                if (resizeCleanupRef.current) {
-                                  resizeCleanupRef.current();
-                                  resizeCleanupRef.current = null;
-                                }
-                                const startY = e.clientY;
-                                const el = textAreaRefs.current[blk.id];
-                                const startH =
-                                  textHeights[blk.id] || el?.getBoundingClientRect().height || 120;
-                                const onMove = (ev: PointerEvent) => {
-                                  const next = Math.max(
-                                    84,
-                                    Math.min(520, Math.round(startH + (ev.clientY - startY))),
-                                  );
+                              style={{
+                                height: textHeights[blk.id] ? `${textHeights[blk.id]}px` : undefined,
+                              }}
+                              rows={blk.type === 'text' ? (showFrame ? 3 : 5) : 3}
+                              value={blk.text}
+                              onFocus={() => setFocusedBlockIdx(bIdx)}
+                              onChange={(e) => onUpdateBlock(bIdx, { text: e.target.value })}
+                              placeholder="{Oi|Olá}, pessoal! Hoje às 20h liberamos o link..."
+                              className="min-h-[84px] max-h-[520px] w-full resize-none rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+                            />
+                            <div className="flex justify-center">
+                              <button
+                                type="button"
+                                title="Arraste para aumentar ou diminuir (duplo clique ajusta ao texto)"
+                                aria-label="Redimensionar área de texto"
+                                onDoubleClick={() => {
+                                  const el = textAreaRefs.current[blk.id];
+                                  if (!el) return;
+                                  const next = Math.max(84, Math.min(520, el.scrollHeight + 8));
                                   setTextHeights((prev) => ({ ...prev, [blk.id]: next }));
-                                };
-                                const cleanup = () => {
-                                  window.removeEventListener('pointermove', onMove);
-                                  window.removeEventListener('pointerup', cleanup);
-                                  window.removeEventListener('pointercancel', cleanup);
-                                  window.removeEventListener('blur', cleanup);
-                                  if (resizeCleanupRef.current === cleanup) {
+                                }}
+                                onPointerDown={(e) => {
+                                  if (e.button !== 0) return;
+                                  e.preventDefault();
+                                  if (resizeCleanupRef.current) {
+                                    resizeCleanupRef.current();
                                     resizeCleanupRef.current = null;
                                   }
-                                };
-                                resizeCleanupRef.current = cleanup;
-                                window.addEventListener('pointermove', onMove);
-                                window.addEventListener('pointerup', cleanup);
-                                window.addEventListener('pointercancel', cleanup);
-                                window.addEventListener('blur', cleanup);
-                              }}
-                              className="inline-flex h-5 cursor-ns-resize items-center justify-center rounded-full border border-zinc-800/80 bg-zinc-950 px-3 text-zinc-500 transition hover:border-emerald-500/40 hover:text-emerald-400"
-                            >
-                              <ChevronsUpDown className="h-3 w-3" />
-                            </button>
+                                  const startY = e.clientY;
+                                  const el = textAreaRefs.current[blk.id];
+                                  const startH =
+                                    textHeights[blk.id] || el?.getBoundingClientRect().height || 120;
+                                  const onMove = (ev: PointerEvent) => {
+                                    const next = Math.max(
+                                      84,
+                                      Math.min(520, Math.round(startH + (ev.clientY - startY))),
+                                    );
+                                    setTextHeights((prev) => ({ ...prev, [blk.id]: next }));
+                                  };
+                                  const cleanup = () => {
+                                    window.removeEventListener('pointermove', onMove);
+                                    window.removeEventListener('pointerup', cleanup);
+                                    window.removeEventListener('pointercancel', cleanup);
+                                    window.removeEventListener('blur', cleanup);
+                                    if (resizeCleanupRef.current === cleanup) {
+                                      resizeCleanupRef.current = null;
+                                    }
+                                  };
+                                  resizeCleanupRef.current = cleanup;
+                                  window.addEventListener('pointermove', onMove);
+                                  window.addEventListener('pointerup', cleanup);
+                                  window.addEventListener('pointercancel', cleanup);
+                                  window.addEventListener('blur', cleanup);
+                                }}
+                                className="inline-flex h-5 cursor-ns-resize items-center justify-center rounded-full border border-zinc-800/80 bg-zinc-950 px-3 text-zinc-500 transition hover:border-emerald-500/40 hover:text-emerald-400"
+                              >
+                                <ChevronsUpDown className="h-3 w-3" />
+                              </button>
+                            </div>
                           </div>
                         </div>
-                      </div>
+                      )}
 
                       {!canvasOnly && blk.type !== 'poll' && (
                         <div className="space-y-2">
@@ -910,13 +1034,13 @@ export function SchedulerComposerDrawer({
                         <button
                           type="button"
                           onClick={() => setAddMenuOpen((v) => !v)}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700/90 bg-zinc-950 px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:border-emerald-500/50 hover:text-emerald-300"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-zinc-700 bg-zinc-950/70 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-emerald-500/50 hover:text-emerald-300"
                         >
                           <Plus className="h-3.5 w-3.5" />
-                          Adicionar bloco
+                          Adicionar bloco em sequência
                         </button>
                         {addMenuOpen && (
-                          <div className="absolute left-0 top-10 z-30 grid w-64 grid-cols-2 gap-1 rounded-xl border border-zinc-700/90 bg-[#141418] p-1.5 shadow-2xl">
+                          <div className="absolute bottom-10 left-0 z-30 grid w-64 grid-cols-2 gap-1 rounded-xl border border-zinc-700/90 bg-[#141418] p-1.5 shadow-2xl">
                             {MEDIA_TYPES.map((mt) => {
                               const Icon = mt.icon;
                               return (
@@ -954,7 +1078,7 @@ export function SchedulerComposerDrawer({
                   )}
                   {blocks.length > 1 && (
                     <span className="text-[10.5px] text-zinc-500">
-                      {blocks.length}/{MAX_SCHEDULE_BLOCKS} blocos em sequência no mesmo envio
+                      {blocks.length}/{MAX_SCHEDULE_BLOCKS} blocos no mesmo envio
                     </span>
                   )}
                 </div>
@@ -1009,30 +1133,6 @@ export function SchedulerComposerDrawer({
                         />
                       </div>
                     </div>
-
-                    {actionType === 'send_message' && blocks.some((b) => b.type !== 'poll') && (
-                      <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-200">
-                        <div>
-                          <p className="font-medium text-zinc-100">
-                            Marcar todos do grupo (<span className="text-emerald-400">@todos</span>)
-                          </p>
-                          <p className="text-[10.5px] text-zinc-500">
-                            Notificação nativa compatível com celular e WhatsApp Web.
-                          </p>
-                        </div>
-                        <input
-                          type="checkbox"
-                          checked={blocks.some((b) => b.type !== 'poll' && b.mentionAll)}
-                          onChange={(e) => {
-                            const checked = e.target.checked;
-                            blocks.forEach((b, i) => {
-                              if (b.type !== 'poll') onUpdateBlock(i, { mentionAll: checked });
-                            });
-                          }}
-                          className="h-4 w-4 accent-emerald-500"
-                        />
-                      </label>
-                    )}
 
                     {actionType === 'send_message' && (
                       <div className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-xs">

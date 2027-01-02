@@ -264,6 +264,7 @@ describe('MUST-18 audio -> ptt & safe group URL tracking', () => {
 import {
   computeDisconnectedActionIds,
   collectDownstreamStandaloneActionIds,
+  prepareDuplicatedCampaignFlow,
   shouldEnqueueOnCanvasSync,
   computeNextRecurrenceDate,
   isScheduleHeldByCanvasOrPause,
@@ -344,7 +345,7 @@ describe('wouldCreateRelativeCycle & computeDisconnectedActionIds', () => {
     assert.equal(wouldCreateRelativeCycle('d', 'c', map), false);
   });
 
-  it('tracks disconnected actions and respects manual custom edges', () => {
+  it('treats timer nodes as natural roots, ignores legacy campaign edges, and tracks timer->action disconnects', () => {
     const actions = [
       { id: 'a1', scheduledFor: new Date('2027-01-05T12:00:00.000Z') },
       { id: 'a2', scheduledFor: new Date('2027-01-05T15:00:00.000Z') },
@@ -353,21 +354,32 @@ describe('wouldCreateRelativeCycle & computeDisconnectedActionIds', () => {
       computeDisconnectedActionIds({ actions, removedDefaultEdges: [], customEdges: [] }).size,
       0,
     );
+    // Legacy def_camp__ entries are safely ignored so existing campaigns never break (NO-09)
+    assert.equal(
+      computeDisconnectedActionIds({
+        actions,
+        removedDefaultEdges: ['def_camp__timer_a1'],
+        customEdges: [],
+      }).size,
+      0,
+    );
+    // Disconnecting timer_a1 -> action_a1 marks only a1 as disconnected while timer_a2 -> action_a2 stays active
     const disc = computeDisconnectedActionIds({
       actions,
-      removedDefaultEdges: ['def_camp__timer_a1'],
+      removedDefaultEdges: ['def_timer_a1__action_a1'],
       customEdges: [],
     });
-    assert.deepEqual(Array.from(disc).sort(), ['a1', 'a2']);
+    assert.deepEqual(Array.from(disc), ['a1']);
+
     const recon = computeDisconnectedActionIds({
       actions,
-      removedDefaultEdges: ['def_camp__timer_a1'],
-      customEdges: [{ from: 'campaign', to: 'timer_a1' }],
+      removedDefaultEdges: ['def_timer_a1__action_a1'],
+      customEdges: [{ from: 'timer_a1', to: 'action_a1' }],
     });
     assert.equal(recon.size, 0);
   });
 
-  it('keeps standaloneAction disconnected until explicitly linked via customEdge', () => {
+  it('keeps standaloneAction disconnected until explicitly linked from any timer or connected action', () => {
     const actions = [
       { id: 't1', scheduledFor: new Date('2027-01-05T12:00:00.000Z') },
       { id: 'a_solo', scheduledFor: new Date('2027-01-05T15:00:00.000Z'), standaloneAction: true },
@@ -383,21 +395,22 @@ describe('wouldCreateRelativeCycle & computeDisconnectedActionIds', () => {
     assert.equal(linked.size, 0);
   });
 
-  it('excludes standaloneTimer from auto-chaining without breaking legacy items', () => {
+  it('allows standaloneTimer to activate linked standaloneAction directly without campaign wire', () => {
     const actions = [
       { id: 'leg1', scheduledFor: new Date('2027-01-05T12:00:00.000Z') },
       { id: 't_solo', scheduledFor: new Date('2027-01-05T13:00:00.000Z'), standaloneTimer: true },
-      { id: 'leg2', scheduledFor: new Date('2027-01-05T15:00:00.000Z') },
+      { id: 'wa_solo', scheduledFor: new Date('2027-01-05T13:00:00.000Z'), standaloneAction: true },
     ];
     const disc = computeDisconnectedActionIds({ actions, removedDefaultEdges: [], customEdges: [] });
-    assert.deepEqual(Array.from(disc), ['t_solo']);
+    assert.deepEqual(Array.from(disc).sort(), ['t_solo', 'wa_solo']);
 
     const linked = computeDisconnectedActionIds({
       actions,
       removedDefaultEdges: [],
-      customEdges: [{ from: 'campaign', to: 'timer_t_solo' }, { from: 'timer_t_solo', to: 'action_t_solo' }],
+      customEdges: [{ from: 'timer_t_solo', to: 'action_wa_solo' }],
     });
-    assert.equal(linked.size, 0);
+    // t_solo itself remains a bare timer (no action_t_solo), while wa_solo is now connected!
+    assert.deepEqual(Array.from(linked), ['t_solo']);
   });
 
   it('never enqueues past, paused, disconnected, or expired schedules on canvas sync', () => {
@@ -460,4 +473,90 @@ describe('wouldCreateRelativeCycle & computeDisconnectedActionIds', () => {
   });
 });
 
+describe('prepareDuplicatedCampaignFlow', () => {
+  it('shifts BRT dates preserving exact HH:mm, strips old group/report metadata, and remaps canvasState without campaign', () => {
+    // Day 1: 2026-12-01 20:00 BRT === 2026-12-01T23:00:00.000Z
+    // Day 3: 2026-12-03 09:30 BRT === 2026-12-03T12:30:00.000Z
+    const sourceActions = [
+      {
+        id: 'old_t1',
+        actionType: 'send_message',
+        scheduledFor: new Date('2026-12-01T23:00:00.000Z'),
+        recurrenceRule: 'none',
+        payload: {
+          standaloneTimer: true,
+          disconnected: true,
+          targetFilter: 'paused',
+          expiresAt: '2026-12-02T01:00:00.000Z',
+        },
+      },
+      {
+        id: 'old_a1',
+        actionType: 'send_message',
+        scheduledFor: new Date('2026-12-03T12:30:00.000Z'),
+        recurrenceRule: 'none',
+        payload: {
+          standaloneAction: true,
+          disconnected: false,
+          targetFilter: 'inherit',
+          text: 'Aula 1',
+          relativeToId: 'old_t1',
+          targetGroupIds: ['grp_old_1', 'grp_old_2'],
+          retryGroupIds: ['grp_old_1'],
+          executionReport: { total: 2, delivered: 2, failed: 0 },
+        },
+      },
+    ];
+    const idMap = new Map<string, string>([
+      ['old_t1', 'new_t1'],
+      ['old_a1', 'new_a1'],
+    ]);
 
+    const res = prepareDuplicatedCampaignFlow({
+      sourceActions,
+      idMap,
+      newStartDateBrt: '2027-02-10', // +71 days from 2026-12-01
+      startPaused: true,
+      nowIso: '2027-01-02T12:00:00.000Z',
+      sourceCanvasState: {
+        positions: {
+          campaign: { x: 24, y: 120 },
+          timer_old_t1: { x: 80, y: 76 },
+          action_old_a1: { x: 315, y: 76 },
+        },
+        customEdges: [
+          { id: 'ce_camp', from: 'campaign', to: 'timer_old_t1' },
+          { id: 'ce_1', from: 'timer_old_t1', to: 'action_old_a1' },
+        ],
+        removedDefaultEdges: ['def_camp__timer_old_t1', 'def_timer_old_a1__action_old_a1'],
+        notes: [{ id: 'n1', x: 100, y: 300, text: 'Checklist' }],
+      },
+    });
+
+    // Day 1 moves to 2027-02-10 20:00 BRT === 2027-02-10T23:00:00.000Z
+    assert.equal(res.actions[0].id, 'new_t1');
+    assert.equal(res.actions[0].scheduledFor.toISOString(), '2027-02-10T23:00:00.000Z');
+    assert.equal(res.actions[0].payload.expiresAt, '2027-02-11T01:00:00.000Z');
+
+    // Day 3 (+2 days) moves to 2027-02-12 09:30 BRT === 2027-02-12T12:30:00.000Z
+    assert.equal(res.actions[1].id, 'new_a1');
+    assert.equal(res.actions[1].scheduledFor.toISOString(), '2027-02-12T12:30:00.000Z');
+    assert.equal(res.actions[1].payload.relativeToId, 'new_t1');
+    assert.equal(res.actions[1].payload.targetFilter, 'paused'); // safe startPaused
+    assert.equal('targetGroupIds' in res.actions[1].payload, false);
+    assert.equal('retryGroupIds' in res.actions[1].payload, false);
+    assert.equal('executionReport' in res.actions[1].payload, false);
+
+    assert.ok(res.canvasState);
+    assert.equal('campaign' in res.canvasState!.positions, false);
+    assert.deepEqual(res.canvasState!.positions, {
+      timer_new_t1: { x: 80, y: 76 },
+      action_new_a1: { x: 315, y: 76 },
+    });
+    assert.deepEqual(res.canvasState!.customEdges, [
+      { id: 'ce_dup_2', from: 'timer_new_t1', to: 'action_new_a1' },
+    ]);
+    assert.deepEqual(res.canvasState!.removedDefaultEdges, ['def_timer_new_a1__action_new_a1']);
+    assert.deepEqual(res.canvasState!.notes, [{ id: 'n1', x: 100, y: 300, text: 'Checklist' }]);
+  });
+});

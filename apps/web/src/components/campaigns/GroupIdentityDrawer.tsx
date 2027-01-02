@@ -50,13 +50,14 @@ interface QuickPhaseTemplate {
 }
 
 function buildQuickPhases(campaignName: string): QuickPhaseTemplate[] {
+  const cleanCamp = (campaignName.trim() || 'Grupo VIP').slice(0, 68);
   return [
     {
       id: 'aula1',
-      label: '📅 Aula 1 às 20h',
+      label: '📅 Aula 1',
       phaseTag: 'aula_20h',
       title: 'Virada: Aula 1 às 20h',
-      nameTemplate: `📅 AULA 1 ÀS 20H | {{campanha}} #{{numero}}`,
+      nameTemplate: `📅 AULA 1 ÀS 20H | ${cleanCamp}`,
       groupAccess: 'close',
       description: `Hoje às 20h teremos nossa Aula 1 oficial de ${campaignName}. Ative as notificações para receber o link em primeira mão.`,
       followUpText: '*É hoje!* Nossa Aula 1 começa pontualmente às 20h. Fique de olho aqui no grupo porque vamos soltar o link logo antes de entrar no ar.',
@@ -66,42 +67,64 @@ function buildQuickPhases(campaignName: string): QuickPhaseTemplate[] {
       label: '🔴 AO VIVO',
       phaseTag: 'ao_vivo',
       title: 'Virada: AO VIVO AGORA',
-      nameTemplate: `🔴 AO VIVO | {{campanha}} #{{numero}}`,
+      nameTemplate: `🔴 AO VIVO | ${cleanCamp}`,
       groupAccess: 'close',
       description: `ESTAMOS AO VIVO! Clique no link enviado aqui no grupo para entrar agora na transmissão de ${campaignName}.`,
       followUpText: '🔴 *ESTAMOS AO VIVO AGORA!*\n\nCorra para assistir enquanto a aula está no ar.',
     },
     {
       id: 'cart_open',
-      label: '🟢 CARRINHO ABERTO',
+      label: '🟢 Carrinho',
       phaseTag: 'carrinho_aberto',
       title: 'Virada: Carrinho Aberto',
-      nameTemplate: `🟢 CARRINHO ABERTO | {{campanha}} #{{numero}}`,
+      nameTemplate: `🟢 CARRINHO ABERTO | ${cleanCamp}`,
       groupAccess: 'open',
       description: `Inscrições ABERTAS para ${campaignName}! Garanta sua vaga com as condições especiais diretamente no link oficial deste grupo.`,
       followUpText: '🟢 *INSCRIÇÕES ABERTAS!*\n\nO grupo foi liberado para dúvidas rápidas. Nossa equipe está online para ajudar você a garantir sua vaga.',
     },
     {
       id: 'last_hours',
-      label: '⏳ ÚLTIMAS HORAS',
+      label: '⏳ Últimas horas',
       phaseTag: 'ultimas_horas',
       title: 'Virada: Últimas Horas',
-      nameTemplate: `⏳ ÚLTIMAS HORAS | {{campanha}} #{{numero}}`,
+      nameTemplate: `⏳ ÚLTIMAS HORAS | ${cleanCamp}`,
       groupAccess: 'keep',
       description: `Últimas horas para garantir sua inscrição em ${campaignName} com a condição de lançamento. Depois disso, o link sai do ar.`,
       followUpText: '⏳ *Reta final!* Restam poucas horas antes do encerramento das inscrições.',
     },
     {
       id: 'closed',
-      label: '🔒 ENCERRADO',
+      label: '🔒 Encerrado',
       phaseTag: 'encerrado',
       title: 'Virada: Inscrições Encerradas',
-      nameTemplate: `🔒 ENCERRADO | {{campanha}} #{{numero}}`,
+      nameTemplate: `🔒 ENCERRADO | ${cleanCamp}`,
       groupAccess: 'close',
       description: `As inscrições para esta turma de ${campaignName} foram encerradas. Obrigado por participar!`,
       followUpText: '🔒 *Inscrições encerradas.* Obrigado a todos que participaram desta edição! Em breve avisaremos sobre novidades.',
     },
   ];
+}
+
+function formatPreviewGroupName(
+  template: string,
+  sampleGroupName: string,
+  sortOrder: number,
+  campaignName: string,
+): string {
+  const raw = template.trim();
+  const padded = String(sortOrder > 0 ? sortOrder : 1).padStart(2, '0');
+  if (!raw) return `${campaignName} #${padded}`.slice(0, 100);
+  const hasExplicit = /\{\{\s*(numero|nome_atual|grupo)\s*\}\}/i.test(raw);
+  const baseCurrent = sampleGroupName.replace(/\s*#\d+\s*$/, '').trim() || campaignName;
+  const rendered = raw
+    .replace(/\{\{\s*numero\s*\}\}/gi, `#${padded}`)
+    .replace(/#+#/g, '#')
+    .replace(/\{\{\s*(nome_atual|grupo)\s*\}\}/gi, `${baseCurrent} #${padded}`)
+    .replace(/\{\{\s*campanha\s*\}\}/gi, campaignName)
+    .replace(/\s+/g, ' ')
+    .trim();
+  const withNum = hasExplicit || /#\d{2}\b/.test(rendered) ? rendered : `${rendered} #${padded}`;
+  return withNum.slice(0, 100);
 }
 
 function toLocalDatetimeInput(isoOrDate: string | Date): string {
@@ -163,7 +186,7 @@ export function GroupIdentityDrawer({
   useEffect(() => {
     if (!open) return;
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !e.defaultPrevented) onClose();
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -232,8 +255,13 @@ export function GroupIdentityDrawer({
 
     setTitle('');
     setPhaseTag('');
-    setChangeName(true);
-    setNameTemplate(`🔴 AO VIVO | {{campanha}} #{{numero}}`);
+    if (canvasOnly) {
+      setChangeName(false);
+      setNameTemplate('');
+    } else {
+      setChangeName(true);
+      setNameTemplate(`🔴 AO VIVO | ${(campaign.name.trim() || 'Grupo VIP').slice(0, 68)}`);
+    }
     setChangePhoto(false);
     setPhotoUrl('');
     setChangeDesc(false);
@@ -241,7 +269,7 @@ export function GroupIdentityDrawer({
     setGroupAccess('keep');
     setSendFollowUp(false);
     setFollowUpText('');
-  }, [open, editingSchedule, initialPhaseTag, initialSelectedGroupIds, campaign.name]);
+  }, [open, canvasOnly, editingSchedule, initialPhaseTag, initialSelectedGroupIds, campaign.name]);
 
   if (!open) return null;
 
@@ -519,11 +547,23 @@ export function GroupIdentityDrawer({
     };
 
   if (canvasOnly) {
+    const hasAnyField = Boolean(
+      (changeName && nameTemplate.trim()) ||
+        (changePhoto && photoUrl.trim()) ||
+        (changeDesc && description.trim()) ||
+        groupAccess !== 'keep' ||
+        (sendFollowUp && followUpText.trim()),
+    );
     const activeAdvCount =
-      (groupAccess !== 'keep' ? 1 : 0) +
       (sendFollowUp && followUpText.trim() ? 1 : 0) +
       (!targetAll ? 1 : 0) +
-      (phaseTag ? 1 : 0);
+      (title.trim() ? 1 : 0);
+    const livePreviewName = formatPreviewGroupName(
+      nameTemplate,
+      sampleGroup.name,
+      sampleGroup.sortOrder,
+      campaign.name,
+    );
 
     const toggleRow = (checked: boolean, onToggle: () => void, label: string, hint: string) => (
       <button
@@ -641,6 +681,58 @@ export function GroupIdentityDrawer({
               </div>
             ) : (
               <div className="space-y-3">
+                {/* 1-click quick-fill bar (fases rápidas + modelos salvos) */}
+                <div className="rounded-xl border border-zinc-800/80 bg-[#111114] px-3.5 py-2.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="mr-0.5 text-[10.5px] font-medium text-zinc-400">
+                      Preencher rápido:
+                    </span>
+                    {quickPhases.map((tpl) => (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => applyQuickPhase(tpl)}
+                        className={`rounded-lg border px-2 py-1 text-[10.5px] font-medium transition ${
+                          phaseTag === tpl.phaseTag && changeName
+                            ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
+                            : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100'
+                        }`}
+                      >
+                        {tpl.label}
+                      </button>
+                    ))}
+                  </div>
+                  {savedPresets.length > 0 && (
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-zinc-800/60 pt-2">
+                      <span className="mr-0.5 text-[10.5px] font-medium text-zinc-400">
+                        Modelos salvos:
+                      </span>
+                      {savedPresets.map((preset) => (
+                        <div
+                          key={preset.id}
+                          className="inline-flex items-center overflow-hidden rounded-lg border border-sky-500/30 bg-sky-500/10 text-[10.5px]"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => applySavedPreset(preset)}
+                            className="px-2 py-0.5 font-medium text-sky-300 hover:bg-sky-500/15"
+                          >
+                            {preset.label}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeletePreset(preset.id)}
+                            title="Remover modelo"
+                            className="border-l border-sky-500/20 px-1.5 py-0.5 text-sky-300/70 hover:bg-rose-500/20 hover:text-rose-300"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
                 <div className="rounded-xl border border-zinc-800/80 bg-[#111114] p-3.5">
                   {toggleRow(
                     changePhoto,
@@ -714,6 +806,12 @@ export function GroupIdentityDrawer({
                           </button>
                         ))}
                       </div>
+                      <div className="flex items-center justify-between gap-2 rounded-lg border border-zinc-800/80 bg-zinc-950/80 px-2.5 py-1.5 text-[11px]">
+                        <span className="shrink-0 text-zinc-500">Como vai ficar:</span>
+                        <span className="truncate font-medium text-emerald-300">
+                          {livePreviewName}
+                        </span>
+                      </div>
                       <p className="text-[10.5px] text-zinc-500">
                         O sufixo #01, #02... é preservado automaticamente ao renomear.
                       </p>
@@ -739,6 +837,37 @@ export function GroupIdentityDrawer({
                   )}
                 </div>
 
+                <div className="rounded-xl border border-zinc-800/80 bg-[#111114] p-3.5">
+                  <div className="mb-2">
+                    <p className="text-xs font-semibold text-zinc-100">Permissão de envio</p>
+                    <p className="text-[11px] text-zinc-500">
+                      Controle quem pode mandar mensagens nos grupos.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5 text-[11px]">
+                    {(
+                      [
+                        { id: 'keep', label: 'Manter atual' },
+                        { id: 'open', label: 'Abrir grupo' },
+                        { id: 'close', label: 'Só admins' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setGroupAccess(opt.id)}
+                        className={`rounded-lg border px-2 py-1.5 font-medium transition ${
+                          groupAccess === opt.id
+                            ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                            : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 <div className="overflow-hidden rounded-xl border border-zinc-800/90 bg-[#111114]">
                   <button
                     type="button"
@@ -761,56 +890,6 @@ export function GroupIdentityDrawer({
                   </button>
                   {canvasAdvancedOpen && (
                     <div className="space-y-4 border-t border-zinc-800/80 p-3.5">
-                      <div className="space-y-1.5">
-                        <p className="text-[11px] font-medium text-zinc-400">Fases rápidas</p>
-                        <div className="flex flex-wrap gap-1.5">
-                          {quickPhases.map((tpl) => (
-                            <button
-                              key={tpl.id}
-                              type="button"
-                              onClick={() => applyQuickPhase(tpl)}
-                              className={`rounded-lg border px-2 py-1 text-[10.5px] font-medium transition ${
-                                phaseTag === tpl.phaseTag
-                                  ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
-                                  : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-700'
-                              }`}
-                            >
-                              {tpl.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      {savedPresets.length > 0 && (
-                        <div className="space-y-1.5">
-                          <p className="text-[11px] font-medium text-zinc-400">Modelos salvos</p>
-                          <div className="flex flex-wrap gap-1.5">
-                            {savedPresets.map((preset) => (
-                              <div
-                                key={preset.id}
-                                className="inline-flex items-center overflow-hidden rounded-lg border border-sky-500/30 bg-sky-500/10 text-[10.5px]"
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => applySavedPreset(preset)}
-                                  className="px-2 py-1 font-medium text-sky-300 hover:bg-sky-500/15"
-                                >
-                                  {preset.label}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => void handleDeletePreset(preset.id)}
-                                  title="Remover modelo"
-                                  className="border-l border-sky-500/20 px-1.5 py-1 text-sky-300/70 hover:bg-rose-500/20 hover:text-rose-300"
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                </button>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
                       <div>
                         <label className="mb-1 block text-[11px] text-zinc-400">
                           Nome interno (opcional)
@@ -822,32 +901,6 @@ export function GroupIdentityDrawer({
                           placeholder="Ex: Virada Aula 1"
                           className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
                         />
-                      </div>
-
-                      <div>
-                        <p className="mb-1.5 text-[11px] text-zinc-400">Permissão de envio</p>
-                        <div className="grid grid-cols-3 gap-1.5 text-[10.5px]">
-                          {(
-                            [
-                              { id: 'keep', label: 'Manter' },
-                              { id: 'open', label: 'Abrir' },
-                              { id: 'close', label: 'Fechar' },
-                            ] as const
-                          ).map((opt) => (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() => setGroupAccess(opt.id)}
-                              className={`rounded-lg border px-2 py-1.5 font-medium transition ${
-                                groupAccess === opt.id
-                                  ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
-                                  : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
-                              }`}
-                            >
-                              {opt.label}
-                            </button>
-                          ))}
-                        </div>
                       </div>
 
                       <div className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-950 p-3">
@@ -960,22 +1013,27 @@ export function GroupIdentityDrawer({
             )}
           </form>
 
-          <div className="flex shrink-0 justify-end gap-2 border-t border-zinc-800/80 bg-[#111114] px-5 py-3.5">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-xs text-zinc-300 hover:bg-zinc-800"
-            >
-              Cancelar
-            </button>
-            <button
-              type="submit"
-              form="group-identity-form"
-              disabled={submitting}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-50"
-            >
-              {submitting ? 'Salvando...' : editingSchedule ? 'Salvar alterações' : 'Salvar no fluxo'}
-            </button>
+          <div className="flex shrink-0 items-center justify-between gap-2 border-t border-zinc-800/80 bg-[#111114] px-5 py-3.5">
+            <span className="text-[11px] text-zinc-500">
+              {!hasAnyField ? 'Ative pelo menos 1 alteração acima' : ''}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-lg border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-xs text-zinc-300 hover:bg-zinc-800"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                form="group-identity-form"
+                disabled={submitting || !hasAnyField}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-45"
+              >
+                {submitting ? 'Salvando...' : editingSchedule ? 'Salvar alterações' : 'Salvar no fluxo'}
+              </button>
+            </div>
           </div>
         </div>
       </div>

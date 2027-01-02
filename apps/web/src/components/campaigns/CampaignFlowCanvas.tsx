@@ -5,7 +5,6 @@ import { createPortal } from 'react-dom';
 import {
   AlarmClock,
   Copy,
-  Link2,
   Lock,
   Maximize2,
   MessageCircle,
@@ -88,6 +87,7 @@ const PORT_OFFSET_X = NODE_W / 2 + ICON_SIZE / 2 + 12; // 134 — matches protot
 const PORT_OFFSET_Y = ICON_SIZE / 2; // 27
 const MIN_ZOOM = 0.12;
 const MAX_ZOOM = 1.6;
+const ROW_START_X = 56;
 
 function formatDateTimeFull(iso: string): string {
   const d = new Date(iso);
@@ -222,15 +222,18 @@ function findUpstreamScheduleSource(
   return null;
 }
 
-function computeReachableFromCampaign(edges: Array<{ from: string; to: string }>): Set<string> {
+function computeReachableFromTimers(
+  edges: Array<{ from: string; to: string }>,
+  timerNodeIds: string[],
+): Set<string> {
   const adj = new Map<string, string[]>();
   for (const e of edges) {
     const arr = adj.get(e.from) || [];
     arr.push(e.to);
     adj.set(e.from, arr);
   }
-  const visited = new Set<string>(['campaign']);
-  const stack = ['campaign'];
+  const visited = new Set<string>(timerNodeIds);
+  const stack = [...timerNodeIds];
   while (stack.length > 0) {
     const cur = stack.pop()!;
     for (const next of adj.get(cur) || []) {
@@ -280,10 +283,8 @@ function getDayShortLabel(day: DayGroup, rowIdx: number): string {
   return cleaned && !isGeneric ? `${base} · ${cleaned.toUpperCase()}` : base;
 }
 
-function cubicWire(x1: number, y1: number, x2: number, y2: number, isCampEdge: boolean): string {
-  const dx = isCampEdge
-    ? Math.max(58, Math.min(115, Math.abs(x2 - x1) * 0.58))
-    : Math.max(40, Math.abs(x2 - x1) * 0.45);
+function cubicWire(x1: number, y1: number, x2: number, y2: number): string {
+  const dx = Math.max(40, Math.abs(x2 - x1) * 0.45);
   return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
 }
 
@@ -354,7 +355,7 @@ export function CampaignFlowCanvas({
   const [mouseCanvas, setMouseCanvas] = useState<NodePos>({ x: 0, y: 0 });
 
   const [railDrag, setRailDrag] = useState<{
-    kind: QuickDropKind | 'timer' | 'campaign' | 'note';
+    kind: QuickDropKind | 'timer' | 'note';
     label: string;
     startX: number;
     startY: number;
@@ -651,15 +652,13 @@ export function CampaignFlowCanvas({
     return Array.from(map.values());
   }, [schedules]);
 
-  // Default prototype-faithful layout positions
+  // Default layout positions (Horário is the natural start of each row — no redundant Campanha node)
   const defaultPositions = useMemo(() => {
     const map: Record<string, NodePos> = {};
-    const totalHeight = Math.max(1, dayGroups.length) * 205;
-    map.campaign = { x: 24, y: Math.max(100, Math.round(totalHeight / 2 - 60)) };
 
     dayGroups.forEach((day, rowIdx) => {
       const rowY = 76 + rowIdx * 205;
-      let xCursor = 295;
+      let xCursor = ROW_START_X;
       day.items.forEach((item) => {
         if (isStandaloneTimerDraft(item)) {
           map[`timer_${item.id}`] = { x: xCursor, y: rowY };
@@ -697,7 +696,9 @@ export function CampaignFlowCanvas({
     }
     if (missing.length === 0) return;
 
-    const occupied: NodePos[] = Object.values(positions);
+    const occupied: NodePos[] = Object.entries(positions)
+      .filter(([k]) => k !== 'campaign')
+      .map(([, v]) => v);
     const collides = (x: number, y: number) =>
       occupied.some((p) => Math.abs(p.x - x) < 210 && Math.abs(p.y - y) < 165);
     const updates: Record<string, NodePos> = {};
@@ -716,7 +717,7 @@ export function CampaignFlowCanvas({
         }
         if (!placed) {
           const maxY = occupied.reduce((acc, p) => Math.max(acc, p.y), 76);
-          x = 295;
+          x = ROW_START_X;
           y = maxY + 205;
         }
       }
@@ -749,10 +750,10 @@ export function CampaignFlowCanvas({
 
   const getPos = useCallback(
     (id: string): NodePos => {
-      const p = positions[id] || defaultPositions[id] || { x: 100, y: 100 };
-      const rawX = Number.isFinite(p.x) ? p.x : 100;
+      const p = positions[id] || defaultPositions[id] || { x: ROW_START_X, y: 100 };
+      const rawX = Number.isFinite(p.x) ? p.x : ROW_START_X;
       const rawY = Number.isFinite(p.y) ? p.y : 100;
-      if (id === 'campaign' || phaseOffsetY === 0) {
+      if (phaseOffsetY === 0) {
         return { x: rawX, y: rawY };
       }
       return { x: rawX, y: rawY - phaseOffsetY };
@@ -760,20 +761,15 @@ export function CampaignFlowCanvas({
     [positions, defaultPositions, phaseOffsetY],
   );
 
-  // Build visible edges (default chain + manual overrides)
+  // Build visible edges (default chain + manual overrides, ignoring any legacy 'campaign' wires — NO-09)
   const visibleEdges = useMemo(() => {
     const removed = new Set(removedDefaultEdges);
     const list: Array<{ id: string; from: string; to: string; isDefault: boolean }> = [];
 
     for (const day of dayGroups) {
-      const chainableItems = day.items.filter((it) => !isStandaloneActionDraft(it) && !isStandaloneTimerNode(it));
-      const first = chainableItems[0];
-      if (first) {
-        const edgeId = `def_camp__timer_${first.id}`;
-        if (!removed.has(edgeId)) {
-          list.push({ id: edgeId, from: 'campaign', to: `timer_${first.id}`, isDefault: true });
-        }
-      }
+      const chainableItems = day.items.filter(
+        (it) => !isStandaloneActionDraft(it) && !isStandaloneTimerNode(it),
+      );
       chainableItems.forEach((item, idx) => {
         const timerOnly = isStandaloneTimerDraft(item);
         if (!timerOnly) {
@@ -803,7 +799,7 @@ export function CampaignFlowCanvas({
       });
     }
 
-    const validIds = new Set<string>(['campaign']);
+    const validIds = new Set<string>();
     for (const day of dayGroups) {
       for (const item of day.items) {
         const timerOnly = isStandaloneTimerDraft(item);
@@ -828,26 +824,45 @@ export function CampaignFlowCanvas({
     return m;
   }, [schedules]);
 
-  // Reachability check for honest dimmed state (NO-07)
+  const timerRootIds = useMemo(() => {
+    const roots: string[] = [];
+    for (const day of dayGroups) {
+      for (const item of day.items) {
+        if (!isStandaloneActionDraft(item)) {
+          roots.push(`timer_${item.id}`);
+        }
+      }
+    }
+    return roots;
+  }, [dayGroups]);
+
+  // Reachability check for honest dimmed state (NO-07): every Horário node is a natural time root
   const connectedNodeIds = useMemo(
-    () => computeReachableFromCampaign(visibleEdges),
-    [visibleEdges],
+    () => computeReachableFromTimers(visibleEdges, timerRootIds),
+    [visibleEdges, timerRootIds],
   );
 
   const stageBounds = useMemo(() => {
-    const cp = getPos('campaign');
-    let minX = cp.x;
-    let minY = cp.y;
-    let maxX = Math.max(1600, cp.x + NODE_W + 240);
-    let maxY = Math.max(820, cp.y + 220);
+    let minX = ROW_START_X;
+    let minY = 30;
+    let maxX = 1400;
+    let maxY = 820;
     for (const day of dayGroups) {
       for (const item of day.items) {
-        const tp = getPos(`timer_${item.id}`);
-        const ap = getPos(`action_${item.id}`);
-        minX = Math.min(minX, tp.x, ap.x);
-        minY = Math.min(minY, tp.y - 46, ap.y - 46);
-        maxX = Math.max(maxX, ap.x + NODE_W + 260, tp.x + NODE_W + 260);
-        maxY = Math.max(maxY, ap.y + 220, tp.y + 220);
+        if (!isStandaloneActionDraft(item)) {
+          const tp = getPos(`timer_${item.id}`);
+          minX = Math.min(minX, tp.x);
+          minY = Math.min(minY, tp.y - 46);
+          maxX = Math.max(maxX, tp.x + NODE_W + 260);
+          maxY = Math.max(maxY, tp.y + 220);
+        }
+        if (!isStandaloneTimerDraft(item)) {
+          const ap = getPos(`action_${item.id}`);
+          minX = Math.min(minX, ap.x);
+          minY = Math.min(minY, ap.y - 46);
+          maxX = Math.max(maxX, ap.x + NODE_W + 260);
+          maxY = Math.max(maxY, ap.y + 220);
+        }
       }
     }
     for (const n of notes) {
@@ -903,7 +918,10 @@ export function CampaignFlowCanvas({
       const day = days[i];
       const first = day.items[0];
       if (!first) continue;
-      const tp = getPosRef.current(`timer_${first.id}`);
+      const anchorNodeId = isStandaloneActionDraft(first)
+        ? `action_${first.id}`
+        : `timer_${first.id}`;
+      const tp = getPosRef.current(anchorNodeId);
       const rowTop = tp.y - 52;
       const rowBottom = tp.y + 148;
       const dist = canvasY < rowTop ? rowTop - canvasY : canvasY > rowBottom ? canvasY - rowBottom : 0;
@@ -954,7 +972,7 @@ export function CampaignFlowCanvas({
 
   const startRailDrag = useCallback(
     (
-      kind: QuickDropKind | 'timer' | 'campaign' | 'note',
+      kind: QuickDropKind | 'timer' | 'note',
       label: string,
       e: React.PointerEvent<HTMLButtonElement>,
     ) => {
@@ -1057,7 +1075,7 @@ export function CampaignFlowCanvas({
         }
         let nextDayKey: string | null = null;
         let ghostLabel = rd.label;
-        if (over && rect && rd.kind !== 'note' && rd.kind !== 'campaign') {
+        if (over && rect && rd.kind !== 'note') {
           const canvasY = (e.clientY - rect.top - curPan.y) / curZoom;
           const target = findTargetDay(canvasY);
           if (target) {
@@ -1143,8 +1161,6 @@ export function CampaignFlowCanvas({
             const newId = `note_${Date.now().toString(36)}`;
             setNotes((prev) => [...prev, { id: newId, x: nx, y: ny, text: 'Nota da equipe...' }]);
             setEditingNoteId(newId);
-          } else if (rd.kind === 'campaign') {
-            onOpenSettingsRef.current?.();
           } else {
             const target =
               insideCanvas && rect
@@ -1224,8 +1240,7 @@ export function CampaignFlowCanvas({
     const inDeg = new Map<string, number>();
     for (const nid of allNodeIds) inDeg.set(nid, 0);
     for (const e of visibleEdges) {
-      if (e.from !== 'campaign' && !validSet.has(e.from)) continue;
-      if (!validSet.has(e.to)) continue;
+      if (!validSet.has(e.from) || !validSet.has(e.to)) continue;
       const arr = outAdj.get(e.from) || [];
       arr.push(e.to);
       outAdj.set(e.from, arr);
@@ -1247,7 +1262,7 @@ export function CampaignFlowCanvas({
         const cur = stack.shift()!;
         if (placed.has(cur.id)) continue;
         placed.add(cur.id);
-        nextPos[cur.id] = { x: 295 + cur.col * COL_W, y: rowY };
+        nextPos[cur.id] = { x: ROW_START_X + cur.col * COL_W, y: rowY };
         col = Math.max(col, cur.col);
         const children = (outAdj.get(cur.id) || []).filter((cid) => !placed.has(cid));
         children.forEach((cid, i) => {
@@ -1261,7 +1276,7 @@ export function CampaignFlowCanvas({
             let bCur: string | undefined = cid;
             while (bCur && !placed.has(bCur)) {
               placed.add(bCur);
-              nextPos[bCur] = { x: 295 + bCol * COL_W, y: branchY };
+              nextPos[bCur] = { x: ROW_START_X + bCol * COL_W, y: branchY };
               bCol += 1;
               bCur = (outAdj.get(bCur) || []).find((x) => !placed.has(x));
             }
@@ -1271,11 +1286,7 @@ export function CampaignFlowCanvas({
       rowIdx += 1;
     };
 
-    // 1. Branches starting directly from campaign
-    for (const root of outAdj.get('campaign') || []) {
-      placeChainFrom(root);
-    }
-    // 2. Remaining connected roots (inDeg === 0 or standalone timers first)
+    // Place roots in chronological order (inDeg === 0 or timers first)
     const sortedRemaining = [...allNodeIds].sort((a, b) => {
       const aTimer = a.startsWith('timer_') ? 0 : 1;
       const bTimer = b.startsWith('timer_') ? 0 : 1;
@@ -1285,8 +1296,6 @@ export function CampaignFlowCanvas({
       if (!placed.has(nid)) placeChainFrom(nid);
     }
 
-    const totalHeight = Math.max(1, rowIdx) * ROW_H;
-    nextPos.campaign = { x: 24, y: Math.max(100, Math.round(totalHeight / 2 - 60)) };
     setPositions(nextPos);
 
     // Move local notes cleanly below the last row so they never overlap nodes
@@ -1295,7 +1304,7 @@ export function CampaignFlowCanvas({
       setNotes((prev) =>
         prev.map((n, idx) => ({
           ...n,
-          x: 295 + (idx % 4) * 220,
+          x: ROW_START_X + (idx % 4) * 220,
           y: noteY + Math.floor(idx / 4) * 120,
         })),
       );
@@ -1348,22 +1357,6 @@ export function CampaignFlowCanvas({
     if (fromId === toId) return;
     if (visibleEdges.some((e) => e.from === fromId && e.to === toId)) return;
 
-    // Prevent silent dead wire: Campanha -> unscheduled standalone action has no time yet (NO-07/NO-13)
-    if (fromId === 'campaign' && toId.startsWith('action_')) {
-      const targetAction = schedulesById.get(toId.slice(7));
-      if (targetAction && isStandaloneActionDraft(targetAction)) {
-        const alreadyHasUpstream =
-          findUpstreamScheduleSource(toId, visibleEdges, schedulesById, false) !== null;
-        if (!alreadyHasUpstream) {
-          onFeedback?.({
-            type: 'err',
-            text: 'Conecte primeiro um Horário ou ligue depois de outra etapa já programada.',
-          });
-          return;
-        }
-      }
-    }
-
     pushUndo();
     // Freeze current visible positions so updating scheduledFor on backend NEVER teleports cards or scrambles wires!
     setPositions((prev) => ({ ...defaultPositions, ...prev }));
@@ -1398,7 +1391,6 @@ export function CampaignFlowCanvas({
         }
         const sourceMs = new Date(sourceItem.scheduledFor).getTime();
         const isPastSource = Number.isFinite(sourceMs) && sourceMs <= Date.now();
-        const isReachable = computeReachableFromCampaign(nextEdges).has(toId);
         const formattedWhen = formatDateTimeShort(sourceItem.scheduledFor);
         void Promise.all(
           pendingTargets.map((act) =>
@@ -1424,11 +1416,6 @@ export function CampaignFlowCanvas({
               onFeedback?.({
                 type: 'ok',
                 text: `Conectado! Como ${formattedWhen} já passou, o envio ficou em espera. Ajuste a data no Horário para disparar.`,
-              });
-            } else if (!isReachable) {
-              onFeedback?.({
-                type: 'ok',
-                text: `Conectado ao horário ${formattedWhen}. Conecte também a Campanha nesse Horário para ativar o envio.`,
               });
             } else {
               onFeedback?.({
@@ -1493,7 +1480,6 @@ export function CampaignFlowCanvas({
     }
   };
 
-  const campPos = getPos('campaign');
   const isFar = zoom < 0.42;
   const totalGroups = campaign.groups.length;
 
@@ -1518,7 +1504,7 @@ export function CampaignFlowCanvas({
         </button>
       )}
 
-      {/* SLIM ICONIC LEFT RAIL (compact so all 7 items fit on laptop screens) */}
+      {/* SLIM ICONIC LEFT RAIL */}
       <aside
         className={`z-20 w-[82px] shrink-0 flex-col items-center justify-between gap-2 border-r border-zinc-800/80 bg-[#0c0c0e] px-1.5 py-2 sm:w-[90px] ${
           mobileRailOpen ? 'flex' : 'hidden md:flex'
@@ -1539,22 +1525,8 @@ export function CampaignFlowCanvas({
             clique p/ criar
           </p>
 
-          {/* ORIGEM */}
-          <div className="flex w-full shrink-0 flex-col items-center space-y-0.5">
-            <span className="text-[8.5px] uppercase tracking-wider text-zinc-600">Origem</span>
-            <button
-              type="button"
-              onPointerDown={(e) => startRailDrag('campaign', 'Campanha', e)}
-              title="Arraste ou clique para abrir configurações da campanha"
-              className="flex w-full cursor-grab touch-none flex-col items-center gap-0.5 rounded-lg py-1 transition hover:bg-zinc-900 active:cursor-grabbing"
-            >
-              <Link2 className="h-4 w-4 text-zinc-200" />
-              <span className="text-center text-[9px] leading-tight text-zinc-400">Campanha</span>
-            </button>
-          </div>
-
           {/* AGENDA */}
-          <div className="flex w-full shrink-0 flex-col items-center space-y-0.5 border-t border-zinc-800/70 pt-1">
+          <div className="flex w-full shrink-0 flex-col items-center space-y-0.5 pt-1">
             <span className="text-[8.5px] uppercase tracking-wider text-zinc-600">Agenda</span>
             <button
               type="button"
@@ -1802,9 +1774,8 @@ export function CampaignFlowCanvas({
               const y1 = pa.y + PORT_OFFSET_Y;
               const x2 = pb.x + (NODE_W - PORT_OFFSET_X);
               const y2 = pb.y + PORT_OFFSET_Y;
-              const isCampEdge = edge.from === 'campaign';
               const active = connectedNodeIds.has(edge.from);
-              const d = cubicWire(x1, y1, x2, y2, isCampEdge);
+              const d = cubicWire(x1, y1, x2, y2);
 
               return (
                 <g key={edge.id} className="group">
@@ -1830,9 +1801,9 @@ export function CampaignFlowCanvas({
                   <path
                     d={d}
                     fill="none"
-                    stroke={active ? (isCampEdge ? '#d4d4d8' : '#e4e4e7') : '#52525b'}
-                    strokeOpacity={active ? (isCampEdge ? 0.58 : 0.72) : 0.45}
-                    strokeWidth={isFar ? 3.2 : isCampEdge ? 1.8 : 2}
+                    stroke={active ? '#e4e4e7' : '#52525b'}
+                    strokeOpacity={active ? 0.72 : 0.45}
+                    strokeWidth={isFar ? 3.2 : 2}
                     strokeDasharray={active ? undefined : '4 4'}
                     style={{ pointerEvents: 'none' }}
                     className="transition-colors group-hover:stroke-emerald-400 group-hover:stroke-opacity-100"
@@ -1846,7 +1817,7 @@ export function CampaignFlowCanvas({
               const pa = getPos(connectingFrom);
               const x1 = pa.x + PORT_OFFSET_X;
               const y1 = pa.y + PORT_OFFSET_Y;
-              const d = cubicWire(x1, y1, mouseCanvas.x, mouseCanvas.y, false);
+              const d = cubicWire(x1, y1, mouseCanvas.x, mouseCanvas.y);
               return (
                 <path
                   d={d}
@@ -1974,57 +1945,6 @@ export function CampaignFlowCanvas({
               )}
             </div>
           ))}
-
-          {/* CAMPAIGN ORIGIN NODE (light rounded square with Link2 icon) */}
-          <div
-            data-flow-node="true"
-            style={{ position: 'absolute', left: campPos.x, top: campPos.y, width: NODE_W }}
-            onPointerDown={(e) => {
-              if (e.button !== 0 || (e.target as HTMLElement).closest('[data-port-btn="true"]')) return;
-              e.stopPropagation();
-              setDraggingNode({
-                id: 'campaign',
-                startClientX: e.clientX,
-                startClientY: e.clientY,
-                origX: campPos.x,
-                origY: campPos.y,
-                moved: false,
-                snapshot: snapshotNow(),
-              });
-            }}
-            onClick={() => {
-              if (!dragMovedRef.current) onOpenSettings?.();
-            }}
-            className="flex cursor-pointer flex-col items-center text-center"
-          >
-            <div className="relative flex h-[54px] w-full items-center justify-center">
-              <div className="relative flex h-[54px] w-[54px] items-center justify-center rounded-xl border border-white/25 bg-zinc-100 text-zinc-900 shadow-lg">
-                <Link2 className="h-[23px] w-[23px]" strokeWidth={2} />
-              </div>
-              {!isFar && (
-                <button
-                  type="button"
-                  data-port-btn="true"
-                  title="Arraste para conectar a um horário"
-                  onPointerDown={(e) => {
-                    e.stopPropagation();
-                    setConnectingFrom('campaign');
-                    setMouseCanvas({ x: campPos.x + PORT_OFFSET_X, y: campPos.y + PORT_OFFSET_Y });
-                  }}
-                  className="absolute right-[51px] z-10 h-3 w-3 cursor-crosshair rounded-full border-[1.5px] border-zinc-400 bg-[#09090b] transition hover:scale-125 hover:border-emerald-400 hover:bg-emerald-500"
-                />
-              )}
-            </div>
-            <p className="mt-2 whitespace-nowrap text-[10.5px] font-medium leading-tight text-zinc-100">
-              Campanha
-            </p>
-            <p className="mt-0.5 max-w-[186px] truncate whitespace-nowrap font-mono text-[10px] leading-tight text-sky-400">
-              {campaign.name}
-            </p>
-            <p className="mt-0.5 max-w-[186px] truncate font-mono text-[9.5px] text-zinc-500">
-              {totalGroups} {totalGroups === 1 ? 'grupo ativo' : 'grupos ativos'}
-            </p>
-          </div>
 
           {/* ICONIC TIMER + ACTION NODE PAIRS */}
           {dayGroups.flatMap((day) =>
@@ -2411,7 +2331,6 @@ export function CampaignFlowCanvas({
                         : 'border-zinc-500/80 bg-[#141418]/95 text-zinc-100 shadow-black/60'
               }`}
             >
-              {railDrag.kind === 'campaign' && <Link2 className="h-5 w-5" />}
               {railDrag.kind === 'timer' && <AlarmClock className="h-5 w-5" />}
               {railDrag.kind === 'update_meta' && <Settings className="h-5 w-5" />}
               {railDrag.kind === 'send_message' && <MessageCircle className="h-5 w-5" strokeWidth={2.2} />}

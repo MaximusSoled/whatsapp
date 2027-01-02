@@ -236,6 +236,8 @@ export interface CampaignSummary {
   id: string;
   name: string;
   status: 'draft' | 'active' | 'finished';
+  description?: string | null;
+  photoUrl?: string | null;
   maxMembersPerGroup: number;
   maxClicksPerGroup: number;
   antiSpamEnabled: boolean;

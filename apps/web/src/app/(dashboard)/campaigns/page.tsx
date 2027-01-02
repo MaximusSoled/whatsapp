@@ -29,6 +29,7 @@ import { useProject } from '@/components/projects/ProjectContext';
 import { ObsidianSelect } from '@/components/ui/ObsidianSelect';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
 import { MediaUploadField } from '@/components/campaigns/MediaUploadField';
+import { DuplicateCampaignModal } from '@/components/campaigns/DuplicateCampaignModal';
 import type { CampaignSummary, InstanceOption, RemoteGroup } from '@/components/campaigns/types';
 
 const DEFAULT_FOLDERS = ['Geral', 'Lançamento', 'Captação Contínua', 'Grupos VIP'];
@@ -45,6 +46,7 @@ export default function CampaignsPage() {
   const [newFolderName, setNewFolderName] = useState('');
   const [newLaunchFolder, setNewLaunchFolder] = useState('Geral');
   const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [duplicateTarget, setDuplicateTarget] = useState<CampaignSummary | null>(null);
   const [confirmState, setConfirmState] = useState<{
     title: string;
     description: string;
@@ -813,6 +815,15 @@ export default function CampaignsPage() {
                               </Link>
                               <button
                                 type="button"
+                                onClick={() => setDuplicateTarget(c)}
+                                title="Duplicar fluxo para nova campanha"
+                                aria-label={`Duplicar fluxo de ${c.name}`}
+                                className="rounded-md border border-zinc-800 p-1.5 text-zinc-400 transition hover:border-emerald-500/35 hover:bg-emerald-500/10 hover:text-emerald-300"
+                              >
+                                <Copy className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => void handleDelete(c)}
                                 title="Excluir lançamento"
                                 className="rounded-md border border-zinc-800 p-1.5 text-zinc-500 transition hover:border-rose-500/30 hover:bg-rose-500/10 hover:text-rose-400"
@@ -1360,6 +1371,25 @@ export default function CampaignsPage() {
           </div>
         </div>
       )}
+
+      <DuplicateCampaignModal
+        open={Boolean(duplicateTarget)}
+        source={
+          duplicateTarget
+            ? {
+                ...duplicateTarget,
+                schedulesCount: duplicateTarget._count.scheduledActions,
+              }
+            : null
+        }
+        instances={instances}
+        folders={customFolders}
+        onClose={() => setDuplicateTarget(null)}
+        onDuplicated={(newCampaignId) => {
+          setDuplicateTarget(null);
+          router.push(`/campaigns/${newCampaignId}/canvas`);
+        }}
+      />
 
       <ConfirmModal
         open={Boolean(confirmState)}

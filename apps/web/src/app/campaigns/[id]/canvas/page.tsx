@@ -2,12 +2,13 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import {
   ArrowLeft,
   ChevronDown,
   ChevronUp,
   Clock,
+  Copy,
   Layers,
   Lock,
   Search,
@@ -25,6 +26,7 @@ import { ProjectProvider } from '@/components/projects/ProjectContext';
 import { CampaignGroupsTab } from '@/components/campaigns/CampaignGroupsTab';
 import { CampaignSchedulerTab } from '@/components/campaigns/CampaignSchedulerTab';
 import { CampaignSettingsDrawer } from '@/components/campaigns/CampaignSettingsDrawer';
+import { DuplicateCampaignModal } from '@/components/campaigns/DuplicateCampaignModal';
 import { GroupIdentityDrawer } from '@/components/campaigns/GroupIdentityDrawer';
 import { SurveyBuilderDrawer } from '@/components/campaigns/SurveyBuilderDrawer';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
@@ -74,6 +76,7 @@ function getSearchableSnippet(item: ScheduleItem): string {
 
 function CampaignCanvasInner() {
   const { id } = useParams<{ id: string }>();
+  const router = useRouter();
   const [campaign, setCampaign] = useState<CampaignDetail | null>(null);
   const [instances, setInstances] = useState<InstanceOption[]>([]);
   const [linkedFunnels, setLinkedFunnels] = useState<FunnelOption[]>([]);
@@ -91,6 +94,7 @@ function CampaignCanvasInner() {
 
   // Overlays / Drawers (ALL closed by default — NO-06)
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [duplicateOpen, setDuplicateOpen] = useState(false);
   const [surveyOpen, setSurveyOpen] = useState(false);
   const [groupsModalOpen, setGroupsModalOpen] = useState(false);
   const [eventsOpen, setEventsOpen] = useState(false);
@@ -422,6 +426,16 @@ function CampaignCanvasInner() {
             className="hidden items-center gap-1 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition hover:bg-zinc-900 md:inline-flex"
           >
             Auto-organizar
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setDuplicateOpen(true)}
+            title="Duplicar este fluxo para uma nova campanha"
+            className="inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition hover:border-emerald-500/35 hover:bg-zinc-900 hover:text-emerald-300"
+          >
+            <Copy className="h-3 w-3" />
+            <span className="hidden lg:inline">Duplicar fluxo</span>
           </button>
 
           <button
@@ -858,6 +872,20 @@ function CampaignCanvasInner() {
         onClose={() => setSurveyOpen(false)}
         onSaved={loadCampaign}
         onFeedback={showFeedback}
+      />
+
+      <DuplicateCampaignModal
+        open={duplicateOpen}
+        source={{
+          ...campaign,
+          schedulesCount: campaign.scheduledActions.length,
+        }}
+        instances={instances}
+        onClose={() => setDuplicateOpen(false)}
+        onDuplicated={(newCampaignId) => {
+          setDuplicateOpen(false);
+          router.push(`/campaigns/${newCampaignId}/canvas`);
+        }}
       />
 
       <ConfirmModal

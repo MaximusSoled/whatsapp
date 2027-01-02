@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { isAllowedMediaRef } from '../../lib/media-resolver.js';
@@ -17,6 +18,7 @@ import {
 } from './auto-provision.service.js';
 import {
   computeDisconnectedActionIds,
+  prepareDuplicatedCampaignFlow,
   shouldEnqueueOnCanvasSync,
 } from './scheduler-enhancements.js';
 import { filterInstanceIdsForProject, resolveRequestProject } from '../projects/project-context.js';
@@ -741,6 +743,245 @@ export async function campaignsRoutes(app: FastifyInstance) {
       void requestAutoProvisionIfNeeded(campaign.id, 'initial').catch(() => {});
     }
     return reply.code(201).send({ campaign });
+  });
+
+  const duplicateCampaignSchema = z.object({
+    name: z.string().trim().min(2).max(100),
+    groupNamePrefix: z.string().trim().min(2).max(80),
+    description: z.string().trim().min(1).max(512),
+    photoUrl: mediaRefSchema,
+    slug: slugSchema,
+    fallbackUrl: httpUrlSchema.nullable().or(z.literal('')).optional(),
+    instanceId: z.string().uuid().nullable().optional(),
+    backupInstanceIds: z.array(z.string().uuid()).max(20).default([]),
+    adminPhones: z.array(z.string().max(40)).max(100).default([]),
+    maxMembersPerGroup: z.number().int().min(10).max(1024).default(1000),
+    maxClicksPerGroup: z.number().int().min(10).max(10000).default(1800),
+    autoProvisionEnabled: z.boolean().default(true),
+    bufferThresholdPct: z.number().int().min(30).max(100).default(80),
+    folder: z.string().trim().max(60).default('Geral'),
+    newStartDateBrt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    startPaused: z.boolean().default(true),
+    createInitialGroup: z.boolean().default(false),
+  });
+
+  app.post('/api/campaigns/:id/duplicate', async (request, reply) => {
+    const project = await resolveRequestProject(request, reply);
+    if (!project) return;
+
+    const { id } = request.params as { id: string };
+    const idCheck = z.string().uuid().safeParse(id);
+    if (!idCheck.success) return reply.code(400).send({ error: 'ID de campanha inválido.' });
+
+    const parsed = duplicateCampaignSchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+
+    const source = await prisma.campaign.findFirst({
+      where: { id, projectId: project.id },
+      include: {
+        redirectLinks: true,
+        scheduledActions: { orderBy: { scheduledFor: 'asc' } },
+      },
+    });
+    if (!source) return reply.code(404).send({ error: 'Campanha de origem não encontrada neste projeto.' });
+
+    const normalizedSlug = parsed.data.slug.toLowerCase();
+    const slugTaken = await prisma.redirectLink.findUnique({ where: { slug: normalizedSlug } });
+    if (slugTaken) {
+      return reply.code(409).send({
+        error: `O endereço "/g/${normalizedSlug}" já está em uso por outro lançamento. Escolha outro final para o link.`,
+      });
+    }
+
+    let primaryInst: { id: string; phoneNumber: string | null; provider: string } | null = null;
+    if (parsed.data.instanceId) {
+      primaryInst = await prisma.instance.findFirst({
+        where: { id: parsed.data.instanceId, projectId: project.id },
+        select: { id: true, phoneNumber: true, provider: true },
+      });
+      if (!primaryInst) {
+        return reply.code(404).send({ error: 'Chip principal não encontrado neste cliente/projeto.' });
+      }
+      if (primaryInst.provider === 'meta_cloud') {
+        return reply.code(400).send({
+          error: 'A API Oficial não cria grupos de WhatsApp. Selecione um chip WhatsApp Web ou deixe sem chip para salvar como rascunho.',
+        });
+      }
+    } else if (parsed.data.createInitialGroup) {
+      return reply.code(400).send({
+        error: 'Conecte e selecione um WhatsApp para criar o Grupo #01 agora, ou desmarque essa opção para salvar como rascunho.',
+      });
+    }
+
+    const safeBackupIds = Array.from(
+      new Set(parsed.data.backupInstanceIds.filter((bid) => bid !== primaryInst?.id)),
+    );
+    if (safeBackupIds.length > 0) {
+      const { foreign } = await filterInstanceIdsForProject(safeBackupIds, project.id);
+      if (foreign.length > 0) {
+        return reply.code(400).send({
+          error: 'Um ou mais chips reservas selecionados não pertencem a este cliente/projeto.',
+        });
+      }
+      const metaBackups = await prisma.instance.count({
+        where: { id: { in: safeBackupIds }, projectId: project.id, provider: 'meta_cloud' },
+      });
+      if (metaBackups > 0) {
+        return reply.code(400).send({
+          error: 'Chips da API Oficial não podem ser selecionados como administradores reserva de grupos.',
+        });
+      }
+    }
+
+    const cleanedAdminPhones = Array.from(
+      new Set(
+        parsed.data.adminPhones
+          .map((p) => p.replace(/\D/g, ''))
+          .filter((p) => p.length >= 10),
+      ),
+    );
+
+    const sourceCfg =
+      source.autoProvisionConfig && typeof source.autoProvisionConfig === 'object' && !Array.isArray(source.autoProvisionConfig)
+        ? (source.autoProvisionConfig as Record<string, unknown>)
+        : {};
+
+    const idMap = new Map<string, string>();
+    for (const act of source.scheduledActions) {
+      idMap.set(act.id, randomUUID());
+    }
+
+    const prepared = prepareDuplicatedCampaignFlow({
+      sourceActions: source.scheduledActions.map((act) => ({
+        id: act.id,
+        actionType: act.actionType,
+        scheduledFor: act.scheduledFor,
+        recurrenceRule: act.recurrenceRule,
+        payload:
+          act.payload && typeof act.payload === 'object' && !Array.isArray(act.payload)
+            ? (act.payload as Record<string, unknown>)
+            : {},
+      })),
+      idMap,
+      newStartDateBrt: parsed.data.newStartDateBrt,
+      startPaused: parsed.data.startPaused,
+      sourceCanvasState: sourceCfg.canvasState,
+    });
+
+    const disconnectedIds = computeDisconnectedActionIds({
+      actions: prepared.actions.map((a) => ({
+        id: a.id,
+        scheduledFor: a.scheduledFor,
+        standaloneAction: a.standaloneAction,
+        standaloneTimer: a.standaloneTimer,
+      })),
+      removedDefaultEdges: prepared.canvasState?.removedDefaultEdges || [],
+      customEdges: prepared.canvasState?.customEdges || [],
+    });
+
+    const nextAutoProvisionConfig = {
+      enabled: parsed.data.autoProvisionEnabled,
+      bufferThresholdPct: parsed.data.bufferThresholdPct,
+      maxAutoGroups: typeof sourceCfg.maxAutoGroups === 'number' ? sourceCfg.maxAutoGroups : 50,
+      groupNamePrefix: parsed.data.groupNamePrefix,
+      announceOnlyAdmins:
+        typeof sourceCfg.announceOnlyAdmins === 'boolean' ? sourceCfg.announceOnlyAdmins : true,
+      backupInstanceIds: safeBackupIds,
+      adminPhones: cleanedAdminPhones,
+      folder: parsed.data.folder.trim() || 'Geral',
+      ...(prepared.canvasState ? { canvasState: prepared.canvasState } : {}),
+    };
+
+    const adminPhonesForWhitelist = await collectAllCampaignAdminPhones({
+      projectId: project.id,
+      instance: primaryInst,
+      autoProvisionConfig: nextAutoProvisionConfig as never,
+    });
+
+    const cleanFallback = parsed.data.fallbackUrl ? parsed.data.fallbackUrl : undefined;
+
+    const campaign = await prisma.$transaction(async (tx) => {
+      const created = await tx.campaign.create({
+        data: {
+          projectId: project.id,
+          name: parsed.data.name,
+          instanceId: primaryInst?.id ?? null,
+          maxMembersPerGroup: parsed.data.maxMembersPerGroup,
+          maxClicksPerGroup: parsed.data.maxClicksPerGroup,
+          description: parsed.data.description,
+          photoUrl: parsed.data.photoUrl,
+          welcomeMessage: source.welcomeMessage,
+          goodbyeMessage: source.goodbyeMessage,
+          antiSpamEnabled: source.antiSpamEnabled,
+          whitelistPhones: adminPhonesForWhitelist,
+          ...(Array.isArray(source.identityPresets)
+            ? { identityPresets: source.identityPresets as object }
+            : {}),
+          autoProvisionConfig: nextAutoProvisionConfig as object,
+          status: primaryInst && !parsed.data.startPaused ? 'active' : 'draft',
+          redirectLinks: {
+            create: {
+              slug: normalizedSlug,
+              fallbackUrl: cleanFallback,
+            },
+          },
+        },
+        include: { redirectLinks: true },
+      });
+
+      if (prepared.actions.length > 0) {
+        await tx.scheduledAction.createMany({
+          data: prepared.actions.map((act) => ({
+            id: act.id,
+            campaignId: created.id,
+            actionType: act.actionType,
+            scheduledFor: act.scheduledFor,
+            recurrenceRule: act.recurrenceRule,
+            status: 'pending',
+            payload: {
+              ...act.payload,
+              disconnected: disconnectedIds.has(act.id),
+            } as object,
+          })),
+        });
+      }
+
+      return created;
+    });
+
+    await refreshRedirectCache(normalizedSlug);
+
+    if (!parsed.data.startPaused) {
+      for (const act of prepared.actions) {
+        const shouldDisconnect = disconnectedIds.has(act.id);
+        if (
+          shouldEnqueueOnCanvasSync({
+            shouldDisconnect,
+            targetFilter: act.payload.targetFilter,
+            expiresAt: act.payload.expiresAt,
+            scheduledFor: act.scheduledFor,
+          })
+        ) {
+          await schedulerQueue.add(
+            'execute-scheduled-action',
+            { scheduledActionId: act.id },
+            {
+              delay: Math.max(0, act.scheduledFor.getTime() - Date.now()),
+              jobId: `sched_${act.id}`,
+            },
+          );
+        }
+      }
+    }
+
+    if (parsed.data.createInitialGroup && primaryInst) {
+      void requestAutoProvisionIfNeeded(campaign.id, 'initial').catch(() => {});
+    }
+
+    return reply.code(201).send({
+      campaign,
+      duplicatedSchedules: prepared.actions.length,
+    });
   });
 
   app.patch('/api/campaigns/:id', async (request, reply) => {
